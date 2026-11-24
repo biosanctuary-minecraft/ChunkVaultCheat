@@ -1,5 +1,6 @@
 package com.chunkvault.gui;
 
+import com.chunkvault.autopilot.BaseFinder;
 import com.chunkvault.save.ContainerDatabase;
 import com.chunkvault.state.AreaPlan;
 import com.chunkvault.state.RecordingState;
@@ -102,6 +103,7 @@ public final class ProjectMap {
             load(projectDir.resolve("chunkvault_map"));
             ContainerDatabase.loadForProject(projectDir);
             AreaPlan.loadForProject(projectDir);
+            BaseFinder.loadForProject(projectDir);
             CHUNK_REV.incrementAndGet();
         }
     }
@@ -124,6 +126,7 @@ public final class ProjectMap {
             REGION_KEYS.clear();
             ContainerDatabase.clear();
             AreaPlan.clear();
+            BaseFinder.clear();
             session++;
             name = null;
             CHUNK_REV.incrementAndGet();
