@@ -407,5 +407,17 @@
   "chunkvault.explorer.play_sp_confirm_hint": "Click “Confirm?” to disconnect and open “%s” in Singleplayer",
   "chunkvault.explorer.play_sp_preparing": "Preparing Singleplayer preview world…",
   "chunkvault.preview.record_blocked": "Preview world mode — recording is disabled.",
-  "chunkvault.button.back_server": "BACK TO SERVER"
+  "chunkvault.button.back_server": "BACK TO SERVER",
+  "chunkvault.map.filter.hide_natural": "No Nat",
+  "chunkvault.db.status.hide_natural": "Status: No Natural",
+  "chunkvault.area.btn_heat": "HEAT",
+  "chunkvault.area.btn_png": "PNG",
+  "chunkvault.basefinder.detected": "Base activity detected near X:%s Z:%s (score %s) — saved to chunkvault_finds.txt",
+  "chunkvault.autopilot.set.auto_eat": "Auto-Eat While Flying",
+  "chunkvault.autopilot.set.auto_eat.desc": "Automatically eat hotbar food when hunger <= 14 without stopping",
+  "chunkvault.export.started": "Exporting map PNG in background…",
+  "chunkvault.export.busy": "PNG export is already running.",
+  "chunkvault.export.empty": "No recorded chunks in this dimension to export.",
+  "chunkvault.export.done": "Exported PNG: %s (%sx%s)",
+  "chunkvault.export.failed": "PNG export failed: %s"
 }
