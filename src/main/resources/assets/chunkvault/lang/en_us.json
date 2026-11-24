@@ -331,5 +331,16 @@
   "chunkvault.settings.tab.recording": "Recording",
   "chunkvault.settings.tab.world": "World",
   "chunkvault.settings.tab.minimap": "Minimap",
-  "chunkvault.settings.tab.hotkeys": "Hotkeys"
+  "chunkvault.settings.tab.hotkeys": "Hotkeys",
+  "chunkvault.autopilot.mode.spiral": "Spiral",
+  "chunkvault.autopilot.mode.snake": "Snake",
+  "chunkvault.autopilot.mode.gaps": "Gaps",
+  "chunkvault.autopilot.need_ghast": "Mount a Happy Ghast to start autopilot.",
+  "chunkvault.autopilot.need_area": "Open a project and set an Area plan first.",
+  "chunkvault.autopilot.wrong_dim": "You are in a different dimension than the planned Area.",
+  "chunkvault.autopilot.started": "Autopilot started: %s (target Y=%s)",
+  "chunkvault.autopilot.stopped": "Autopilot stopped.",
+  "chunkvault.autopilot.completed": "Planned area 100% complete — autopilot stopped.",
+  "chunkvault.autopilot.alert": "Autopilot paused: %s",
+  "chunkvault.autopilot.alert.stuck": "Blocked by obstacle"
 }
