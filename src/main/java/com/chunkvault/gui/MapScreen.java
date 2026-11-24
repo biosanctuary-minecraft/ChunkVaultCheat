@@ -1,12 +1,15 @@
 package com.chunkvault.gui;
 
 import com.chunkvault.ChunkVaultClient;
+import com.chunkvault.autopilot.GhastAutopilot;
+import com.chunkvault.autopilot.RoutePlanner;
 import com.chunkvault.Lang;
 import com.chunkvault.save.ContainerDatabase;
 import com.chunkvault.state.AreaPlan;
 import com.chunkvault.state.AutoRecord;
 import com.chunkvault.state.ChunkVaultSettings;
 import com.chunkvault.state.MapPinFilter;
+import com.chunkvault.state.PreviewModeState;
 import com.chunkvault.state.RecordingState;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.Minecraft;
@@ -18,6 +21,7 @@ import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.core.BlockPos;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.chunk.EmptyLevelChunk;
@@ -153,6 +157,10 @@ public class MapScreen extends Screen {
     private int abHudX1;
     private int abAutoX0;
     private int abAutoX1;
+    private int abPilotX0;
+    private int abPilotX1;
+    private int backSrvX0;
+    private int backSrvX1;
     private int abClearX0;
     private int abClearX1;
 
@@ -628,6 +636,10 @@ public class MapScreen extends Screen {
         double pcx = (mapCX + (playerX - centerX) * scale) * dev;
         double pcy = (mapCY + (playerZ - centerZ) * scale) * dev;
         double yaw = Math.toRadians(player.getViewYRot(partialTick));
+        if (hasProject && ChunkVaultSettings.get().autopilotShowRoute()
+                && AreaPlan.isActive() && dimensionId.equals(AreaPlan.dimension())) {
+            drawRouteOverlay(g, mapCX, mapCY, pcx, pcy, dev);
+        }
         drawArrow(g, pcx, pcy, -Math.sin(yaw), Math.cos(yaw), 3.2 * dev + 5.0);
 
         hoveredPin = null;
@@ -705,9 +717,11 @@ public class MapScreen extends Screen {
 
         boolean hoverDbBtn = false;
         if (hasProject) {
+            boolean previewWorld = PreviewModeState.isInPreviewWorld();
             btnX0 = endX + 5;
             btnX1 = drawTopButton(g, btnX0, recording ? Lang.s("button.stop") : Lang.s("button.record"),
-                    recording ? 0xFF7A2020 : 0xFFB03030, recording ? 0xFF9E2C2C : 0xFFD84848, mouseX, mouseY);
+                    previewWorld ? 0xFF3A3E4A : (recording ? 0xFF7A2020 : 0xFFB03030),
+                    previewWorld ? 0xFF4A4E5C : (recording ? 0xFF9E2C2C : 0xFFD84848), mouseX, mouseY);
             dbX0 = btnX1 + 5;
             dbX1 = dbX0 + 20;
             hoverDbBtn = mouseX >= dbX0 && mouseX < dbX1 && mouseY >= btnY0 && mouseY < btnY1;
@@ -734,6 +748,13 @@ public class MapScreen extends Screen {
 
         setX0 = endX + 5;
         setX1 = drawTopButton(g, setX0, Lang.s("button.settings"), 0xFF4E5F82, 0xFF6B7FA8, mouseX, mouseY);
+        if (PreviewModeState.isInPreviewWorld() && PreviewModeState.canReturnToServer()) {
+            backSrvX0 = setX1 + 5;
+            backSrvX1 = drawTopButton(g, backSrvX0, Lang.s("button.back_server"), 0xFF2B6B8A, 0xFF3B8EB5, mouseX, mouseY);
+        } else {
+            backSrvX0 = 0;
+            backSrvX1 = 0;
+        }
 
         String status;
         int statusColor;
@@ -1295,6 +1316,8 @@ public class MapScreen extends Screen {
         abHudX1 = 0;
         abAutoX0 = 0;
         abAutoX1 = 0;
+        abPilotX0 = 0;
+        abPilotX1 = 0;
         abClearX0 = 0;
         abClearX1 = 0;
 
@@ -1369,6 +1392,17 @@ public class MapScreen extends Screen {
         abRedrawX1 = rx;
         abRedrawX0 = abRedrawX1 - this.font.width(redrawTxt) - 10;
         drawMiniButton(g, abRedrawX0, abRedrawX1, by0, by1, redrawTxt, 0xFF2E384D, 0xFF42516E, mouseX, mouseY);
+        rx = abRedrawX0 - 4;
+
+        GhastAutopilot pilot = GhastAutopilot.get();
+        boolean pilotOn = pilot.isActive();
+        boolean pilotAlert = pilot.state() == GhastAutopilot.State.PAUSED_ALERT;
+        String pilotTxt = Lang.s("area.btn_pilot");
+        abPilotX1 = rx;
+        abPilotX0 = abPilotX1 - this.font.width(pilotTxt) - 10;
+        drawMiniButton(g, abPilotX0, abPilotX1, by0, by1, pilotTxt,
+                pilotOn ? 0xFF2E7A48 : (pilotAlert ? 0xFF8A2C2C : 0xFF2E384D),
+                pilotOn ? 0xFF3FA060 : (pilotAlert ? 0xFFB03838 : 0xFF42516E), mouseX, mouseY);
 
         AreaPlan.Progress prog = AreaPlan.computeProgress(player.blockPosition().getX() >> 4, player.blockPosition().getZ() >> 4);
         String pct = String.format(Locale.ROOT, "%.1f%%", prog.percent());
@@ -1652,6 +1686,54 @@ public class MapScreen extends Screen {
         }
     }
 
+    private void drawRouteOverlay(GuiGraphicsExtractor g, double mapCX, double mapCY,
+                                  double pcx, double pcy, double dev) {
+        List<BlockPos> wps = RoutePlanner.get().previewWaypoints(25);
+        if (wps.isEmpty()) {
+            return;
+        }
+        int lineW = Math.max(1, (int) Math.round(dev));
+        double prevX = pcx;
+        double prevY = pcy;
+        boolean startFromPlayer = GhastAutopilot.get().isActive();
+        for (int i = 0; i < wps.size(); i++) {
+            BlockPos wp = wps.get(i);
+            double wx = (mapCX + (wp.getX() + 0.5 - centerX) * scale) * dev;
+            double wy = (mapCY + (wp.getZ() + 0.5 - centerZ) * scale) * dev;
+            if (i > 0 || startFromPlayer) {
+                drawDevLine(g, prevX, prevY, wx, wy, lineW, 0xAA70FF90);
+            }
+            prevX = wx;
+            prevY = wy;
+        }
+        BlockPos cur = GhastAutopilot.get().currentTarget();
+        if (cur == null) {
+            cur = wps.get(0);
+        }
+        int tx = (int) Math.round((mapCX + (cur.getX() + 0.5 - centerX) * scale) * dev);
+        int ty = (int) Math.round((mapCY + (cur.getZ() + 0.5 - centerZ) * scale) * dev);
+        int r = Math.max(2, (int) Math.round(2.5 * dev));
+        fillI(g, tx - r - 1, ty - r - 1, tx + r + 1, ty + r + 1, 0xE0000000);
+        fillI(g, tx - r, ty - r, tx + r, ty + r, 0xFFFFD070);
+    }
+
+    private void drawDevLine(GuiGraphicsExtractor g, double x0, double y0, double x1, double y1, int thickness, int color) {
+        double dx = x1 - x0;
+        double dy = y1 - y0;
+        double dist = Math.hypot(dx, dy);
+        if (dist < 1.0) {
+            return;
+        }
+        int steps = Math.min(2000, Math.max(1, (int) Math.ceil(dist / Math.max(1.0, thickness))));
+        int half = thickness / 2;
+        for (int i = 0; i <= steps; i++) {
+            double t = (double) i / steps;
+            int px = (int) Math.round(x0 + dx * t);
+            int py = (int) Math.round(y0 + dy * t);
+            fillI(g, px - half, py - half, px - half + thickness, py - half + thickness, color);
+        }
+    }
+
     private void drawArrow(GuiGraphicsExtractor g, double cx, double cy, double fx, double fy, double len) {
         if (cx < clipX0 - len || cx > clipX1 + len || cy < clipY0 - len || cy > clipY1 + len) {
             return;
@@ -1760,6 +1842,10 @@ public class MapScreen extends Screen {
                     showToast(Lang.s("minimap.toggle_msg", on ? Lang.s("common.on") : Lang.s("common.off")));
                     return true;
                 }
+                if (ChunkVaultClient.matchesToggleAutopilot(event)) {
+                    GhastAutopilot.get().toggle();
+                    return true;
+                }
             }
         }
         return super.keyPressed(event);
@@ -1855,6 +1941,10 @@ public class MapScreen extends Screen {
             }
             if (btnX1 > btnX0 && mx >= btnX0 && mx < btnX1) {
                 UiSound.click();
+                if (PreviewModeState.isInPreviewWorld()) {
+                    showToast(Lang.s("preview.record_blocked"));
+                    return true;
+                }
                 toggleRecording();
                 return true;
             }
@@ -1884,6 +1974,11 @@ public class MapScreen extends Screen {
                 Minecraft.getInstance().setScreenAndShow(new SettingsScreen(this));
                 return true;
             }
+            if (backSrvX1 > backSrvX0 && mx >= backSrvX0 && mx < backSrvX1) {
+                UiSound.click();
+                PreviewModeState.returnToServer();
+                return true;
+            }
         }
 
         if (event.button() == InputConstants.MOUSE_BUTTON_LEFT && areaBarY1 > areaBarY0
@@ -1902,6 +1997,12 @@ public class MapScreen extends Screen {
                         areaPanelOpen = false;
                     }
                 }
+                return true;
+            }
+            if (abPilotX1 > abPilotX0 && mx >= abPilotX0 && mx < abPilotX1) {
+                UiSound.click();
+                trimConfirmUntil = 0;
+                GhastAutopilot.get().toggle();
                 return true;
             }
             if (mx >= abRedrawX0 && mx < abRedrawX1) {
@@ -1972,6 +2073,11 @@ public class MapScreen extends Screen {
                 return true;
             }
             boolean inAreaBar = areaBarY1 > areaBarY0 && my >= areaBarY0 && my < areaBarY1;
+            if (inAreaBar && abPilotX1 > abPilotX0 && mx >= abPilotX0 && mx < abPilotX1) {
+                UiSound.click();
+                Minecraft.getInstance().setScreenAndShow(new SettingsScreen(this, SettingsScreen.TAB_AUTOPILOT));
+                return true;
+            }
             if (my >= TOP_BAR && my < this.height - BOTTOM_BAR && !inAreaBar) {
                 recenterOnPlayer();
                 return true;
