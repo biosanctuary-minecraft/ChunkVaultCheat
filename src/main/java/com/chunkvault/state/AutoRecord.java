@@ -109,7 +109,7 @@ public final class AutoRecord {
             return;
         }
         handled = true;
-        if (RecordingState.get().isActive()) {
+        if (RecordingState.get().isActive() || PreviewModeState.isInPreviewWorld()) {
             return;
         }
         String key = serverKey();
