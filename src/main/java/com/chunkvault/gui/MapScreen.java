@@ -1,10 +1,12 @@
 package com.chunkvault.gui;
 
 import com.chunkvault.ChunkVaultClient;
+import com.chunkvault.autopilot.BaseFinder;
 import com.chunkvault.autopilot.GhastAutopilot;
 import com.chunkvault.autopilot.RoutePlanner;
 import com.chunkvault.Lang;
 import com.chunkvault.save.ContainerDatabase;
+import com.chunkvault.save.MapPngExporter;
 import com.chunkvault.state.AreaPlan;
 import com.chunkvault.state.AutoRecord;
 import com.chunkvault.state.ChunkVaultSettings;
@@ -159,6 +161,11 @@ public class MapScreen extends Screen {
     private int abAutoX1;
     private int abPilotX0;
     private int abPilotX1;
+    private int abHeatX0;
+    private int abHeatX1;
+    private int abPngX0;
+    private int abPngX1;
+    private boolean heatmapVisible;
     private int backSrvX0;
     private int backSrvX1;
     private int abClearX0;
@@ -636,6 +643,9 @@ public class MapScreen extends Screen {
         double pcx = (mapCX + (playerX - centerX) * scale) * dev;
         double pcy = (mapCY + (playerZ - centerZ) * scale) * dev;
         double yaw = Math.toRadians(player.getViewYRot(partialTick));
+        if (hasProject && heatmapVisible) {
+            drawHeatmapOverlay(g, dimensionId, mapCX, mapCY, minCx, maxCx, minCz, maxCz, dev);
+        }
         if (hasProject && ChunkVaultSettings.get().autopilotShowRoute()
                 && AreaPlan.isActive() && dimensionId.equals(AreaPlan.dimension())) {
             drawRouteOverlay(g, mapCX, mapCY, pcx, pcy, dev);
@@ -930,11 +940,13 @@ public class MapScreen extends Screen {
 
         fpStatusY0 = fpY0 + 44;
         fpStatusY1 = fpStatusY0 + 15;
-        int halfW = (innerW - 4) / 2;
-        drawFilterPill(g, innerX0, innerX0 + halfW, fpStatusY0, fpStatusY1,
+        int thirdW = (innerW - 8) / 3;
+        drawFilterPill(g, innerX0, innerX0 + thirdW, fpStatusY0, fpStatusY1,
                 Lang.s("map.filter.opened"), MapPinFilter.showOpened(), 0xFF2E6B48, mouseX, mouseY);
-        drawFilterPill(g, innerX0 + halfW + 4, innerX1, fpStatusY0, fpStatusY1,
+        drawFilterPill(g, innerX0 + thirdW + 4, innerX0 + thirdW * 2 + 4, fpStatusY0, fpStatusY1,
                 Lang.s("map.filter.unopened"), MapPinFilter.showUnopened(), 0xFF8A6A1A, mouseX, mouseY);
+        drawFilterPill(g, innerX0 + thirdW * 2 + 8, innerX1, fpStatusY0, fpStatusY1,
+                Lang.s("map.filter.hide_natural"), MapPinFilter.hideNatural(), 0xFF6B368A, mouseX, mouseY);
 
         fpTypesY0 = fpStatusY1 + 5;
         String[] typeLabels = {
@@ -1091,14 +1103,20 @@ public class MapScreen extends Screen {
         int halfW = (innerW - 4) / 2;
 
         if (btn == InputConstants.MOUSE_BUTTON_LEFT && my >= fpStatusY0 && my < fpStatusY1) {
-            if (mx >= innerX0 && mx < innerX0 + halfW) {
+            int thirdW = (innerW - 8) / 3;
+            if (mx >= innerX0 && mx < innerX0 + thirdW) {
                 UiSound.click();
                 MapPinFilter.toggleShowOpened();
                 return true;
             }
-            if (mx >= innerX0 + halfW + 4 && mx < innerX1) {
+            if (mx >= innerX0 + thirdW + 4 && mx < innerX0 + thirdW * 2 + 4) {
                 UiSound.click();
                 MapPinFilter.toggleShowUnopened();
+                return true;
+            }
+            if (mx >= innerX0 + thirdW * 2 + 8 && mx < innerX1) {
+                UiSound.click();
+                MapPinFilter.toggleHideNatural();
                 return true;
             }
         }
@@ -1318,6 +1336,10 @@ public class MapScreen extends Screen {
         abAutoX1 = 0;
         abPilotX0 = 0;
         abPilotX1 = 0;
+        abHeatX0 = 0;
+        abHeatX1 = 0;
+        abPngX0 = 0;
+        abPngX1 = 0;
         abClearX0 = 0;
         abClearX1 = 0;
 
@@ -1403,6 +1425,20 @@ public class MapScreen extends Screen {
         drawMiniButton(g, abPilotX0, abPilotX1, by0, by1, pilotTxt,
                 pilotOn ? 0xFF2E7A48 : (pilotAlert ? 0xFF8A2C2C : 0xFF2E384D),
                 pilotOn ? 0xFF3FA060 : (pilotAlert ? 0xFFB03838 : 0xFF42516E), mouseX, mouseY);
+        rx = abPilotX0 - 4;
+
+        String heatTxt = Lang.s("area.btn_heat");
+        abHeatX1 = rx;
+        abHeatX0 = abHeatX1 - this.font.width(heatTxt) - 10;
+        drawMiniButton(g, abHeatX0, abHeatX1, by0, by1, heatTxt,
+                heatmapVisible ? 0xFF8A4A18 : 0xFF262A34,
+                heatmapVisible ? 0xFFB56422 : 0xFF363C4A, mouseX, mouseY);
+        rx = abHeatX0 - 4;
+
+        String pngTxt = Lang.s("area.btn_png");
+        abPngX1 = rx;
+        abPngX0 = abPngX1 - this.font.width(pngTxt) - 10;
+        drawMiniButton(g, abPngX0, abPngX1, by0, by1, pngTxt, 0xFF2B4A68, 0xFF3A648C, mouseX, mouseY);
 
         AreaPlan.Progress prog = AreaPlan.computeProgress(player.blockPosition().getX() >> 4, player.blockPosition().getZ() >> 4);
         String pct = String.format(Locale.ROOT, "%.1f%%", prog.percent());
@@ -1683,6 +1719,30 @@ public class MapScreen extends Screen {
         int ay1 = Math.min(y1, clipY1);
         if (ax1 > ax0 && ay1 > ay0) {
             g.fill(ax0, ay0, ax1, ay1, color);
+        }
+    }
+
+    private void drawHeatmapOverlay(GuiGraphicsExtractor g, String dimensionId, double mapCX, double mapCY,
+                                    int minCx, int maxCx, int minCz, int maxCz, double dev) {
+        Map<Long, Integer> heat = BaseFinder.forDimension(dimensionId);
+        if (heat.isEmpty()) {
+            return;
+        }
+        double ppc = 16.0 * scale * dev;
+        for (var e : heat.entrySet()) {
+            long key = e.getKey();
+            int cx = MapCache.keyX(key);
+            int cz = MapCache.keyZ(key);
+            if (cx < minCx || cx > maxCx || cz < minCz || cz > maxCz) {
+                continue;
+            }
+            int score = e.getValue();
+            int col = score >= 60 ? 0x88FF2828 : (score >= 25 ? 0x66FF8820 : 0x44FFE040);
+            int x0 = (int) Math.round((mapCX + (cx * 16.0 - centerX) * scale) * dev);
+            int y0 = (int) Math.round((mapCY + (cz * 16.0 - centerZ) * scale) * dev);
+            int x1 = Math.max(x0 + 1, (int) Math.round(x0 + ppc));
+            int y1 = Math.max(y0 + 1, (int) Math.round(y0 + ppc));
+            fillI(g, x0, y0, x1, y1, col);
         }
     }
 
@@ -2003,6 +2063,18 @@ public class MapScreen extends Screen {
                 UiSound.click();
                 trimConfirmUntil = 0;
                 GhastAutopilot.get().toggle();
+                return true;
+            }
+            if (abHeatX1 > abHeatX0 && mx >= abHeatX0 && mx < abHeatX1) {
+                UiSound.click();
+                trimConfirmUntil = 0;
+                heatmapVisible = !heatmapVisible;
+                return true;
+            }
+            if (abPngX1 > abPngX0 && mx >= abPngX0 && mx < abPngX1) {
+                UiSound.click();
+                trimConfirmUntil = 0;
+                MapPngExporter.exportCurrentDimensionAsync(currentDimension(), this::showToast);
                 return true;
             }
             if (mx >= abRedrawX0 && mx < abRedrawX1) {
