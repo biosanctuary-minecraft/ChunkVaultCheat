@@ -478,10 +478,10 @@ public class MapScreen extends Screen {
             long[] totals = new long[4];
             for (int i = 0; i < visCount; i++) {
                 MapCache.ChunkColors c = visCol[i];
-                totals[0] += c.m16.count;
-                totals[1] += c.m8.count;
-                totals[2] += c.m4.count;
-                totals[3] += c.m2.count;
+                totals[0] += c.mesh16().count;
+                totals[1] += c.mesh8().count;
+                totals[2] += c.mesh4().count;
+                totals[3] += c.mesh2().count;
             }
             int[] levels = {16, 8, 4, 2};
             for (int i = 0; i < levels.length; i++) {
@@ -521,8 +521,8 @@ public class MapScreen extends Screen {
                     fillDev(g, sx, sy, sx + ppcDev, sy + ppcDev, colors.avg);
                 }
             } else {
-                MapCache.Mesh mesh = detail == 16 ? colors.m16 : detail == 8 ? colors.m8
-                        : detail == 4 ? colors.m4 : colors.m2;
+                MapCache.Mesh mesh = detail == 16 ? colors.mesh16() : detail == 8 ? colors.mesh8()
+                        : detail == 4 ? colors.mesh4() : colors.mesh2();
                 double cell = ppcDev / detail;
                 for (int k = 0; k < mesh.count; k++) {
                     int p = mesh.rects[k];
