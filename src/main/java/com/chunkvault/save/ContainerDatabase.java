@@ -18,6 +18,8 @@ import net.minecraft.world.level.block.entity.EnderChestBlockEntity;
 import net.minecraft.world.level.storage.TagValueOutput;
 import net.minecraft.world.Nameable;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.ChiseledBookShelfBlockEntity;
@@ -54,6 +56,9 @@ public final class ContainerDatabase {
     public static final String CAT_ENDER = "ender";
     public static final String CAT_FURNACES = "furnaces";
     public static final String CAT_OTHER = "other";
+    public static final String ORIGIN_PLAYER = "PLAYER";
+    public static final String ORIGIN_UNKNOWN = "UNKNOWN";
+    public static final String ORIGIN_NATURAL = "NATURAL";
 
     private static final Comparator<ContainerEntry> BY_Y_DESC =
             Comparator.comparingInt(ContainerEntry::y).reversed();
@@ -72,8 +77,17 @@ public final class ContainerDatabase {
             String chestType,
             BlockPos connectedPos,
             boolean opened,
-            CompoundTag blockEntityTag
+            CompoundTag blockEntityTag,
+            String origin
     ) {
+        public boolean isNatural() {
+            return ORIGIN_NATURAL.equals(origin);
+        }
+
+        public boolean isPlayer() {
+            return ORIGIN_PLAYER.equals(origin);
+        }
+
         public BlockPos pos() {
             return new BlockPos(x, y, z);
         }
@@ -306,7 +320,7 @@ public final class ContainerDatabase {
             ContainerEntry entry = new ContainerEntry(
                     key, dimension, pos.getX(), pos.getY(), pos.getZ(),
                     blockId, "", 27, filled,
-                    System.currentTimeMillis(), "", null, true, tag
+                    System.currentTimeMillis(), "", null, true, tag, ORIGIN_PLAYER
             );
             synchronized (INDEX_LOCK) {
                 ENTRIES.put(entry.key(), entry);
@@ -497,11 +511,118 @@ public final class ContainerDatabase {
         }
 
         String key = keyOf(dimension, pos.getX(), pos.getY(), pos.getZ());
+        String origin = classifyOrigin(level, pos, blockId, chestType);
         return new ContainerEntry(
                 key, dimension, pos.getX(), pos.getY(), pos.getZ(),
                 blockId, customName, slotCount, filledSlots,
-                System.currentTimeMillis(), chestType, connectedPos, opened, tag
+                System.currentTimeMillis(), chestType, connectedPos, opened, tag, origin
         );
+    }
+
+    private static String classifyOrigin(ClientLevel level, BlockPos pos, String blockId, String chestType) {
+        String id = blockId == null ? "" : blockId.toLowerCase(Locale.ROOT);
+        if (id.endsWith("shulker_box")
+                || id.endsWith(":ender_chest")
+                || id.endsWith(":trapped_chest")
+                || id.endsWith(":crafter")
+                || id.endsWith(":hopper")) {
+            return ORIGIN_PLAYER;
+        }
+        if ("left".equals(chestType) || "right".equals(chestType)) {
+            return ORIGIN_PLAYER;
+        }
+        if (level == null || pos == null) {
+            return ORIGIN_UNKNOWN;
+        }
+
+        BlockState above = level.getBlockState(pos.above());
+        BlockState below = level.getBlockState(pos.below());
+        if (isContainerBlock(above.getBlock()) || isContainerBlock(below.getBlock())) {
+            return ORIGIN_PLAYER;
+        }
+
+        BlockState self = level.getBlockState(pos);
+        if (!self.getFluidState().isEmpty()) {
+            return ORIGIN_NATURAL;
+        }
+
+        boolean buriedBeach = isBeachBlock(above.getBlock())
+                && isBeachBlock(level.getBlockState(pos.north()).getBlock())
+                && isBeachBlock(level.getBlockState(pos.south()).getBlock())
+                && isBeachBlock(level.getBlockState(pos.east()).getBlock())
+                && isBeachBlock(level.getBlockState(pos.west()).getBlock());
+        if (buriedBeach) {
+            return ORIGIN_NATURAL;
+        }
+
+        int nearbyContainers = 0;
+        int waterCount = 0;
+        boolean hasSpawner = false;
+        boolean hasSculk = false;
+        boolean hasPortal = false;
+        boolean hasVillage = false;
+
+        BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
+        int px = pos.getX();
+        int py = pos.getY();
+        int pz = pos.getZ();
+
+        for (int dx = -5; dx <= 5; dx++) {
+            for (int dz = -5; dz <= 5; dz++) {
+                for (int dy = -2; dy <= 3; dy++) {
+                    if (dx == 0 && dy == 0 && dz == 0) {
+                        continue;
+                    }
+                    mpos.set(px + dx, py + dy, pz + dz);
+                    BlockState st = level.getBlockState(mpos);
+                    if (st.isAir()) {
+                        continue;
+                    }
+                    Block b = st.getBlock();
+                    if (isContainerBlock(b)) {
+                        nearbyContainers++;
+                    }
+                    if (!st.getFluidState().isEmpty() && b == Blocks.WATER) {
+                        waterCount++;
+                    }
+                    if (b == Blocks.SPAWNER || b == Blocks.TRIAL_SPAWNER || b == Blocks.VAULT) {
+                        hasSpawner = true;
+                    } else if (b == Blocks.SCULK || b == Blocks.SCULK_VEIN
+                            || b == Blocks.SCULK_SENSOR || b == Blocks.SCULK_SHRIEKER
+                            || b == Blocks.REINFORCED_DEEPSLATE) {
+                        hasSculk = true;
+                    } else if (b == Blocks.CRYING_OBSIDIAN) {
+                        hasPortal = true;
+                    } else if (b == Blocks.BELL || b == Blocks.DIRT_PATH || b == Blocks.HAY_BLOCK) {
+                        hasVillage = true;
+                    }
+                }
+            }
+        }
+
+        if (hasSpawner || hasSculk || hasPortal || waterCount >= 16) {
+            return ORIGIN_NATURAL;
+        }
+        if (nearbyContainers >= 3 && !hasVillage) {
+            return ORIGIN_PLAYER;
+        }
+        if (hasVillage) {
+            return ORIGIN_NATURAL;
+        }
+        return ORIGIN_UNKNOWN;
+    }
+
+    private static boolean isBeachBlock(Block b) {
+        return b == Blocks.SAND || b == Blocks.GRAVEL || b == Blocks.SANDSTONE || b == Blocks.RED_SAND;
+    }
+
+    private static boolean isContainerBlock(Block b) {
+        return b == Blocks.CHEST
+                || b == Blocks.TRAPPED_CHEST
+                || b == Blocks.BARREL
+                || b == Blocks.HOPPER
+                || b == Blocks.ENDER_CHEST
+                || b instanceof net.minecraft.world.level.block.ShulkerBoxBlock;
     }
 
     public static CompoundTag overrideFor(ClientLevel level, BlockPos pos, BlockEntity be) {
@@ -788,6 +909,7 @@ public final class ContainerDatabase {
                     tag.putInt("filledSlots", e.filledSlots());
                     tag.putLong("updatedAt", e.updatedAt());
                     tag.putBoolean("opened", e.opened());
+                    tag.putString("origin", e.origin() == null ? ORIGIN_UNKNOWN : e.origin());
                     if (e.chestType() != null && !e.chestType().isEmpty()) {
                         tag.putString("chestType", e.chestType());
                     }
@@ -861,9 +983,10 @@ public final class ContainerDatabase {
                             entryTag.getInt("connZ").orElse(0)
                     );
                 }
+                String origin = entryTag.getString("origin").orElse(ORIGIN_UNKNOWN);
                 ENTRIES.put(key, new ContainerEntry(
                         key, parts[0], x, y, z, type, customName,
-                        slotCount, filledSlots, updatedAt, chestType, connectedPos, opened, data
+                        slotCount, filledSlots, updatedAt, chestType, connectedPos, opened, data, origin
                 ));
             }
         } catch (Exception e) {
