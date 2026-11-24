@@ -7,6 +7,7 @@ import com.chunkvault.state.ChunkVaultSettings;
 import com.chunkvault.state.ChunkVaultSettings.MinimapHudItem;
 import com.chunkvault.state.MapPinFilter;
 import com.chunkvault.state.RecordingState;
+import com.chunkvault.state.UiInputGuard;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.textures.FilterMode;
@@ -16,6 +17,7 @@ import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.RenderPipelines;
@@ -114,6 +116,10 @@ public final class MinimapOverlay {
     private static void extract(GuiGraphicsExtractor g, DeltaTracker deltaTracker) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null || mc.gui.hud.isHidden()) {
+            return;
+        }
+        Screen active = UiInputGuard.activeScreen();
+        if (active instanceof MapScreen || active instanceof MinimapLayoutScreen) {
             return;
         }
         ChunkVaultSettings settings = ChunkVaultSettings.get();
