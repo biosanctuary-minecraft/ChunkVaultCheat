@@ -1443,7 +1443,7 @@ public class MapScreen extends Screen {
         AreaPlan.Progress prog = AreaPlan.computeProgress(player.blockPosition().getX() >> 4, player.blockPosition().getZ() >> 4);
         String pct = String.format(Locale.ROOT, "%.1f%%", prog.percent());
         String summary = Lang.s("area.bar_summary", prog.recorded(), prog.total(), pct, prog.remaining());
-        int maxSummaryW = abRedrawX0 - 14;
+        int maxSummaryW = abPngX0 - 14;
         if (this.font.width(summary) > maxSummaryW) {
             summary = prog.recorded() + "/" + prog.total() + " (" + pct + ")";
         }
