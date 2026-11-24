@@ -26,10 +26,12 @@ public abstract class InputBlockMixin extends ClientInput {
         GhastAutopilot auto = GhastAutopilot.get();
         if (auto.isFlying()) {
             boolean fwd = auto.forwardInput();
+            boolean back = auto.backwardInput();
             boolean left = auto.leftInput();
             boolean right = auto.rightInput();
-            this.keyPresses = new Input(fwd, false, left, right, false, false, false);
-            float fVal = fwd ? 1.0f : 0.0f;
+            boolean jump = auto.jumpInput();
+            this.keyPresses = new Input(fwd, back, left, right, jump, false, false);
+            float fVal = (fwd ? 1.0f : 0.0f) - (back ? 1.0f : 0.0f);
             float sVal = (left ? 1.0f : 0.0f) - (right ? 1.0f : 0.0f);
             this.moveVector = new Vec2(sVal, fVal);
             return;
