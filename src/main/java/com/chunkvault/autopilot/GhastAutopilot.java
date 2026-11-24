@@ -42,18 +42,23 @@ public final class GhastAutopilot {
     private volatile String alertReason = "";
     private volatile BlockPos currentTarget;
     private volatile boolean forwardInput;
+    private volatile boolean backwardInput;
     private volatile boolean leftInput;
     private volatile boolean rightInput;
+    private volatile boolean jumpInput;
 
     private boolean savedPauseValid;
     private boolean savedPauseOnLostFocus;
     private boolean ecoFpsApplied;
 
     private int avoidTicks;
-    private int avoidStrafeDir;
+    private int clearCorridorTicks;
+    private int reverseTicks;
+    private BlockPos escapeTarget;
     private int stuckTicks;
     private int blockedStuckTicks;
     private double anchorX;
+    private double anchorY;
     private double anchorZ;
     private boolean anchorInit;
 
@@ -93,12 +98,20 @@ public final class GhastAutopilot {
         return forwardInput;
     }
 
+    public boolean backwardInput() {
+        return backwardInput;
+    }
+
     public boolean leftInput() {
         return leftInput;
     }
 
     public boolean rightInput() {
         return rightInput;
+    }
+
+    public boolean jumpInput() {
+        return jumpInput;
     }
 
     public static HappyGhast activeGhast(LocalPlayer player) {
@@ -141,13 +154,17 @@ public final class GhastAutopilot {
         overrideTarget = null;
         landingMode = false;
         avoidTicks = 0;
-        avoidStrafeDir = 0;
+        clearCorridorTicks = 0;
+        reverseTicks = 0;
+        escapeTarget = null;
         stuckTicks = 0;
         blockedStuckTicks = 0;
         anchorInit = false;
         forwardInput = false;
+        backwardInput = false;
         leftInput = false;
         rightInput = false;
+        jumpInput = false;
 
         if (s.autopilotNoPauseBg() && !savedPauseValid) {
             savedPauseOnLostFocus = mc.options.pauseOnLostFocus;
@@ -190,16 +207,24 @@ public final class GhastAutopilot {
         overrideTarget = landingSpot;
         landingMode = true;
         avoidTicks = 0;
-        avoidStrafeDir = 0;
+        clearCorridorTicks = 0;
+        reverseTicks = 0;
+        escapeTarget = null;
         state = State.LANDING;
     }
 
     public void abortLandingToHover() {
         overrideTarget = null;
         landingMode = false;
+        avoidTicks = 0;
+        clearCorridorTicks = 0;
+        reverseTicks = 0;
+        escapeTarget = null;
         forwardInput = false;
+        backwardInput = false;
         leftInput = false;
         rightInput = false;
+        jumpInput = false;
     }
 
     public void onDisconnect() {
@@ -215,10 +240,14 @@ public final class GhastAutopilot {
         overrideTarget = null;
         landingMode = false;
         forwardInput = false;
+        backwardInput = false;
         leftInput = false;
         rightInput = false;
+        jumpInput = false;
         avoidTicks = 0;
-        avoidStrafeDir = 0;
+        clearCorridorTicks = 0;
+        reverseTicks = 0;
+        escapeTarget = null;
         stuckTicks = 0;
         blockedStuckTicks = 0;
         anchorInit = false;
@@ -335,8 +364,10 @@ public final class GhastAutopilot {
         if (!landingMode && !isAheadChunksLoaded(level, px, pz, dirX, dirZ)) {
             state = State.WAITING_CHUNK;
             forwardInput = false;
+            backwardInput = false;
             leftInput = false;
             rightInput = false;
+            jumpInput = false;
             smoothPitch(player, 0.0f);
             return;
         }
@@ -349,29 +380,57 @@ public final class GhastAutopilot {
             float bDiff = Mth.wrapDegrees(borderYaw - curYaw);
             player.setYRot(curYaw + Mth.clamp(bDiff, -maxTurn, maxTurn));
             forwardInput = Math.abs(bDiff) < 45.0f;
+            backwardInput = false;
             leftInput = false;
             rightInput = false;
+            jumpInput = false;
             smoothPitch(player, 0.0f);
             state = State.AVOIDING;
             return;
         }
 
-        boolean obstacleAhead = !landingMode && scanCorridorBlocked(level, px, py, pz, dirX, dirZ, 4.0, 14.0, 2.5, -1, 4);
-        boolean closeObstacle = !landingMode && scanCorridorBlocked(level, px, py, pz, dirX, dirZ, 2.0, 5.5, 2.5, -1, 4);
+        boolean isNether = Level.NETHER.identifier().toString().equals(dim);
+        double maxSafeY = Level.END.identifier().toString().equals(dim) ? 245.0 : (isNether ? 120.0 : 316.0);
+        boolean ceilingClear = !isNether && py < maxSafeY && !isSpaceBlocked(level, px, py + 4.0, pz, 2.0, 2);
 
-        updateStuckTracking(px, pz, obstacleAhead);
+        boolean obstacleAhead = !landingMode && scanCorridorBlocked(level, px, py, pz, dirX, dirZ, 4.0, 14.0, 2.5, -1, 4);
+
+        updateStuckTracking(px, py, pz, obstacleAhead || !ceilingClear);
         if (blockedStuckTicks >= 160) {
             stopWithAlert(Lang.s("autopilot.alert.stuck"));
             return;
         }
 
-        if (obstacleAhead || avoidTicks > 0 || blockedStuckTicks >= 60) {
-            handleObstacleAvoidance(level, player, dim, px, py, pz, dirX, dirZ, closeObstacle);
-            return;
+        boolean needAvoid = !landingMode
+                && (obstacleAhead || avoidTicks > 0 || escapeTarget != null || reverseTicks > 0 || blockedStuckTicks >= 60);
+        if (needAvoid) {
+            if (!obstacleAhead && ceilingClear && escapeTarget == null && reverseTicks == 0) {
+                clearCorridorTicks++;
+                if (clearCorridorTicks >= 2) {
+                    avoidTicks = 0;
+                    clearCorridorTicks = 0;
+                } else {
+                    state = State.AVOIDING;
+                    smoothPitch(player, 0.0f);
+                    forwardInput = false;
+                    backwardInput = false;
+                    leftInput = false;
+                    rightInput = false;
+                    jumpInput = true;
+                    return;
+                }
+            } else {
+                clearCorridorTicks = 0;
+                handleObstacleAvoidance(level, player, px, py, pz, curYaw, maxTurn, ceilingClear);
+                return;
+            }
         }
 
         if (!landingMode) {
             state = State.FLYING;
+            escapeTarget = null;
+            reverseTicks = 0;
+            clearCorridorTicks = 0;
         }
 
         boolean shouldBrakeForTurn = false;
@@ -392,81 +451,150 @@ public final class GhastAutopilot {
             }
         }
 
-        boolean isOverworld = Level.OVERWORLD.identifier().toString().equals(dim);
         double dy = targetY - py;
-        float desiredPitch = 0.0f;
-        if (dy > 1.5 && !isSpaceBlocked(level, px, py + 4.0, pz, 2.2, 2)) {
-            if (isOverworld && py < 180.0) {
-                desiredPitch = (float) -Mth.clamp(dy * 0.45, 4.0, 22.0);
-            } else {
-                desiredPitch = (float) -Mth.clamp(dy * 0.35, 2.0, 10.0);
-            }
-        } else if (dy < -1.5 && !isSpaceBlocked(level, px, py - 2.0, pz, 2.2, 1)) {
-            desiredPitch = (float) Mth.clamp((-dy) * 0.35, 2.0, 10.0);
-        }
-        smoothPitch(player, desiredPitch);
-
         boolean aligned = Math.abs(yawDiff) <= 55.0f;
-        if (landingMode && horizDist <= 2.5) {
-            forwardInput = false;
-            if (Math.abs(dy) > 1.0) {
-                smoothPitch(player, dy < 0 ? 45.0f : -35.0f);
-                forwardInput = true;
-            }
-        } else {
-            forwardInput = aligned && !shouldBrakeForTurn;
-        }
+        backwardInput = false;
         leftInput = false;
         rightInput = false;
+
+        if (landingMode && horizDist <= 2.5) {
+            if (dy > 1.0) {
+                smoothPitch(player, 0.0f);
+                forwardInput = false;
+                jumpInput = true;
+            } else if (dy < -1.0) {
+                smoothPitch(player, 45.0f);
+                forwardInput = true;
+                jumpInput = false;
+            } else {
+                smoothPitch(player, 0.0f);
+                forwardInput = false;
+                jumpInput = false;
+            }
+            return;
+        }
+
+        float desiredPitch = 0.0f;
+        if (dy > 1.5 && !isSpaceBlocked(level, px, py + 4.0, pz, 2.0, 2)) {
+            desiredPitch = 0.0f;
+            jumpInput = true;
+        } else {
+            jumpInput = false;
+            if (dy < -1.5 && !isSpaceBlocked(level, px, py - 2.0, pz, 2.2, 1)) {
+                desiredPitch = (float) Mth.clamp((-dy) * 0.35, 2.0, 10.0);
+            }
+        }
+        smoothPitch(player, desiredPitch);
+        forwardInput = aligned && !shouldBrakeForTurn;
     }
 
-    private void handleObstacleAvoidance(ClientLevel level, LocalPlayer player, String dim,
-                                         double px, double py, double pz, double dirX, double dirZ,
-                                         boolean closeObstacle) {
+    private void handleObstacleAvoidance(ClientLevel level, LocalPlayer player,
+                                         double px, double py, double pz,
+                                         float curYaw, float maxTurn, boolean ceilingClear) {
         state = State.AVOIDING;
-        boolean isNether = Level.NETHER.identifier().toString().equals(dim);
-        double maxSafeY = Level.END.identifier().toString().equals(dim) ? 245.0 : (isNether ? 120.0 : 316.0);
-        boolean canClimb = !isNether && py < maxSafeY && !isSpaceBlocked(level, px, py + 4.0, pz, 2.5, 3);
 
-        if (canClimb) {
-            smoothPitch(player, closeObstacle ? -65.0f : -55.0f);
-            forwardInput = true;
+        if (ceilingClear) {
+            escapeTarget = null;
+            reverseTicks = 0;
+            smoothPitch(player, 0.0f);
+            forwardInput = false;
+            backwardInput = false;
             leftInput = false;
             rightInput = false;
-            avoidTicks = Math.max(avoidTicks, 12);
-        } else {
-            if (avoidStrafeDir == 0) {
-                double leftX = -dirZ;
-                double leftZ = dirX;
-                boolean leftClear = !scanCorridorBlocked(level, px + leftX * 4.0, py, pz + leftZ * 4.0,
-                        dirX, dirZ, 2.0, 12.0, 2.2, -1, 4);
-                boolean rightClear = !scanCorridorBlocked(level, px - leftX * 4.0, py, pz - leftZ * 4.0,
-                        dirX, dirZ, 2.0, 12.0, 2.2, -1, 4);
-                if (leftClear && !rightClear) {
-                    avoidStrafeDir = 1;
-                } else if (rightClear && !leftClear) {
-                    avoidStrafeDir = -1;
-                } else {
-                    avoidStrafeDir = (avoidTicks & 1) == 0 ? 1 : -1;
-                }
-            }
-            smoothPitch(player, 0.0f);
-            forwardInput = !closeObstacle;
-            leftInput = avoidStrafeDir > 0;
-            rightInput = avoidStrafeDir < 0;
-            avoidTicks = Math.max(avoidTicks, 18);
+            jumpInput = true;
+            avoidTicks = 1;
+            return;
         }
 
-        if (avoidTicks > 0) {
-            avoidTicks--;
-            if (avoidTicks == 0) {
-                avoidStrafeDir = 0;
+        if (escapeTarget != null) {
+            double edx = escapeTarget.getX() + 0.5 - px;
+            double edz = escapeTarget.getZ() + 0.5 - pz;
+            if (Math.hypot(edx, edz) <= 2.5) {
+                escapeTarget = null;
             }
         }
+
+        if (escapeTarget == null && reverseTicks == 0) {
+            escapeTarget = findSkyOpening(level, px, py, pz);
+        }
+
+        if (escapeTarget != null) {
+            double edx = escapeTarget.getX() + 0.5 - px;
+            double edz = escapeTarget.getZ() + 0.5 - pz;
+            float eYaw = (float) Math.toDegrees(Math.atan2(-edx, edz));
+            float eDiff = Mth.wrapDegrees(eYaw - curYaw);
+            player.setYRot(curYaw + Mth.clamp(eDiff, -maxTurn, maxTurn));
+            float ePitch = escapeTarget.getY() < py - 0.8 ? 12.0f : 0.0f;
+            smoothPitch(player, ePitch);
+            forwardInput = Math.abs(eDiff) <= 65.0f;
+            backwardInput = false;
+            leftInput = false;
+            rightInput = false;
+            jumpInput = false;
+            avoidTicks = 1;
+            return;
+        }
+
+        if (reverseTicks == 0) {
+            reverseTicks = 18;
+        }
+        reverseTicks--;
+        smoothPitch(player, 0.0f);
+        forwardInput = false;
+        backwardInput = true;
+        leftInput = false;
+        rightInput = false;
+        jumpInput = false;
+        avoidTicks = 1;
     }
 
-    private void updateStuckTracking(double px, double pz, boolean obstacleAhead) {
-        if (!forwardInput) {
+    private static BlockPos findSkyOpening(ClientLevel level, double px, double py, double pz) {
+        int[] radii = {3, 6, 9, 12};
+        double[] yOffsets = {0.0, -2.0};
+        for (int r : radii) {
+            for (double yOff : yOffsets) {
+                double ty = py + yOff;
+                for (int k = 0; k < 8; k++) {
+                    double ang = k * (Math.PI * 0.25);
+                    double tx = px + Math.cos(ang) * r;
+                    double tz = pz + Math.sin(ang) * r;
+                    if (!RoutePlanner.isInsideSafeBorder(level, tx, tz, RoutePlanner.BORDER_MARGIN)) {
+                        continue;
+                    }
+                    if (isSpaceBlocked(level, tx, ty, tz, 2.0, 3)) {
+                        continue;
+                    }
+                    if (isSpaceBlocked(level, tx, ty + 4.0, tz, 2.0, 6)) {
+                        continue;
+                    }
+                    if (!isLineClear(level, px, py, pz, tx, ty, tz)) {
+                        continue;
+                    }
+                    return BlockPos.containing(tx, ty, tz);
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean isLineClear(ClientLevel level, double x0, double y0, double z0,
+                                       double x1, double y1, double z1) {
+        double dist = Math.sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0) + (z1 - z0) * (z1 - z0));
+        int steps = Math.max(1, (int) Math.ceil(dist / 1.5));
+        for (int i = 1; i <= steps; i++) {
+            double t = (double) i / steps;
+            double lx = x0 + (x1 - x0) * t;
+            double ly = y0 + (y1 - y0) * t;
+            double lz = z0 + (z1 - z0) * t;
+            if (isSpaceBlocked(level, lx, ly, lz, 1.8, 3)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void updateStuckTracking(double px, double py, double pz, boolean blocked) {
+        if (!forwardInput && !backwardInput && !leftInput && !rightInput && !jumpInput) {
             anchorInit = false;
             stuckTicks = 0;
             blockedStuckTicks = 0;
@@ -474,15 +602,20 @@ public final class GhastAutopilot {
         }
         if (!anchorInit) {
             anchorX = px;
+            anchorY = py;
             anchorZ = pz;
             anchorInit = true;
             stuckTicks = 0;
             blockedStuckTicks = 0;
             return;
         }
-        double movedSq = (px - anchorX) * (px - anchorX) + (pz - anchorZ) * (pz - anchorZ);
-        if (movedSq >= 1.5 * 1.5) {
+        double dx = px - anchorX;
+        double dy = py - anchorY;
+        double dz = pz - anchorZ;
+        double movedSq = dx * dx + dy * dy + dz * dz;
+        if (movedSq >= 1.2 * 1.2) {
             anchorX = px;
+            anchorY = py;
             anchorZ = pz;
             stuckTicks = 0;
             blockedStuckTicks = 0;
@@ -490,7 +623,7 @@ public final class GhastAutopilot {
         }
         stuckTicks++;
         if (stuckTicks >= 60) {
-            if (obstacleAhead) {
+            if (blocked) {
                 blockedStuckTicks++;
             } else {
                 blockedStuckTicks = 0;
