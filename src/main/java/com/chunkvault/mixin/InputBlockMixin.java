@@ -1,5 +1,6 @@
 package com.chunkvault.mixin;
 
+import com.chunkvault.autopilot.GhastAutopilot;
 import com.chunkvault.state.UiInputGuard;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.player.ClientInput;
@@ -20,6 +21,17 @@ public abstract class InputBlockMixin extends ClientInput {
             this.keyPresses = Input.EMPTY;
             this.moveVector = Vec2.ZERO;
             KeyMapping.releaseAll();
+            return;
+        }
+        GhastAutopilot auto = GhastAutopilot.get();
+        if (auto.isFlying()) {
+            boolean fwd = auto.forwardInput();
+            boolean left = auto.leftInput();
+            boolean right = auto.rightInput();
+            this.keyPresses = new Input(fwd, false, left, right, false, false, false);
+            float fVal = fwd ? 1.0f : 0.0f;
+            float sVal = (left ? 1.0f : 0.0f) - (right ? 1.0f : 0.0f);
+            this.moveVector = new Vec2(sVal, fVal);
             return;
         }
         if (UiInputGuard.isShiftBlocked() && this.keyPresses.shift()) {
