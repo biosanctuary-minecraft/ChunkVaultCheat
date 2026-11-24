@@ -50,6 +50,7 @@ public final class SafetyMonitor {
     private boolean mlgActive;
     private boolean mlgPlacedWater;
     private int mlgClicks;
+    private int mlgClickCooldown;
     private int mlgPickupDelay;
     private InteractionHand mlgHand = InteractionHand.MAIN_HAND;
     private boolean mlgSwappedThisFall;
@@ -114,6 +115,7 @@ public final class SafetyMonitor {
         mlgActive = false;
         mlgPlacedWater = false;
         mlgClicks = 0;
+        mlgClickCooldown = 0;
         mlgPickupDelay = 0;
         mlgSwappedThisFall = false;
     }
@@ -431,6 +433,7 @@ public final class SafetyMonitor {
         if (!mlgActive) {
             mlgActive = true;
             mlgClicks = 0;
+            mlgClickCooldown = 0;
             mlgPlacedWater = false;
             mlgPickupDelay = 0;
             mlgSwappedThisFall = false;
@@ -459,17 +462,29 @@ public final class SafetyMonitor {
             return;
         }
 
+        if (mlgClickCooldown > 0) {
+            mlgClickCooldown--;
+            return;
+        }
+
         double distToGround = player.getY() - hit.getLocation().y;
         if (distToGround <= 4.5 && mlgClicks < 3 && !player.isInWater()) {
             ItemStack before = player.getItemInHand(hand);
+            if (before.is(Items.BUCKET)) {
+                mlgPlacedWater = true;
+                mlgPickupDelay = 0;
+                return;
+            }
             boolean isWaterBucket = before.is(Items.WATER_BUCKET);
-            BlockHitResult topHit = new BlockHitResult(hit.getLocation(), Direction.UP, hit.getBlockPos(), false);
-            mc.gameMode.useItemOn(player, hand, topHit);
-            if (isWaterBucket || before.is(Items.POWDER_SNOW_BUCKET)) {
+            if (isWaterBucket) {
                 mc.gameMode.useItem(player, hand);
+            } else {
+                BlockHitResult topHit = new BlockHitResult(hit.getLocation(), Direction.UP, hit.getBlockPos(), false);
+                mc.gameMode.useItemOn(player, hand, topHit);
             }
             mlgClicks++;
-            if (isWaterBucket && (player.getItemInHand(hand).is(Items.BUCKET) || mlgClicks >= 3)) {
+            mlgClickCooldown = 2;
+            if (isWaterBucket && (player.getItemInHand(hand).is(Items.BUCKET) || player.isInWater() || mlgClicks >= 3)) {
                 mlgPlacedWater = true;
                 mlgPickupDelay = 0;
                 player.playSound(SoundEvents.BUCKET_EMPTY, 1.0f, 1.0f);
