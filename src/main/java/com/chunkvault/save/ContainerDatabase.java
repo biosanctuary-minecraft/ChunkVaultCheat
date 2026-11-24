@@ -582,9 +582,7 @@ public final class ContainerDatabase {
                     }
                     if (b == Blocks.SPAWNER || b == Blocks.TRIAL_SPAWNER || b == Blocks.VAULT) {
                         hasSpawner = true;
-                    } else if (b == Blocks.TUFF_BRICKS || b == Blocks.CHISELED_TUFF_BRICKS
-                            || b == Blocks.WAXED_OXIDIZED_COPPER || b == Blocks.WAXED_COPPER_GRATE
-                            || b == Blocks.WAXED_COPPER_BULB) {
+                    } else if (b == Blocks.TUFF_BRICKS || b == Blocks.CHISELED_TUFF_BRICKS) {
                         hasTrialBlock = true;
                     } else if (b == Blocks.SCULK || b == Blocks.SCULK_VEIN
                             || b == Blocks.SCULK_SENSOR || b == Blocks.SCULK_SHRIEKER
@@ -598,8 +596,6 @@ public final class ContainerDatabase {
                         hasStoneBricks = true;
                     } else if (b == Blocks.CUT_SANDSTONE) {
                         hasCutSandstone = true;
-                    } else if (b == Blocks.ORANGE_TERRACOTTA) {
-                        hasOrangeTerracotta = true;
                     } else if (dy < 0 && near5 && b == Blocks.TNT) {
                         hasTntBelow = true;
                     } else if (b == Blocks.CRYING_OBSIDIAN) {
@@ -616,6 +612,15 @@ public final class ContainerDatabase {
                             || b == Blocks.FLETCHING_TABLE || b == Blocks.CARTOGRAPHY_TABLE
                             || b == Blocks.SMITHING_TABLE) {
                         hasVillage = true;
+                    } else {
+                        String path = BuiltInRegistries.BLOCK.getKey(b).getPath();
+                        if (path.equals("orange_terracotta")) {
+                            hasOrangeTerracotta = true;
+                        } else if (path.equals("waxed_oxidized_copper")
+                                || path.contains("copper_grate")
+                                || path.contains("copper_bulb")) {
+                            hasTrialBlock = true;
+                        }
                     }
                 }
             }
