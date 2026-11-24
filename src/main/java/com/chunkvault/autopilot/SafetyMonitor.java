@@ -7,6 +7,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.tags.ItemTags;
@@ -55,6 +56,9 @@ public final class SafetyMonitor {
 
     private BlockPos landingTarget;
     private String landingReason = "";
+    private boolean eatingNow;
+    private int eatPrevSlot = -1;
+    private int eatTicks;
 
     private SafetyMonitor() {}
 
@@ -102,6 +106,7 @@ public final class SafetyMonitor {
         resetMlg();
         landingTarget = null;
         landingReason = "";
+        stopEating(Minecraft.getInstance());
         tickCounter = 0;
     }
 
@@ -132,7 +137,15 @@ public final class SafetyMonitor {
         if (!auto.isActive()) {
             landingTarget = null;
             landingReason = "";
+            if (eatingNow) {
+                stopEating(mc);
+            }
             return;
+        }
+        if (s.autopilotAutoEat() && !mlgActive) {
+            tickAutoEat(mc, player);
+        } else if (eatingNow) {
+            stopEating(mc);
         }
 
         if (auto.state() == GhastAutopilot.State.LANDING && landingTarget != null) {
@@ -498,5 +511,75 @@ public final class SafetyMonitor {
             }
         }
         return null;
+    }
+
+    private void tickAutoEat(Minecraft mc, LocalPlayer player) {
+        if (mc.gameMode == null) {
+            return;
+        }
+        if (eatingNow) {
+            eatTicks++;
+            boolean stillHungry = player.getFoodData().getFoodLevel() < 20;
+            ItemStack cur = player.getInventory().getItem(player.getInventory().getSelectedSlot());
+            if (!stillHungry || !isSafeFood(cur) || eatTicks > 45) {
+                stopEating(mc);
+                return;
+            }
+            mc.options.keyUse.setDown(true);
+            if (!player.isUsingItem()) {
+                mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+            }
+            return;
+        }
+        if (player.getFoodData().getFoodLevel() > 14 || player.isCreative() || player.isSpectator()) {
+            return;
+        }
+        int foodSlot = findHotbarFoodSlot(player);
+        if (foodSlot < 0) {
+            return;
+        }
+        eatPrevSlot = player.getInventory().getSelectedSlot();
+        player.getInventory().setSelectedSlot(foodSlot);
+        eatingNow = true;
+        eatTicks = 0;
+        mc.options.keyUse.setDown(true);
+        mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+    }
+
+    private void stopEating(Minecraft mc) {
+        if (!eatingNow) {
+            return;
+        }
+        eatingNow = false;
+        eatTicks = 0;
+        if (mc != null) {
+            mc.options.keyUse.setDown(false);
+            if (mc.player != null && eatPrevSlot >= 0 && eatPrevSlot < 9) {
+                mc.player.getInventory().setSelectedSlot(eatPrevSlot);
+            }
+        }
+        eatPrevSlot = -1;
+    }
+
+    private static int findHotbarFoodSlot(LocalPlayer player) {
+        for (int i = 0; i < 9; i++) {
+            if (isSafeFood(player.getInventory().getItem(i))) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static boolean isSafeFood(ItemStack stack) {
+        if (stack == null || stack.isEmpty() || !stack.has(DataComponents.FOOD)) {
+            return false;
+        }
+        Item item = stack.getItem();
+        return item != Items.ROTTEN_FLESH
+                && item != Items.SPIDER_EYE
+                && item != Items.POISONOUS_POTATO
+                && item != Items.PUFFERFISH
+                && item != Items.CHORUS_FRUIT
+                && item != Items.SUSPICIOUS_STEW;
     }
 }
