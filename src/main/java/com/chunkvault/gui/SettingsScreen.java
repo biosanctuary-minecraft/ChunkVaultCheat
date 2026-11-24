@@ -146,7 +146,7 @@ public class SettingsScreen extends Screen {
             case TAB_RECORDING -> 6;
             case TAB_WORLD -> 3;
             case TAB_MINIMAP -> 6 + HUD_ITEMS.length;
-            case TAB_AUTOPILOT -> 18;
+            case TAB_AUTOPILOT -> 19;
             case TAB_HOTKEYS -> hotkeyEntries.size();
             default -> 0;
         };
@@ -574,6 +574,11 @@ public class SettingsScreen extends Screen {
                 Lang.s("autopilot.set.show_route"), Lang.s("autopilot.set.show_route.desc"),
                 s.autopilotShowRoute() ? Lang.s("common.on") : Lang.s("common.off"),
                 s.autopilotShowRoute(), true);
+
+        drawToggleRow(g, 18, contentRight, mouseX, mouseY, 0xFFFFB830,
+                Lang.s("autopilot.set.auto_eat"), Lang.s("autopilot.set.auto_eat.desc"),
+                s.autopilotAutoEat() ? Lang.s("common.on") : Lang.s("common.off"),
+                s.autopilotAutoEat(), true);
     }
 
     private void drawHotkeysTab(GuiGraphicsExtractor g, int contentRight, int mouseX, int mouseY) {
@@ -1012,6 +1017,7 @@ public class SettingsScreen extends Screen {
                         case 15 -> { UiSound.click(); s.setAutopilotStopLowGhastHp(!s.autopilotStopLowGhastHp()); return true; }
                         case 16 -> { UiSound.click(); s.setAutopilotStopForeignPlayer(!s.autopilotStopForeignPlayer()); return true; }
                         case 17 -> { UiSound.click(); s.setAutopilotShowRoute(!s.autopilotShowRoute()); return true; }
+                        case 18 -> { UiSound.click(); s.setAutopilotAutoEat(!s.autopilotAutoEat()); return true; }
                         default -> {}
                     }
                 }
