@@ -29,10 +29,38 @@ public final class MapCache {
         public final int[] l4 = new int[16];
         public final int[] l2 = new int[4];
         public int avg;
-        public Mesh m16;
-        public Mesh m8;
-        public Mesh m4;
-        public Mesh m2;
+        private Mesh m16;
+        private Mesh m8;
+        private Mesh m4;
+        private Mesh m2;
+
+        public Mesh mesh16() {
+            if (m16 == null) {
+                m16 = mesh(px, 16);
+            }
+            return m16;
+        }
+
+        public Mesh mesh8() {
+            if (m8 == null) {
+                m8 = mesh(l8, 8);
+            }
+            return m8;
+        }
+
+        public Mesh mesh4() {
+            if (m4 == null) {
+                m4 = mesh(l4, 4);
+            }
+            return m4;
+        }
+
+        public Mesh mesh2() {
+            if (m2 == null) {
+                m2 = mesh(l2, 2);
+            }
+            return m2;
+        }
     }
 
     public static final class Mesh {
@@ -485,10 +513,6 @@ public final class MapCache {
         downsample(out.px, 16, out.l8, 8);
         downsample(out.l8, 8, out.l4, 4);
         downsample(out.l4, 4, out.l2, 2);
-        out.m16 = mesh(out.px, 16);
-        out.m8 = mesh(out.l8, 8);
-        out.m4 = mesh(out.l4, 4);
-        out.m2 = mesh(out.l2, 2);
 
         long sumR = 0;
         long sumG = 0;
