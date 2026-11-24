@@ -288,6 +288,44 @@ public final class WorldSaveManager {
         }
     }
 
+    public void writeInitialLevelDatAsync(BlockPos spawnPos, UUID uuid) {
+        if (closed) {
+            return;
+        }
+        try {
+            ioExecutor.execute(() -> {
+                if (!closed) {
+                    LevelDatWriter.write(rootDir, gameDir, levelName, spawnPos, uuid);
+                }
+            });
+        } catch (RejectedExecutionException ignored) {
+        }
+    }
+
+    public void checkpointAsync(BlockPos spawnPos, UUID uuid, CompoundTag playerTag) {
+        if (closed) {
+            return;
+        }
+        try {
+            ioExecutor.execute(() -> {
+                if (closed) {
+                    return;
+                }
+                try {
+                    flushEntities();
+                    ContainerDatabase.flushNow();
+                    if (playerTag != null && uuid != null) {
+                        PlayerDataWriter.writeToWorld(rootDir, uuid, playerTag);
+                    }
+                    LevelDatWriter.write(rootDir, gameDir, levelName, spawnPos, uuid);
+                } catch (Exception e) {
+                    System.err.println("[ChunkVault] Checkpoint failed: " + e);
+                }
+            });
+        } catch (RejectedExecutionException ignored) {
+        }
+    }
+
     public synchronized void closeAndFinish(BlockPos spawnPos, UUID uuid, CompoundTag playerTag) {
         closed = true;
         ioExecutor.shutdown();
