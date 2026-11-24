@@ -407,5 +407,17 @@
   "chunkvault.explorer.play_sp_confirm_hint": "Нажмите «Точно?», чтобы выйти с сервера и открыть «%s» в одиночке",
   "chunkvault.explorer.play_sp_preparing": "Подготовка превью-мира для одиночки…",
   "chunkvault.preview.record_blocked": "Режим просмотра сохранённого мира — запись отключена.",
-  "chunkvault.button.back_server": "НА СЕРВЕР"
+  "chunkvault.button.back_server": "НА СЕРВЕР",
+  "chunkvault.map.filter.hide_natural": "Без нат.",
+  "chunkvault.db.status.hide_natural": "Статус: Без натур.",
+  "chunkvault.area.btn_heat": "HEAT",
+  "chunkvault.area.btn_png": "PNG",
+  "chunkvault.basefinder.detected": "Обнаружена база около X:%s Z:%s (балл %s) — записано в chunkvault_finds.txt",
+  "chunkvault.autopilot.set.auto_eat": "Авто-еда на лету",
+  "chunkvault.autopilot.set.auto_eat.desc": "Автоматически есть еду из хотбара при голоде <= 14 без остановки",
+  "chunkvault.export.started": "Экспорт карты в PNG в фоне…",
+  "chunkvault.export.busy": "Экспорт PNG уже выполняется.",
+  "chunkvault.export.empty": "В этом измерении нет записанных чанков для экспорта.",
+  "chunkvault.export.done": "Карта сохранена в PNG: %s (%sx%s)",
+  "chunkvault.export.failed": "Ошибка экспорта PNG: %s"
 }
