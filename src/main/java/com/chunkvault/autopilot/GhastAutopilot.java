@@ -375,22 +375,18 @@ public final class GhastAutopilot {
         }
 
         boolean shouldBrakeForTurn = false;
-        if (horizDist < 5.0) {
-            if (landingMode) {
+        if (!landingMode && horizDist < 5.0) {
+            List<BlockPos> preview = RoutePlanner.get().previewWaypoints(2);
+            if (preview.size() < 2) {
                 shouldBrakeForTurn = true;
             } else {
-                List<BlockPos> preview = RoutePlanner.get().previewWaypoints(2);
-                if (preview.size() < 2) {
-                    shouldBrakeForTurn = true;
-                } else {
-                    BlockPos nextWp = preview.get(1);
-                    double ndx = nextWp.getX() - target.getX();
-                    double ndz = nextWp.getZ() - target.getZ();
-                    if (ndx * ndx + ndz * ndz > 1.0) {
-                        float nextSegYaw = (float) Math.toDegrees(Math.atan2(-ndx, ndz));
-                        if (Math.abs(Mth.wrapDegrees(nextSegYaw - desiredYaw)) > 45.0f) {
-                            shouldBrakeForTurn = true;
-                        }
+                BlockPos nextWp = preview.get(1);
+                double ndx = nextWp.getX() - target.getX();
+                double ndz = nextWp.getZ() - target.getZ();
+                if (ndx * ndx + ndz * ndz > 1.0) {
+                    float nextSegYaw = (float) Math.toDegrees(Math.atan2(-ndx, ndz));
+                    if (Math.abs(Mth.wrapDegrees(nextSegYaw - desiredYaw)) > 45.0f) {
+                        shouldBrakeForTurn = true;
                     }
                 }
             }
@@ -399,9 +395,9 @@ public final class GhastAutopilot {
         double dy = targetY - py;
         float desiredPitch = 0.0f;
         if (dy > 1.5 && !isSpaceBlocked(level, px, py + 4.0, pz, 2.2, 2)) {
-            desiredPitch = (float) -Mth.clamp(10.0 + dy * 1.6, 10.0, 35.0);
+            desiredPitch = (float) -Mth.clamp(dy * 0.35, 2.0, 10.0);
         } else if (dy < -1.5 && !isSpaceBlocked(level, px, py - 2.0, pz, 2.2, 1)) {
-            desiredPitch = (float) Mth.clamp(8.0 + (-dy) * 1.4, 8.0, 25.0);
+            desiredPitch = (float) Mth.clamp((-dy) * 0.35, 2.0, 10.0);
         }
         smoothPitch(player, desiredPitch);
 
@@ -428,7 +424,7 @@ public final class GhastAutopilot {
         boolean canClimb = !isNether && py < maxSafeY && !isSpaceBlocked(level, px, py + 4.0, pz, 2.5, 3);
 
         if (canClimb) {
-            smoothPitch(player, closeObstacle ? -70.0f : -58.0f);
+            smoothPitch(player, closeObstacle ? -65.0f : -55.0f);
             forwardInput = true;
             leftInput = false;
             rightInput = false;
