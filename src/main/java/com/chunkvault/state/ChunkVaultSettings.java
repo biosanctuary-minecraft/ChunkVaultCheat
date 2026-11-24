@@ -1,5 +1,6 @@
 package com.chunkvault.state;
 
+import com.chunkvault.autopilot.RouteMode;
 import net.fabricmc.loader.api.FabricLoader;
 
 import java.io.IOException;
@@ -81,6 +82,15 @@ public final class ChunkVaultSettings {
     private volatile double minimapZoom = 0.5;
     private volatile boolean minimapHudEnabled = true;
     private volatile boolean minimapHudAbove = false;
+    private volatile RouteMode autopilotRouteMode = RouteMode.SPIRAL;
+    private volatile int autopilotOverlap = 1;
+    private volatile int autopilotHeightOverworld = 300;
+    private volatile int autopilotHeightEnd = 140;
+    private volatile int autopilotHeightNether = 100;
+    private volatile int autopilotTurnSpeed = 1;
+    private volatile boolean autopilotNoPauseBg = true;
+    private volatile boolean autopilotEcoFps = true;
+    private volatile boolean autopilotShowRoute = true;
     private final EnumSet<ContainerCategory> enabledContainers = EnumSet.allOf(ContainerCategory.class);
     private final EnumSet<MinimapHudItem> enabledHudItems = defaultHudItems();
 
@@ -271,6 +281,115 @@ public final class ChunkVaultSettings {
         save();
     }
 
+    public RouteMode autopilotRouteMode() {
+        return autopilotRouteMode;
+    }
+
+    public void setAutopilotRouteMode(RouteMode mode) {
+        this.autopilotRouteMode = mode == null ? RouteMode.SPIRAL : mode;
+        save();
+    }
+
+    public int autopilotOverlap() {
+        return autopilotOverlap;
+    }
+
+    public void setAutopilotOverlap(int overlap) {
+        this.autopilotOverlap = Math.max(0, Math.min(4, overlap));
+        save();
+    }
+
+    public int autopilotHeightOverworld() {
+        return autopilotHeightOverworld;
+    }
+
+    public void setAutopilotHeightOverworld(int y) {
+        this.autopilotHeightOverworld = Math.max(64, Math.min(318, y));
+        save();
+    }
+
+    public int autopilotHeightEnd() {
+        return autopilotHeightEnd;
+    }
+
+    public void setAutopilotHeightEnd(int y) {
+        this.autopilotHeightEnd = Math.max(64, Math.min(250, y));
+        save();
+    }
+
+    public int autopilotHeightNether() {
+        return autopilotHeightNether;
+    }
+
+    public void setAutopilotHeightNether(int y) {
+        this.autopilotHeightNether = Math.max(35, Math.min(120, y));
+        save();
+    }
+
+    public int autopilotTargetY(String dimensionId) {
+        if ("minecraft:the_end".equals(dimensionId)) {
+            return autopilotHeightEnd;
+        }
+        if ("minecraft:the_nether".equals(dimensionId)) {
+            return autopilotHeightNether;
+        }
+        return autopilotHeightOverworld;
+    }
+
+    public void setAutopilotTargetY(String dimensionId, int y) {
+        if ("minecraft:the_end".equals(dimensionId)) {
+            setAutopilotHeightEnd(y);
+        } else if ("minecraft:the_nether".equals(dimensionId)) {
+            setAutopilotHeightNether(y);
+        } else {
+            setAutopilotHeightOverworld(y);
+        }
+    }
+
+    public int autopilotTurnSpeed() {
+        return autopilotTurnSpeed;
+    }
+
+    public void setAutopilotTurnSpeed(int speed) {
+        this.autopilotTurnSpeed = Math.max(0, Math.min(2, speed));
+        save();
+    }
+
+    public float autopilotMaxTurnDeg() {
+        return switch (autopilotTurnSpeed) {
+            case 0 -> 5.0f;
+            case 2 -> 14.0f;
+            default -> 9.0f;
+        };
+    }
+
+    public boolean autopilotNoPauseBg() {
+        return autopilotNoPauseBg;
+    }
+
+    public void setAutopilotNoPauseBg(boolean value) {
+        this.autopilotNoPauseBg = value;
+        save();
+    }
+
+    public boolean autopilotEcoFps() {
+        return autopilotEcoFps;
+    }
+
+    public void setAutopilotEcoFps(boolean value) {
+        this.autopilotEcoFps = value;
+        save();
+    }
+
+    public boolean autopilotShowRoute() {
+        return autopilotShowRoute;
+    }
+
+    public void setAutopilotShowRoute(boolean value) {
+        this.autopilotShowRoute = value;
+        save();
+    }
+
     public void resetMinimapLayout() {
         this.minimapX = 0.0;
         this.minimapY = 0.0;
@@ -348,6 +467,15 @@ public final class ChunkVaultSettings {
             minimapZoom = snapZoom(Double.parseDouble(p.getProperty("minimapZoom", "0.5")));
             minimapHudEnabled = Boolean.parseBoolean(p.getProperty("minimapHudEnabled", "true"));
             minimapHudAbove = Boolean.parseBoolean(p.getProperty("minimapHudAbove", "false"));
+            autopilotRouteMode = RouteMode.byId(p.getProperty("autopilotRouteMode", "spiral"));
+            autopilotOverlap = Math.max(0, Math.min(4, Integer.parseInt(p.getProperty("autopilotOverlap", "1"))));
+            autopilotHeightOverworld = Math.max(64, Math.min(318, Integer.parseInt(p.getProperty("autopilotHeightOverworld", "300"))));
+            autopilotHeightEnd = Math.max(64, Math.min(250, Integer.parseInt(p.getProperty("autopilotHeightEnd", "140"))));
+            autopilotHeightNether = Math.max(35, Math.min(120, Integer.parseInt(p.getProperty("autopilotHeightNether", "100"))));
+            autopilotTurnSpeed = Math.max(0, Math.min(2, Integer.parseInt(p.getProperty("autopilotTurnSpeed", "1"))));
+            autopilotNoPauseBg = Boolean.parseBoolean(p.getProperty("autopilotNoPauseBg", "true"));
+            autopilotEcoFps = Boolean.parseBoolean(p.getProperty("autopilotEcoFps", "true"));
+            autopilotShowRoute = Boolean.parseBoolean(p.getProperty("autopilotShowRoute", "true"));
             enabledContainers.clear();
             for (ContainerCategory c : ContainerCategory.values()) {
                 if (Boolean.parseBoolean(p.getProperty("container." + c.key(), "true"))) {
@@ -382,6 +510,15 @@ public final class ChunkVaultSettings {
         p.setProperty("minimapZoom", Double.toString(minimapZoom));
         p.setProperty("minimapHudEnabled", Boolean.toString(minimapHudEnabled));
         p.setProperty("minimapHudAbove", Boolean.toString(minimapHudAbove));
+        p.setProperty("autopilotRouteMode", autopilotRouteMode.id());
+        p.setProperty("autopilotOverlap", Integer.toString(autopilotOverlap));
+        p.setProperty("autopilotHeightOverworld", Integer.toString(autopilotHeightOverworld));
+        p.setProperty("autopilotHeightEnd", Integer.toString(autopilotHeightEnd));
+        p.setProperty("autopilotHeightNether", Integer.toString(autopilotHeightNether));
+        p.setProperty("autopilotTurnSpeed", Integer.toString(autopilotTurnSpeed));
+        p.setProperty("autopilotNoPauseBg", Boolean.toString(autopilotNoPauseBg));
+        p.setProperty("autopilotEcoFps", Boolean.toString(autopilotEcoFps));
+        p.setProperty("autopilotShowRoute", Boolean.toString(autopilotShowRoute));
         for (ContainerCategory c : ContainerCategory.values()) {
             p.setProperty("container." + c.key(), Boolean.toString(enabledContainers.contains(c)));
         }
