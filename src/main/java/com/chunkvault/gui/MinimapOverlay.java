@@ -753,20 +753,39 @@ public final class MinimapOverlay {
     }
 
     private static void drawDevLine(GuiGraphicsExtractor g, double x0, double y0, double x1, double y1, int thickness, int color) {
-        double dx = x1 - x0;
-        double dy = y1 - y0;
-        double dist = Math.hypot(dx, dy);
-        if (dist < 1.0) {
+        int pad = thickness + 2;
+        if ((x0 < clipX0 - pad && x1 < clipX0 - pad)
+                || (x0 > clipX1 + pad && x1 > clipX1 + pad)
+                || (y0 < clipY0 - pad && y1 < clipY0 - pad)
+                || (y0 > clipY1 + pad && y1 > clipY1 + pad)) {
             return;
         }
-        int steps = Math.min(800, Math.max(1, (int) Math.ceil(dist / Math.max(1.0, thickness))));
         int half = thickness / 2;
-        for (int i = 0; i <= steps; i++) {
-            double t = (double) i / steps;
-            int px = (int) Math.round(x0 + dx * t);
-            int py = (int) Math.round(y0 + dy * t);
-            fillI(g, px - half, py - half, px - half + thickness, py - half + thickness, color);
+        if (Math.abs(x1 - x0) < 0.75) {
+            int ix = (int) Math.round((x0 + x1) * 0.5);
+            int iy0 = (int) Math.round(Math.min(y0, y1));
+            int iy1 = (int) Math.round(Math.max(y0, y1));
+            fillI(g, ix - half, iy0 - half, ix - half + thickness, iy1 - half + thickness, color);
+            return;
         }
+        if (Math.abs(y1 - y0) < 0.75) {
+            int iy = (int) Math.round((y0 + y1) * 0.5);
+            int ix0 = (int) Math.round(Math.min(x0, x1));
+            int ix1 = (int) Math.round(Math.max(x0, x1));
+            fillI(g, ix0 - half, iy - half, ix1 - half + thickness, iy - half + thickness, color);
+            return;
+        }
+        double dx = x1 - x0;
+        double dy = y1 - y0;
+        double len = Math.hypot(dx, dy);
+        if (len < 1.0) {
+            return;
+        }
+        g.pose().pushMatrix();
+        g.pose().translate((float) x0, (float) y0);
+        g.pose().rotate((float) Math.atan2(dy, dx));
+        g.fill(0, -half, (int) Math.ceil(len), -half + thickness, color);
+        g.pose().popMatrix();
     }
 
     private static void fillI(GuiGraphicsExtractor g, int x0, int y0, int x1, int y1, int color) {
