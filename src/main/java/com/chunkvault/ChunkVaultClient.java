@@ -1,6 +1,7 @@
 package com.chunkvault;
 
 import com.chunkvault.autopilot.GhastAutopilot;
+import com.chunkvault.autopilot.SafetyMonitor;
 import com.chunkvault.gui.AreaHudOverlay;
 import com.chunkvault.gui.AreaInputScreen;
 import com.chunkvault.gui.ContainerDatabaseScreen;
@@ -188,6 +189,7 @@ public class ChunkVaultClient implements ClientModInitializer {
                 AreaEtaTracker.reset();
                 DirtyChunkTracker.clear();
                 GhastAutopilot.get().onDisconnect();
+                SafetyMonitor.get().onDisconnect();
                 UiInputGuard.clear();
                 if (RecordingState.get().isActive()) {
                     stopRecordingSync();
@@ -207,6 +209,7 @@ public class ChunkVaultClient implements ClientModInitializer {
             AreaEtaTracker.tickSpeed();
             AutoRecord.tick();
             ProjectMap.tick();
+            SafetyMonitor.get().tick(client);
             GhastAutopilot.get().tick(client);
             while (openMapKey.consumeClick()) {
                 if (client.player != null) {
