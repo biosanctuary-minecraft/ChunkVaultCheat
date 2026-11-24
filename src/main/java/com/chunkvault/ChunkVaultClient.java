@@ -12,6 +12,7 @@ import com.chunkvault.gui.MapScreen;
 import com.chunkvault.gui.MinimapOverlay;
 import com.chunkvault.gui.ProjectMap;
 import com.chunkvault.gui.SettingsScreen;
+import com.chunkvault.save.MapPngExporter;
 import com.chunkvault.save.PlayerDataWriter;
 import com.chunkvault.save.VoidWorldGenBuilder;
 import com.chunkvault.state.AreaEtaTracker;
@@ -367,6 +368,7 @@ public class ChunkVaultClient implements ClientModInitializer {
                         .then(literal("map").executes(ctx -> map(ctx.getSource())))
                         .then(literal("chests").executes(ctx -> chests(ctx.getSource())))
                         .then(literal("settings").executes(ctx -> settings(ctx.getSource())))
+                        .then(literal("exportpng").executes(ctx -> exportPng(ctx.getSource())))
                         .then(literal("area")
                                 .then(literal("set")
                                         .executes(ctx -> areaSetGui(ctx.getSource()))
@@ -665,6 +667,15 @@ public class ChunkVaultClient implements ClientModInitializer {
         }
         openChestsNextTick = true;
         return 1;
+    }
+
+    private int exportPng(FabricClientCommandSource source) {
+        var level = Minecraft.getInstance().level;
+        if (level == null) {
+            return 0;
+        }
+        String dim = level.dimension().identifier().toString();
+        return MapPngExporter.exportCurrentDimensionAsync(dim, null) ? 1 : 0;
     }
 
     private int settings(FabricClientCommandSource source) {
