@@ -522,6 +522,7 @@ public final class ContainerDatabase {
     private static String classifyOrigin(ClientLevel level, BlockPos pos, String blockId, String chestType) {
         String id = blockId == null ? "" : blockId.toLowerCase(Locale.ROOT);
         boolean isEnd = level != null && Level.END.equals(level.dimension());
+        boolean isNether = level != null && Level.NETHER.equals(level.dimension());
         if (id.endsWith("shulker_box") || id.endsWith(":crafter")) {
             return ORIGIN_PLAYER;
         }
@@ -539,8 +540,17 @@ public final class ContainerDatabase {
         int nearbyContainers = 0;
         int waterCount = 0;
         boolean hasSpawner = false;
+        boolean hasTrialBlock = false;
         boolean hasSculk = false;
-        boolean hasPortal = false;
+        boolean hasStrongholdDirect = false;
+        boolean hasIronBars = false;
+        boolean hasStoneBricks = false;
+        boolean hasCutSandstone = false;
+        boolean hasOrangeTerracotta = false;
+        boolean hasTntBelow = false;
+        boolean hasCryingObsidian = false;
+        boolean hasObsidian = false;
+        boolean hasNetherRock = false;
         boolean hasEndCity = false;
         boolean hasVillage = false;
 
@@ -549,9 +559,10 @@ public final class ContainerDatabase {
         int py = pos.getY();
         int pz = pos.getZ();
 
-        for (int dx = -5; dx <= 5; dx++) {
-            for (int dz = -5; dz <= 5; dz++) {
-                for (int dy = -2; dy <= 3; dy++) {
+        for (int dx = -7; dx <= 7; dx++) {
+            for (int dz = -7; dz <= 7; dz++) {
+                boolean near5 = Math.abs(dx) <= 5 && Math.abs(dz) <= 5;
+                for (int dy = -3; dy <= 4; dy++) {
                     if (dx == 0 && dy == 0 && dz == 0) {
                         continue;
                     }
@@ -561,31 +572,61 @@ public final class ContainerDatabase {
                         continue;
                     }
                     Block b = st.getBlock();
-                    if (isContainerBlock(b)) {
-                        nearbyContainers++;
-                    }
-                    if (!st.getFluidState().isEmpty() && b == Blocks.WATER) {
-                        waterCount++;
+                    if (near5 && dy >= -2 && dy <= 3) {
+                        if (isContainerBlock(b)) {
+                            nearbyContainers++;
+                        }
+                        if (!st.getFluidState().isEmpty() && b == Blocks.WATER) {
+                            waterCount++;
+                        }
                     }
                     if (b == Blocks.SPAWNER || b == Blocks.TRIAL_SPAWNER || b == Blocks.VAULT) {
                         hasSpawner = true;
+                    } else if (b == Blocks.TUFF_BRICKS || b == Blocks.CHISELED_TUFF_BRICKS
+                            || b == Blocks.WAXED_OXIDIZED_COPPER || b == Blocks.WAXED_COPPER_GRATE
+                            || b == Blocks.WAXED_COPPER_BULB) {
+                        hasTrialBlock = true;
                     } else if (b == Blocks.SCULK || b == Blocks.SCULK_VEIN
                             || b == Blocks.SCULK_SENSOR || b == Blocks.SCULK_SHRIEKER
                             || b == Blocks.REINFORCED_DEEPSLATE) {
                         hasSculk = true;
+                    } else if (b == Blocks.INFESTED_STONE_BRICKS || b == Blocks.END_PORTAL_FRAME) {
+                        hasStrongholdDirect = true;
+                    } else if (b == Blocks.IRON_BARS) {
+                        hasIronBars = true;
+                    } else if (b == Blocks.STONE_BRICKS) {
+                        hasStoneBricks = true;
+                    } else if (b == Blocks.CUT_SANDSTONE) {
+                        hasCutSandstone = true;
+                    } else if (b == Blocks.ORANGE_TERRACOTTA) {
+                        hasOrangeTerracotta = true;
+                    } else if (dy < 0 && near5 && b == Blocks.TNT) {
+                        hasTntBelow = true;
                     } else if (b == Blocks.CRYING_OBSIDIAN) {
-                        hasPortal = true;
+                        hasCryingObsidian = true;
+                    } else if (b == Blocks.OBSIDIAN) {
+                        hasObsidian = true;
+                    } else if (b == Blocks.NETHERRACK || b == Blocks.MAGMA_BLOCK) {
+                        hasNetherRock = true;
                     } else if (isEnd && (b == Blocks.PURPUR_BLOCK || b == Blocks.PURPUR_PILLAR
                             || b == Blocks.END_STONE_BRICKS)) {
                         hasEndCity = true;
-                    } else if (b == Blocks.BELL || b == Blocks.DIRT_PATH || b == Blocks.HAY_BLOCK) {
+                    } else if (b == Blocks.BELL || b == Blocks.DIRT_PATH || b == Blocks.HAY_BLOCK
+                            || b == Blocks.COMPOSTER || b == Blocks.LECTERN
+                            || b == Blocks.FLETCHING_TABLE || b == Blocks.CARTOGRAPHY_TABLE
+                            || b == Blocks.SMITHING_TABLE) {
                         hasVillage = true;
                     }
                 }
             }
         }
 
-        if (hasSpawner || hasSculk || hasPortal || hasEndCity) {
+        boolean hasStronghold = hasStrongholdDirect || (hasIronBars && hasStoneBricks);
+        boolean hasDesertPyramid = (hasCutSandstone && hasOrangeTerracotta) || hasTntBelow;
+        boolean hasRuinedPortal = hasCryingObsidian || (!isNether && hasObsidian && hasNetherRock);
+
+        if (hasSpawner || hasTrialBlock || hasSculk || hasStronghold
+                || hasDesertPyramid || hasRuinedPortal || hasEndCity) {
             return ORIGIN_NATURAL;
         }
         if (id.endsWith(":trapped_chest") || id.endsWith(":hopper")
