@@ -342,5 +342,16 @@
   "chunkvault.autopilot.stopped": "Автопилот остановлен.",
   "chunkvault.autopilot.completed": "Область завершена на 100% — автопилот остановлен.",
   "chunkvault.autopilot.alert": "Автопилот на паузе: %s",
-  "chunkvault.autopilot.alert.stuck": "Застрял в препятствии"
+  "chunkvault.autopilot.alert.stuck": "Застрял в препятствии",
+  "chunkvault.autopilot.alert.fell": "Падение с гаста (сработал Auto-MLG)",
+  "chunkvault.autopilot.alert.low_hp": "Низкое HP игрока",
+  "chunkvault.autopilot.alert.ghast_hp": "Низкое HP гаста",
+  "chunkvault.autopilot.alert.player_near": "Рядом игрок: %s",
+  "chunkvault.autopilot.alert.sword_low": "Низкая прочность меча",
+  "chunkvault.autopilot.alert.armor_low": "Низкая прочность брони",
+  "chunkvault.autopilot.alert.no_landing": "нет безопасной площадки",
+  "chunkvault.autopilot.alert.mobs_landing": "На точке посадки появились мобы",
+  "chunkvault.autopilot.sword_swapped": "Меч автоматически заменён на запасной из инвентаря.",
+  "chunkvault.autopilot.landing_start": "Безопасная посадка на X:%s Y:%s Z:%s…",
+  "chunkvault.autopilot.landed": "Успешная посадка"
 }
