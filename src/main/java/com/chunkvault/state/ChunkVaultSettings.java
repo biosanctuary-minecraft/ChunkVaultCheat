@@ -91,6 +91,15 @@ public final class ChunkVaultSettings {
     private volatile boolean autopilotNoPauseBg = true;
     private volatile boolean autopilotEcoFps = true;
     private volatile boolean autopilotShowRoute = true;
+    private volatile boolean autopilotAutoMlg = true;
+    private volatile boolean autopilotMlgPickup = true;
+    private volatile boolean autopilotAutoSwapSword = true;
+    private volatile int autopilotSwordMinDurability = 25;
+    private volatile boolean autopilotArmorCheck = true;
+    private volatile boolean autopilotLandOnWear = false;
+    private volatile boolean autopilotStopLowPlayerHp = true;
+    private volatile boolean autopilotStopLowGhastHp = true;
+    private volatile boolean autopilotStopForeignPlayer = false;
     private final EnumSet<ContainerCategory> enabledContainers = EnumSet.allOf(ContainerCategory.class);
     private final EnumSet<MinimapHudItem> enabledHudItems = defaultHudItems();
 
@@ -390,6 +399,92 @@ public final class ChunkVaultSettings {
         save();
     }
 
+    public boolean autopilotAutoMlg() {
+        return autopilotAutoMlg;
+    }
+
+    public void setAutopilotAutoMlg(boolean value) {
+        this.autopilotAutoMlg = value;
+        save();
+    }
+
+    public boolean autopilotMlgPickup() {
+        return autopilotMlgPickup;
+    }
+
+    public void setAutopilotMlgPickup(boolean value) {
+        this.autopilotMlgPickup = value;
+        save();
+    }
+
+    public boolean autopilotAutoSwapSword() {
+        return autopilotAutoSwapSword;
+    }
+
+    public void setAutopilotAutoSwapSword(boolean value) {
+        this.autopilotAutoSwapSword = value;
+        save();
+    }
+
+    public int autopilotSwordMinDurability() {
+        return autopilotSwordMinDurability;
+    }
+
+    public void setAutopilotSwordMinDurability(int value) {
+        this.autopilotSwordMinDurability = value <= 15 ? 15 : (value >= 50 ? 50 : 25);
+        save();
+    }
+
+    public void cycleAutopilotSwordMinDurability() {
+        int next = autopilotSwordMinDurability <= 15 ? 25 : (autopilotSwordMinDurability <= 25 ? 50 : 15);
+        setAutopilotSwordMinDurability(next);
+    }
+
+    public boolean autopilotArmorCheck() {
+        return autopilotArmorCheck;
+    }
+
+    public void setAutopilotArmorCheck(boolean value) {
+        this.autopilotArmorCheck = value;
+        save();
+    }
+
+    public boolean autopilotLandOnWear() {
+        return autopilotLandOnWear;
+    }
+
+    public void setAutopilotLandOnWear(boolean value) {
+        this.autopilotLandOnWear = value;
+        save();
+    }
+
+    public boolean autopilotStopLowPlayerHp() {
+        return autopilotStopLowPlayerHp;
+    }
+
+    public void setAutopilotStopLowPlayerHp(boolean value) {
+        this.autopilotStopLowPlayerHp = value;
+        save();
+    }
+
+    public boolean autopilotStopLowGhastHp() {
+        return autopilotStopLowGhastHp;
+    }
+
+    public void setAutopilotStopLowGhastHp(boolean value) {
+        this.autopilotStopLowGhastHp = value;
+        save();
+    }
+
+    public boolean autopilotStopForeignPlayer() {
+        return autopilotStopForeignPlayer;
+    }
+
+    public void setAutopilotStopForeignPlayer(boolean value) {
+        this.autopilotStopForeignPlayer = value;
+        save();
+    }
+
     public void resetMinimapLayout() {
         this.minimapX = 0.0;
         this.minimapY = 0.0;
@@ -476,6 +571,16 @@ public final class ChunkVaultSettings {
             autopilotNoPauseBg = Boolean.parseBoolean(p.getProperty("autopilotNoPauseBg", "true"));
             autopilotEcoFps = Boolean.parseBoolean(p.getProperty("autopilotEcoFps", "true"));
             autopilotShowRoute = Boolean.parseBoolean(p.getProperty("autopilotShowRoute", "true"));
+            autopilotAutoMlg = Boolean.parseBoolean(p.getProperty("autopilotAutoMlg", "true"));
+            autopilotMlgPickup = Boolean.parseBoolean(p.getProperty("autopilotMlgPickup", "true"));
+            autopilotAutoSwapSword = Boolean.parseBoolean(p.getProperty("autopilotAutoSwapSword", "true"));
+            int rawSword = Integer.parseInt(p.getProperty("autopilotSwordMinDurability", "25"));
+            autopilotSwordMinDurability = rawSword <= 15 ? 15 : (rawSword >= 50 ? 50 : 25);
+            autopilotArmorCheck = Boolean.parseBoolean(p.getProperty("autopilotArmorCheck", "true"));
+            autopilotLandOnWear = Boolean.parseBoolean(p.getProperty("autopilotLandOnWear", "false"));
+            autopilotStopLowPlayerHp = Boolean.parseBoolean(p.getProperty("autopilotStopLowPlayerHp", "true"));
+            autopilotStopLowGhastHp = Boolean.parseBoolean(p.getProperty("autopilotStopLowGhastHp", "true"));
+            autopilotStopForeignPlayer = Boolean.parseBoolean(p.getProperty("autopilotStopForeignPlayer", "false"));
             enabledContainers.clear();
             for (ContainerCategory c : ContainerCategory.values()) {
                 if (Boolean.parseBoolean(p.getProperty("container." + c.key(), "true"))) {
@@ -519,6 +624,15 @@ public final class ChunkVaultSettings {
         p.setProperty("autopilotNoPauseBg", Boolean.toString(autopilotNoPauseBg));
         p.setProperty("autopilotEcoFps", Boolean.toString(autopilotEcoFps));
         p.setProperty("autopilotShowRoute", Boolean.toString(autopilotShowRoute));
+        p.setProperty("autopilotAutoMlg", Boolean.toString(autopilotAutoMlg));
+        p.setProperty("autopilotMlgPickup", Boolean.toString(autopilotMlgPickup));
+        p.setProperty("autopilotAutoSwapSword", Boolean.toString(autopilotAutoSwapSword));
+        p.setProperty("autopilotSwordMinDurability", Integer.toString(autopilotSwordMinDurability));
+        p.setProperty("autopilotArmorCheck", Boolean.toString(autopilotArmorCheck));
+        p.setProperty("autopilotLandOnWear", Boolean.toString(autopilotLandOnWear));
+        p.setProperty("autopilotStopLowPlayerHp", Boolean.toString(autopilotStopLowPlayerHp));
+        p.setProperty("autopilotStopLowGhastHp", Boolean.toString(autopilotStopLowGhastHp));
+        p.setProperty("autopilotStopForeignPlayer", Boolean.toString(autopilotStopForeignPlayer));
         for (ContainerCategory c : ContainerCategory.values()) {
             p.setProperty("container." + c.key(), Boolean.toString(enabledContainers.contains(c)));
         }
