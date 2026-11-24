@@ -173,7 +173,7 @@ public class ExplorerScreen extends Screen {
 
     @Override
     public void onClose() {
-        Minecraft.getInstance().setScreenAndShow(parent != null ? parent : new MapScreen());
+        Minecraft.getInstance().setScreenAndShow(parent);
     }
 
     private void say(String text, boolean ok) {
