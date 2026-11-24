@@ -419,5 +419,8 @@
   "chunkvault.export.busy": "Экспорт PNG уже выполняется.",
   "chunkvault.export.empty": "В этом измерении нет записанных чанков для экспорта.",
   "chunkvault.export.done": "Карта сохранена в PNG: %s (%sx%s)",
-  "chunkvault.export.failed": "Ошибка экспорта PNG: %s"
+  "chunkvault.export.failed": "Ошибка экспорта PNG: %s",
+  "chunkvault.map.filter.origin_all": "Все",
+  "chunkvault.map.filter.only_player": "Игрока",
+  "chunkvault.db.status.only_player": "Статус: Только игрока"
 }
