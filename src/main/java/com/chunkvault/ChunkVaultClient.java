@@ -1,6 +1,7 @@
 package com.chunkvault;
 
 import com.chunkvault.autopilot.GhastAutopilot;
+import com.chunkvault.autopilot.RouteMode;
 import com.chunkvault.autopilot.SafetyMonitor;
 import com.chunkvault.gui.AreaHudOverlay;
 import com.chunkvault.gui.AreaInputScreen;
@@ -19,6 +20,7 @@ import com.chunkvault.state.AutoRecord;
 import com.chunkvault.state.ChunkVaultSettings;
 import com.chunkvault.state.DirtyChunkTracker;
 import com.chunkvault.state.LastInteraction;
+import com.chunkvault.state.PreviewModeState;
 import com.chunkvault.state.RecordingState;
 import com.chunkvault.state.UiInputGuard;
 import com.mojang.blaze3d.platform.InputConstants;
@@ -66,6 +68,7 @@ public class ChunkVaultClient implements ClientModInitializer {
     private static KeyMapping toggleHudKey;
     private static KeyMapping toggleMinimapKey;
     private static KeyMapping openSettingsKey;
+    private static KeyMapping toggleAutopilotKey;
     private static List<HotkeyEntry> hotkeys = List.of();
 
     private static volatile boolean openMapNextTick;
@@ -118,6 +121,10 @@ public class ChunkVaultClient implements ClientModInitializer {
         return openSettingsKey != null && !openSettingsKey.isUnbound() && openSettingsKey.matches(event);
     }
 
+    public static boolean matchesToggleAutopilot(KeyEvent event) {
+        return toggleAutopilotKey != null && !toggleAutopilotKey.isUnbound() && toggleAutopilotKey.matches(event);
+    }
+
     @Override
     public void onInitializeClient() {
         openMapKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
@@ -168,6 +175,12 @@ public class ChunkVaultClient implements ClientModInitializer {
                 InputConstants.UNKNOWN.getValue(),
                 KEY_CATEGORY
         ));
+        toggleAutopilotKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.chunkvault.toggle_autopilot",
+                InputConstants.Type.KEYSYM,
+                InputConstants.UNKNOWN.getValue(),
+                KEY_CATEGORY
+        ));
 
         hotkeys = List.of(
                 new HotkeyEntry(openMapKey, "hotkeys.open_map", "hotkeys.open_map.desc", 0xFF38D8FF, true),
@@ -177,7 +190,8 @@ public class ChunkVaultClient implements ClientModInitializer {
                 new HotkeyEntry(areaCoordsKey, "hotkeys.area_coords", "hotkeys.area_coords.desc", 0xFF2AA8C4, false),
                 new HotkeyEntry(toggleHudKey, "hotkeys.toggle_hud", "hotkeys.toggle_hud.desc", 0xFF70FF90, false),
                 new HotkeyEntry(toggleMinimapKey, "hotkeys.toggle_minimap", "hotkeys.toggle_minimap.desc", 0xFF38D8FF, false),
-                new HotkeyEntry(openSettingsKey, "hotkeys.open_settings", "hotkeys.open_settings.desc", 0xFF7B90BD, false)
+                new HotkeyEntry(openSettingsKey, "hotkeys.open_settings", "hotkeys.open_settings.desc", 0xFF7B90BD, false),
+                new HotkeyEntry(toggleAutopilotKey, "hotkeys.toggle_autopilot", "hotkeys.toggle_autopilot.desc", 0xFF70FF90, false)
         );
 
         AreaHudOverlay.register();
@@ -226,6 +240,8 @@ public class ChunkVaultClient implements ClientModInitializer {
                             client.player.sendSystemMessage(Component.literal("§a[ChunkVault] "
                                     + Lang.s("toast.stopped", res.chunks(), res.chests(), res.entities())));
                         }
+                    } else if (PreviewModeState.isInPreviewWorld()) {
+                        client.player.sendSystemMessage(Component.literal("§c[ChunkVault] " + Lang.s("preview.record_blocked")));
                     } else if (ProjectMap.isOpen()) {
                         int captured = startRecording(ProjectMap.name());
                         if (captured >= 0) {
@@ -279,6 +295,11 @@ public class ChunkVaultClient implements ClientModInitializer {
             while (openSettingsKey.consumeClick()) {
                 if (client.player != null) {
                     client.setScreenAndShow(new SettingsScreen());
+                }
+            }
+            while (toggleAutopilotKey.consumeClick()) {
+                if (client.player != null) {
+                    GhastAutopilot.get().toggle();
                 }
             }
 
@@ -370,11 +391,23 @@ public class ChunkVaultClient implements ClientModInitializer {
                         .then(literal("fixworld")
                                 .then(argument("name", StringArgumentType.greedyString())
                                         .executes(ctx -> fixWorld(ctx.getSource(), StringArgumentType.getString(ctx, "name")))))
+                        .then(literal("auto")
+                                .then(literal("start").executes(ctx -> autoStart(ctx.getSource())))
+                                .then(literal("stop").executes(ctx -> autoStop(ctx.getSource())))
+                                .then(literal("mode")
+                                        .then(argument("mode", StringArgumentType.word())
+                                                .executes(ctx -> autoMode(ctx.getSource(), StringArgumentType.getString(ctx, "mode")))))
+                                .then(literal("y")
+                                        .then(argument("height", IntegerArgumentType.integer(35, 318))
+                                                .executes(ctx -> autoHeight(ctx.getSource(), IntegerArgumentType.getInteger(ctx, "height"))))))
                 )
         );
     }
 
     public static int startRecording(String name) {
+        if (PreviewModeState.isInPreviewWorld()) {
+            return -1;
+        }
         Path gameDir = FabricLoader.getInstance().getGameDir();
         if (!RecordingState.get().start(gameDir, name)) {
             return -1;
@@ -639,7 +672,37 @@ public class ChunkVaultClient implements ClientModInitializer {
         return 1;
     }
 
+    private int autoStart(FabricClientCommandSource source) {
+        return GhastAutopilot.get().start() ? 1 : 0;
+    }
+
+    private int autoStop(FabricClientCommandSource source) {
+        GhastAutopilot.get().stop();
+        return 1;
+    }
+
+    private int autoMode(FabricClientCommandSource source, String raw) {
+        RouteMode mode = RouteMode.byId(raw);
+        ChunkVaultSettings.get().setAutopilotRouteMode(mode);
+        source.sendFeedback(Component.literal("§a[ChunkVault] "
+                + Lang.s("autopilot.mode_set", Lang.s("autopilot.mode." + mode.id()))));
+        return 1;
+    }
+
+    private int autoHeight(FabricClientCommandSource source, int y) {
+        var level = Minecraft.getInstance().level;
+        String dim = level != null ? level.dimension().identifier().toString() : "minecraft:overworld";
+        ChunkVaultSettings.get().setAutopilotTargetY(dim, y);
+        source.sendFeedback(Component.literal("§a[ChunkVault] "
+                + Lang.s("autopilot.height_set", ChunkVaultSettings.get().autopilotTargetY(dim))));
+        return 1;
+    }
+
     private int start(FabricClientCommandSource source, String name) {
+        if (PreviewModeState.isInPreviewWorld()) {
+            source.sendFeedback(Component.literal("§c[ChunkVault] " + Lang.s("preview.record_blocked")));
+            return 0;
+        }
         int snapshotted = startRecording(name);
         if (snapshotted >= 0) {
             source.sendFeedback(Component.literal(
