@@ -16,6 +16,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -35,6 +37,8 @@ public final class AreaPlan {
 
     public record TrimResult(int removedChunks, int removedContainers) {}
 
+    private record Bounds(int minCx, int maxCx, int minCz, int maxCz) {}
+
     public static final int WORLD_BORDER = 30_000_000;
     private static final int MIN_CHUNK = -WORLD_BORDER >> 4;
     private static final int MAX_CHUNK = WORLD_BORDER >> 4;
@@ -43,20 +47,17 @@ public final class AreaPlan {
     private static final AtomicInteger PLAN_REV = new AtomicInteger();
 
     private static volatile Path activeProjectDir;
-    private static volatile boolean active;
-    private static volatile String dimension = "minecraft:overworld";
-    private static volatile int minCx;
-    private static volatile int maxCx;
-    private static volatile int minCz;
-    private static volatile int maxCz;
+    private static final Map<String, Bounds> PLANS = new ConcurrentHashMap<>();
+    private static final Set<String> AUTO_STOP_TRIGGERED = ConcurrentHashMap.newKeySet();
+    private static volatile String lastDimension = "minecraft:overworld";
     private static volatile boolean hudVisible = true;
     private static volatile boolean autoStop;
     private static volatile boolean clipToArea;
     private static volatile boolean dimOutside = true;
-    private static volatile boolean autoStopTriggered;
 
     private static int cachedPlanRev = -1;
     private static int cachedChunkRev = -1;
+    private static String cachedDim = "";
     private static int cachedPlayerCx = Integer.MIN_VALUE;
     private static int cachedPlayerCz = Integer.MIN_VALUE;
     private static Progress cachedProgress;
@@ -69,28 +70,54 @@ public final class AreaPlan {
 
     private AreaPlan() {}
 
+    private static String currentClientDimension() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc != null && mc.level != null) {
+            String dim = mc.level.dimension().identifier().toString();
+            lastDimension = dim;
+            return dim;
+        }
+        return lastDimension;
+    }
+
+    private static Bounds activeBounds() {
+        return PLANS.get(currentClientDimension());
+    }
+
     public static boolean isActive() {
-        return active;
+        return activeBounds() != null;
+    }
+
+    public static boolean isActiveForDimension(String dim) {
+        return dim != null && PLANS.containsKey(dim);
     }
 
     public static String dimension() {
-        return dimension;
+        String dim = currentClientDimension();
+        if (PLANS.containsKey(dim)) {
+            return dim;
+        }
+        return lastDimension;
     }
 
     public static int minCx() {
-        return minCx;
+        Bounds b = activeBounds();
+        return b == null ? 0 : b.minCx();
     }
 
     public static int maxCx() {
-        return maxCx;
+        Bounds b = activeBounds();
+        return b == null ? 0 : b.maxCx();
     }
 
     public static int minCz() {
-        return minCz;
+        Bounds b = activeBounds();
+        return b == null ? 0 : b.minCz();
     }
 
     public static int maxCz() {
-        return maxCz;
+        Bounds b = activeBounds();
+        return b == null ? 0 : b.maxCz();
     }
 
     public static boolean isHudVisible() {
@@ -110,10 +137,14 @@ public final class AreaPlan {
     }
 
     public static boolean allowsChunk(String dim, int cx, int cz) {
-        if (!active || !clipToArea) {
+        if (!clipToArea || dim == null) {
             return true;
         }
-        return dimension.equals(dim) && cx >= minCx && cx <= maxCx && cz >= minCz && cz <= maxCz;
+        Bounds b = PLANS.get(dim);
+        if (b == null) {
+            return true;
+        }
+        return cx >= b.minCx() && cx <= b.maxCx() && cz >= b.minCz() && cz <= b.maxCz();
     }
 
     public static boolean allowsBlock(String dim, int x, int z) {
@@ -121,14 +152,15 @@ public final class AreaPlan {
     }
 
     public static long totalChunks() {
-        if (!active) {
+        Bounds b = activeBounds();
+        if (b == null) {
             return 0L;
         }
-        return (long) (maxCx - minCx + 1) * (long) (maxCz - minCz + 1);
+        return (long) (b.maxCx() - b.minCx() + 1) * (long) (b.maxCz() - b.minCz() + 1);
     }
 
     public static void resetAutoStopTrigger() {
-        autoStopTriggered = false;
+        AUTO_STOP_TRIGGERED.clear();
     }
 
     private static int clampChunk(int c) {
@@ -142,39 +174,49 @@ public final class AreaPlan {
     public static void loadForProject(Path projectDir) {
         synchronized (LOCK) {
             activeProjectDir = projectDir;
-            active = false;
-            dimension = "minecraft:overworld";
-            minCx = 0;
-            maxCx = 0;
-            minCz = 0;
-            maxCz = 0;
+            PLANS.clear();
+            AUTO_STOP_TRIGGERED.clear();
+            lastDimension = "minecraft:overworld";
             hudVisible = true;
             autoStop = false;
             clipToArea = false;
             dimOutside = true;
-            autoStopTriggered = false;
             Path file = projectDir.resolve("chunkvault_area.properties");
             if (Files.isRegularFile(file)) {
                 Properties p = new Properties();
                 try (var in = Files.newInputStream(file)) {
                     p.load(in);
-                    active = Boolean.parseBoolean(p.getProperty("active", "false"));
-                    dimension = p.getProperty("dimension", "minecraft:overworld");
-                    int a = clampChunk(Integer.parseInt(p.getProperty("minCx", "0")));
-                    int b = clampChunk(Integer.parseInt(p.getProperty("maxCx", "0")));
-                    int c = clampChunk(Integer.parseInt(p.getProperty("minCz", "0")));
-                    int d = clampChunk(Integer.parseInt(p.getProperty("maxCz", "0")));
-                    minCx = Math.min(a, b);
-                    maxCx = Math.max(a, b);
-                    minCz = Math.min(c, d);
-                    maxCz = Math.max(c, d);
+                    String countStr = p.getProperty("planCount");
+                    if (countStr != null) {
+                        int count = Math.max(0, Integer.parseInt(countStr.trim()));
+                        for (int i = 0; i < count; i++) {
+                            String dim = p.getProperty("plan." + i + ".dim");
+                            if (dim == null || dim.isBlank()) {
+                                continue;
+                            }
+                            int a = clampChunk(Integer.parseInt(p.getProperty("plan." + i + ".minCx", "0")));
+                            int b = clampChunk(Integer.parseInt(p.getProperty("plan." + i + ".maxCx", "0")));
+                            int c = clampChunk(Integer.parseInt(p.getProperty("plan." + i + ".minCz", "0")));
+                            int d = clampChunk(Integer.parseInt(p.getProperty("plan." + i + ".maxCz", "0")));
+                            PLANS.put(dim, new Bounds(Math.min(a, b), Math.max(a, b), Math.min(c, d), Math.max(c, d)));
+                            lastDimension = dim;
+                        }
+                    } else if (Boolean.parseBoolean(p.getProperty("active", "false"))) {
+                        String dim = p.getProperty("dimension", "minecraft:overworld");
+                        int a = clampChunk(Integer.parseInt(p.getProperty("minCx", "0")));
+                        int b = clampChunk(Integer.parseInt(p.getProperty("maxCx", "0")));
+                        int c = clampChunk(Integer.parseInt(p.getProperty("minCz", "0")));
+                        int d = clampChunk(Integer.parseInt(p.getProperty("maxCz", "0")));
+                        PLANS.put(dim, new Bounds(Math.min(a, b), Math.max(a, b), Math.min(c, d), Math.max(c, d)));
+                        lastDimension = dim;
+                    }
                     hudVisible = Boolean.parseBoolean(p.getProperty("hudVisible", "true"));
                     autoStop = Boolean.parseBoolean(p.getProperty("autoStop", "false"));
                     clipToArea = Boolean.parseBoolean(p.getProperty("clipToArea", "false"));
                     dimOutside = Boolean.parseBoolean(p.getProperty("dimOutside", "true"));
                 } catch (Exception e) {
                     System.err.println("[ChunkVault] Failed to load chunkvault_area.properties: " + e);
-                    active = false;
+                    PLANS.clear();
                 }
             }
             invalidateLocked();
@@ -184,25 +226,24 @@ public final class AreaPlan {
     public static void clear() {
         synchronized (LOCK) {
             activeProjectDir = null;
-            active = false;
-            autoStopTriggered = false;
+            PLANS.clear();
+            AUTO_STOP_TRIGGERED.clear();
             invalidateLocked();
         }
     }
 
     public static void setFromChunks(String dim, int cx1, int cz1, int cx2, int cz2) {
+        if (dim == null || dim.isBlank()) {
+            return;
+        }
         synchronized (LOCK) {
             int a = clampChunk(cx1);
             int b = clampChunk(cx2);
             int c = clampChunk(cz1);
             int d = clampChunk(cz2);
-            dimension = dim;
-            minCx = Math.min(a, b);
-            maxCx = Math.max(a, b);
-            minCz = Math.min(c, d);
-            maxCz = Math.max(c, d);
-            active = true;
-            autoStopTriggered = false;
+            PLANS.put(dim, new Bounds(Math.min(a, b), Math.max(a, b), Math.min(c, d), Math.max(c, d)));
+            lastDimension = dim;
+            AUTO_STOP_TRIGGERED.remove(dim);
             invalidateLocked();
             saveAsyncLocked();
         }
@@ -223,8 +264,9 @@ public final class AreaPlan {
 
     public static void clearPlan() {
         synchronized (LOCK) {
-            active = false;
-            autoStopTriggered = false;
+            String dim = currentClientDimension();
+            PLANS.remove(dim);
+            AUTO_STOP_TRIGGERED.remove(dim);
             invalidateLocked();
             saveAsyncLocked();
         }
@@ -241,7 +283,7 @@ public final class AreaPlan {
     public static boolean toggleAutoStop() {
         synchronized (LOCK) {
             autoStop = !autoStop;
-            autoStopTriggered = false;
+            AUTO_STOP_TRIGGERED.clear();
             saveAsyncLocked();
             return autoStop;
         }
@@ -272,15 +314,16 @@ public final class AreaPlan {
         int z0;
         int z1;
         synchronized (LOCK) {
-            if (!active || activeProjectDir == null || RecordingState.get().isActive()) {
+            dim = currentClientDimension();
+            Bounds b = PLANS.get(dim);
+            if (b == null || activeProjectDir == null || RecordingState.get().isActive()) {
                 return new TrimResult(0, 0);
             }
             dir = activeProjectDir;
-            dim = dimension;
-            x0 = minCx;
-            x1 = maxCx;
-            z0 = minCz;
-            z1 = maxCz;
+            x0 = b.minCx();
+            x1 = b.maxCx();
+            z0 = b.minCz();
+            z1 = b.maxCz();
         }
 
         int colon = dim.indexOf(':');
@@ -373,7 +416,9 @@ public final class AreaPlan {
     }
 
     public static Progress computeProgress(int playerCx, int playerCz) {
-        if (!active) {
+        String dim = currentClientDimension();
+        Bounds b = PLANS.get(dim);
+        if (b == null) {
             return new Progress(0, 0, 0, 0.0, 0, 0, false);
         }
         int pRev = PLAN_REV.get();
@@ -382,17 +427,18 @@ public final class AreaPlan {
             if (cachedProgress != null
                     && cachedPlanRev == pRev
                     && cachedChunkRev == cRev
+                    && dim.equals(cachedDim)
                     && cachedPlayerCx == playerCx
                     && cachedPlayerCz == playerCz) {
                 return cachedProgress;
             }
         }
 
-        Map<Long, MapCache.ChunkColors> recordedMap = ProjectMap.forDimension(dimension);
-        int x0 = minCx;
-        int x1 = maxCx;
-        int z0 = minCz;
-        int z1 = maxCz;
+        Map<Long, MapCache.ChunkColors> recordedMap = ProjectMap.forDimension(dim);
+        int x0 = b.minCx();
+        int x1 = b.maxCx();
+        int z0 = b.minCz();
+        int z1 = b.maxCz();
         long total = (long) (x1 - x0 + 1) * (long) (z1 - z0 + 1);
         long recorded = 0L;
 
@@ -513,6 +559,7 @@ public final class AreaPlan {
         synchronized (LOCK) {
             cachedPlanRev = pRev;
             cachedChunkRev = cRev;
+            cachedDim = dim;
             cachedPlayerCx = playerCx;
             cachedPlayerCz = playerCz;
             cachedProgress = result;
@@ -521,18 +568,22 @@ public final class AreaPlan {
     }
 
     public static void checkAutoStop() {
-        if (!active || !autoStop || autoStopTriggered || !RecordingState.get().isActive()) {
+        if (!autoStop || !RecordingState.get().isActive()) {
             return;
         }
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null) {
             return;
         }
+        String dim = mc.level.dimension().identifier().toString();
+        if (!PLANS.containsKey(dim) || AUTO_STOP_TRIGGERED.contains(dim)) {
+            return;
+        }
         int pcx = mc.player.blockPosition().getX() >> 4;
         int pcz = mc.player.blockPosition().getZ() >> 4;
         Progress p = computeProgress(pcx, pcz);
         if (p.total() > 0L && p.remaining() == 0L) {
-            autoStopTriggered = true;
+            AUTO_STOP_TRIGGERED.add(dim);
             var res = ChunkVaultClient.stopRecording();
             if (res != null && mc.player != null) {
                 mc.player.sendSystemMessage(Component.literal("§a[ChunkVault] "
@@ -544,6 +595,7 @@ public final class AreaPlan {
     private static void invalidateLocked() {
         PLAN_REV.incrementAndGet();
         cachedProgress = null;
+        cachedDim = "";
     }
 
     private static void saveAsyncLocked() {
@@ -552,12 +604,17 @@ public final class AreaPlan {
             return;
         }
         Properties p = new Properties();
-        p.setProperty("active", Boolean.toString(active));
-        p.setProperty("dimension", dimension);
-        p.setProperty("minCx", Integer.toString(minCx));
-        p.setProperty("maxCx", Integer.toString(maxCx));
-        p.setProperty("minCz", Integer.toString(minCz));
-        p.setProperty("maxCz", Integer.toString(maxCz));
+        int idx = 0;
+        for (var e : PLANS.entrySet()) {
+            Bounds b = e.getValue();
+            p.setProperty("plan." + idx + ".dim", e.getKey());
+            p.setProperty("plan." + idx + ".minCx", Integer.toString(b.minCx()));
+            p.setProperty("plan." + idx + ".maxCx", Integer.toString(b.maxCx()));
+            p.setProperty("plan." + idx + ".minCz", Integer.toString(b.minCz()));
+            p.setProperty("plan." + idx + ".maxCz", Integer.toString(b.maxCz()));
+            idx++;
+        }
+        p.setProperty("planCount", Integer.toString(idx));
         p.setProperty("hudVisible", Boolean.toString(hudVisible));
         p.setProperty("autoStop", Boolean.toString(autoStop));
         p.setProperty("clipToArea", Boolean.toString(clipToArea));
