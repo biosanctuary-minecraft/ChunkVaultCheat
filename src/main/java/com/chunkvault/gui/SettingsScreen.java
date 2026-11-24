@@ -20,16 +20,18 @@ import java.util.Locale;
 
 public class SettingsScreen extends Screen {
 
-    private static final int TAB_RECORDING = 0;
-    private static final int TAB_WORLD = 1;
-    private static final int TAB_MINIMAP = 2;
-    private static final int TAB_HOTKEYS = 3;
-    private static final int TAB_COUNT = 4;
+    public static final int TAB_RECORDING = 0;
+    public static final int TAB_WORLD = 1;
+    public static final int TAB_MINIMAP = 2;
+    public static final int TAB_AUTOPILOT = 3;
+    public static final int TAB_HOTKEYS = 4;
+    private static final int TAB_COUNT = 5;
 
     private static final int[] TAB_ACCENTS = {
             0xFF3FB365,
             0xFFA870FF,
             0xFF38D8FF,
+            0xFF70FF90,
             0xFF4A90E2
     };
 
@@ -37,6 +39,7 @@ public class SettingsScreen extends Screen {
             "settings.tab.recording",
             "settings.tab.world",
             "settings.tab.minimap",
+            "settings.tab.autopilot",
             "settings.tab.hotkeys"
     };
 
@@ -97,8 +100,14 @@ public class SettingsScreen extends Screen {
     }
 
     public SettingsScreen(Screen parent) {
+        this(parent, lastTab);
+    }
+
+    public SettingsScreen(Screen parent, int initialTab) {
         super(Lang.c("settings.title"));
         this.parent = parent;
+        this.activeTab = Math.max(0, Math.min(TAB_COUNT - 1, initialTab));
+        lastTab = this.activeTab;
         this.seedText = Long.toString(ChunkVaultSettings.get().seed());
     }
 
@@ -137,6 +146,7 @@ public class SettingsScreen extends Screen {
             case TAB_RECORDING -> 6;
             case TAB_WORLD -> 3;
             case TAB_MINIMAP -> 6 + HUD_ITEMS.length;
+            case TAB_AUTOPILOT -> 18;
             case TAB_HOTKEYS -> hotkeyEntries.size();
             default -> 0;
         };
@@ -297,7 +307,8 @@ public class SettingsScreen extends Screen {
         g.centeredText(this.font, Lang.s("settings.title"), this.width / 2, 10, 0xFFFFFFFF);
         String subtitle = activeTab == TAB_HOTKEYS
                 ? Lang.s("hotkeys.hint")
-                : (activeTab == TAB_MINIMAP ? Lang.s("minimap.settings.subtitle") : Lang.s("settings.seed_note"));
+                : (activeTab == TAB_MINIMAP ? Lang.s("minimap.settings.subtitle")
+                : (activeTab == TAB_AUTOPILOT ? Lang.s("autopilot.settings.subtitle") : Lang.s("settings.seed_note")));
         g.centeredText(this.font, subtitle, this.width / 2, 23, 0xFF9AA0B0);
 
         drawTabs(g, mouseX, mouseY);
@@ -328,6 +339,7 @@ public class SettingsScreen extends Screen {
             case TAB_RECORDING -> drawRecordingTab(g, contentRight, mouseX, mouseY, s);
             case TAB_WORLD -> drawWorldTab(g, contentRight, mouseX, mouseY, s);
             case TAB_MINIMAP -> drawMinimapTab(g, contentRight, mouseX, mouseY, s);
+            case TAB_AUTOPILOT -> drawAutopilotTab(g, contentRight, mouseX, mouseY, s);
             case TAB_HOTKEYS -> drawHotkeysTab(g, contentRight, mouseX, mouseY);
             default -> {}
         }
@@ -468,6 +480,100 @@ public class SettingsScreen extends Screen {
                     on ? Lang.s("common.on") : Lang.s("common.off"),
                     on, hudOn);
         }
+    }
+
+    private void drawAutopilotTab(GuiGraphicsExtractor g, int contentRight, int mouseX, int mouseY, ChunkVaultSettings s) {
+        drawToggleRow(g, 0, contentRight, mouseX, mouseY, 0xFF70FF90,
+                Lang.s("autopilot.set.mode"), Lang.s("autopilot.set.mode.desc"),
+                Lang.s("autopilot.mode." + s.autopilotRouteMode().id()), true, true);
+
+        drawStepperRow(g, 1, contentRight, mouseX, mouseY, 0xFF38D8FF,
+                Lang.s("autopilot.set.overlap"), Lang.s("autopilot.set.overlap.desc"),
+                s.autopilotOverlap() + " " + Lang.s("minimap.hud.short.chunks"),
+                true, s.autopilotOverlap() > 0, s.autopilotOverlap() < 4);
+
+        drawStepperRow(g, 2, contentRight, mouseX, mouseY, 0xFF50C878,
+                Lang.s("autopilot.set.y_overworld"), Lang.s("autopilot.set.y_overworld.desc"),
+                "Y " + s.autopilotHeightOverworld(),
+                true, s.autopilotHeightOverworld() > 64, s.autopilotHeightOverworld() < 318);
+
+        drawStepperRow(g, 3, contentRight, mouseX, mouseY, 0xFFA870FF,
+                Lang.s("autopilot.set.y_end"), Lang.s("autopilot.set.y_end.desc"),
+                "Y " + s.autopilotHeightEnd(),
+                true, s.autopilotHeightEnd() > 64, s.autopilotHeightEnd() < 250);
+
+        drawStepperRow(g, 4, contentRight, mouseX, mouseY, 0xFFFF6060,
+                Lang.s("autopilot.set.y_nether"), Lang.s("autopilot.set.y_nether.desc"),
+                "Y " + s.autopilotHeightNether(),
+                true, s.autopilotHeightNether() > 35, s.autopilotHeightNether() < 120);
+
+        String turnLabel = switch (s.autopilotTurnSpeed()) {
+            case 0 -> Lang.s("autopilot.turn.smooth");
+            case 2 -> Lang.s("autopilot.turn.fast");
+            default -> Lang.s("autopilot.turn.medium");
+        };
+        drawToggleRow(g, 5, contentRight, mouseX, mouseY, 0xFF38D8FF,
+                Lang.s("autopilot.set.turn"), Lang.s("autopilot.set.turn.desc"),
+                turnLabel, true, true);
+
+        drawToggleRow(g, 6, contentRight, mouseX, mouseY, 0xFFFFB830,
+                Lang.s("autopilot.set.swap_sword"), Lang.s("autopilot.set.swap_sword.desc"),
+                s.autopilotAutoSwapSword() ? Lang.s("common.on") : Lang.s("common.off"),
+                s.autopilotAutoSwapSword(), true);
+
+        drawToggleRow(g, 7, contentRight, mouseX, mouseY, 0xFFFFB830,
+                Lang.s("autopilot.set.sword_min"), Lang.s("autopilot.set.sword_min.desc"),
+                "<= " + s.autopilotSwordMinDurability(), true, true);
+
+        drawToggleRow(g, 8, contentRight, mouseX, mouseY, 0xFFFFB830,
+                Lang.s("autopilot.set.armor"), Lang.s("autopilot.set.armor.desc"),
+                s.autopilotArmorCheck() ? Lang.s("common.on") : Lang.s("common.off"),
+                s.autopilotArmorCheck(), true);
+
+        drawToggleRow(g, 9, contentRight, mouseX, mouseY, 0xFFFF9040,
+                Lang.s("autopilot.set.wear_action"), Lang.s("autopilot.set.wear_action.desc"),
+                s.autopilotLandOnWear() ? Lang.s("autopilot.wear.land") : Lang.s("autopilot.wear.stop"),
+                s.autopilotLandOnWear(), true);
+
+        drawToggleRow(g, 10, contentRight, mouseX, mouseY, 0xFF2AA8C4,
+                Lang.s("autopilot.set.mlg"), Lang.s("autopilot.set.mlg.desc"),
+                s.autopilotAutoMlg() ? Lang.s("common.on") : Lang.s("common.off"),
+                s.autopilotAutoMlg(), true);
+
+        drawToggleRow(g, 11, contentRight, mouseX, mouseY, s.autopilotAutoMlg() ? 0xFF2AA8C4 : 0xFF3E4454,
+                Lang.s("autopilot.set.mlg_pickup"), Lang.s("autopilot.set.mlg_pickup.desc"),
+                s.autopilotMlgPickup() ? Lang.s("common.on") : Lang.s("common.off"),
+                s.autopilotMlgPickup(), s.autopilotAutoMlg());
+
+        drawToggleRow(g, 12, contentRight, mouseX, mouseY, 0xFF70FF90,
+                Lang.s("autopilot.set.no_pause"), Lang.s("autopilot.set.no_pause.desc"),
+                s.autopilotNoPauseBg() ? Lang.s("common.on") : Lang.s("common.off"),
+                s.autopilotNoPauseBg(), true);
+
+        drawToggleRow(g, 13, contentRight, mouseX, mouseY, 0xFF70FF90,
+                Lang.s("autopilot.set.eco_fps"), Lang.s("autopilot.set.eco_fps.desc"),
+                s.autopilotEcoFps() ? Lang.s("common.on") : Lang.s("common.off"),
+                s.autopilotEcoFps(), true);
+
+        drawToggleRow(g, 14, contentRight, mouseX, mouseY, 0xFFFF6060,
+                Lang.s("autopilot.set.low_hp"), Lang.s("autopilot.set.low_hp.desc"),
+                s.autopilotStopLowPlayerHp() ? Lang.s("common.on") : Lang.s("common.off"),
+                s.autopilotStopLowPlayerHp(), true);
+
+        drawToggleRow(g, 15, contentRight, mouseX, mouseY, 0xFFFF6060,
+                Lang.s("autopilot.set.ghast_hp"), Lang.s("autopilot.set.ghast_hp.desc"),
+                s.autopilotStopLowGhastHp() ? Lang.s("common.on") : Lang.s("common.off"),
+                s.autopilotStopLowGhastHp(), true);
+
+        drawToggleRow(g, 16, contentRight, mouseX, mouseY, 0xFFFF6060,
+                Lang.s("autopilot.set.foreign"), Lang.s("autopilot.set.foreign.desc"),
+                s.autopilotStopForeignPlayer() ? Lang.s("common.on") : Lang.s("common.off"),
+                s.autopilotStopForeignPlayer(), true);
+
+        drawToggleRow(g, 17, contentRight, mouseX, mouseY, 0xFF70FF90,
+                Lang.s("autopilot.set.show_route"), Lang.s("autopilot.set.show_route.desc"),
+                s.autopilotShowRoute() ? Lang.s("common.on") : Lang.s("common.off"),
+                s.autopilotShowRoute(), true);
     }
 
     private void drawHotkeysTab(GuiGraphicsExtractor g, int contentRight, int mouseX, int mouseY) {
@@ -871,6 +977,42 @@ public class SettingsScreen extends Screen {
                                 return true;
                             }
                         }
+                    }
+                }
+                case TAB_AUTOPILOT -> {
+                    if (idx >= 1 && idx <= 4) {
+                        int bx1 = contentRight - 6;
+                        int bx0 = bx1 - BADGE_W;
+                        int dir = (btn == InputConstants.MOUSE_BUTTON_RIGHT || (mx >= bx0 && mx < bx0 + STEP_BTN_W)) ? -1 : 1;
+                        UiSound.click();
+                        switch (idx) {
+                            case 1 -> s.setAutopilotOverlap(s.autopilotOverlap() + dir);
+                            case 2 -> s.setAutopilotHeightOverworld(s.autopilotHeightOverworld() + dir * 4);
+                            case 3 -> s.setAutopilotHeightEnd(s.autopilotHeightEnd() + dir * 4);
+                            case 4 -> s.setAutopilotHeightNether(s.autopilotHeightNether() + dir * 2);
+                            default -> {}
+                        }
+                        return true;
+                    }
+                    if (btn != InputConstants.MOUSE_BUTTON_LEFT) {
+                        return super.mouseClicked(event, isDoubleClick);
+                    }
+                    switch (idx) {
+                        case 0 -> { UiSound.click(); s.setAutopilotRouteMode(s.autopilotRouteMode().next()); return true; }
+                        case 5 -> { UiSound.click(); s.setAutopilotTurnSpeed((s.autopilotTurnSpeed() + 1) % 3); return true; }
+                        case 6 -> { UiSound.click(); s.setAutopilotAutoSwapSword(!s.autopilotAutoSwapSword()); return true; }
+                        case 7 -> { UiSound.click(); s.cycleAutopilotSwordMinDurability(); return true; }
+                        case 8 -> { UiSound.click(); s.setAutopilotArmorCheck(!s.autopilotArmorCheck()); return true; }
+                        case 9 -> { UiSound.click(); s.setAutopilotLandOnWear(!s.autopilotLandOnWear()); return true; }
+                        case 10 -> { UiSound.click(); s.setAutopilotAutoMlg(!s.autopilotAutoMlg()); return true; }
+                        case 11 -> { if (s.autopilotAutoMlg()) { UiSound.click(); s.setAutopilotMlgPickup(!s.autopilotMlgPickup()); } return true; }
+                        case 12 -> { UiSound.click(); s.setAutopilotNoPauseBg(!s.autopilotNoPauseBg()); return true; }
+                        case 13 -> { UiSound.click(); s.setAutopilotEcoFps(!s.autopilotEcoFps()); return true; }
+                        case 14 -> { UiSound.click(); s.setAutopilotStopLowPlayerHp(!s.autopilotStopLowPlayerHp()); return true; }
+                        case 15 -> { UiSound.click(); s.setAutopilotStopLowGhastHp(!s.autopilotStopLowGhastHp()); return true; }
+                        case 16 -> { UiSound.click(); s.setAutopilotStopForeignPlayer(!s.autopilotStopForeignPlayer()); return true; }
+                        case 17 -> { UiSound.click(); s.setAutopilotShowRoute(!s.autopilotShowRoute()); return true; }
+                        default -> {}
                     }
                 }
                 case TAB_HOTKEYS -> {
