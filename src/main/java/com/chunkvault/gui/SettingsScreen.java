@@ -874,11 +874,20 @@ public class SettingsScreen extends Screen {
                     }
                 }
                 case TAB_HOTKEYS -> {
+                    ChunkVaultClient.HotkeyEntry entry = hotkeyEntries.get(idx);
+                    KeyMapping m = entry.mapping();
+                    if (btn == InputConstants.MOUSE_BUTTON_RIGHT) {
+                        if (!m.isDefault()) {
+                            UiSound.click();
+                            m.setKey(m.getDefaultKey());
+                            KeyMapping.resetMapping();
+                            Minecraft.getInstance().options.save();
+                        }
+                        return true;
+                    }
                     if (btn != InputConstants.MOUSE_BUTTON_LEFT) {
                         return super.mouseClicked(event, isDoubleClick);
                     }
-                    ChunkVaultClient.HotkeyEntry entry = hotkeyEntries.get(idx);
-                    KeyMapping m = entry.mapping();
                     int resetX1 = contentRight - 6;
                     int resetX0 = resetX1 - RESET_BTN_W;
                     if (mx >= resetX0 && mx < resetX1) {
