@@ -264,6 +264,7 @@ public final class AreaPlan {
     }
 
     public static TrimResult trimProjectToArea() {
+        RecordingState.get().awaitFinished();
         Path dir;
         String dim;
         int x0;
