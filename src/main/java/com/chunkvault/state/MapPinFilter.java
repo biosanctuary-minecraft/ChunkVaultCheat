@@ -59,6 +59,7 @@ public final class MapPinFilter {
     });
 
     private static boolean showOpened = true;
+    private static boolean hideNatural = false;
     private static boolean chests = true;
     private static boolean barrels = true;
     private static boolean shulkers = true;
@@ -97,6 +98,17 @@ public final class MapPinFilter {
 
     public static boolean showUnopened() {
         return ContainerDatabase.showUnopened();
+    }
+
+    public static boolean hideNatural() {
+        return hideNatural;
+    }
+
+    public static void toggleHideNatural() {
+        synchronized (LOCK) {
+            hideNatural = !hideNatural;
+            saveAsyncLocked();
+        }
     }
 
     public static void toggleShowUnopened() {
@@ -269,6 +281,7 @@ public final class MapPinFilter {
     public static void reset() {
         synchronized (LOCK) {
             showOpened = true;
+            hideNatural = false;
             chests = true;
             barrels = true;
             shulkers = true;
@@ -292,7 +305,7 @@ public final class MapPinFilter {
 
     public static boolean isRestricting() {
         synchronized (LOCK) {
-            if (!showOpened || !ContainerDatabase.showUnopened()) {
+            if (!showOpened || !ContainerDatabase.showUnopened() || hideNatural) {
                 return true;
             }
             if (!chests || !barrels || !shulkers || !enderChests || !hoppers || !dispensers || !furnaces || !brewing || !crafters) {
@@ -341,6 +354,9 @@ public final class MapPinFilter {
             if (!ContainerDatabase.showUnopened()) {
                 return false;
             }
+        }
+        if (hideNatural && entry.isNatural()) {
+            return false;
         }
 
         String id = entry.blockId() == null ? "" : entry.blockId().toLowerCase(Locale.ROOT);
@@ -453,6 +469,7 @@ public final class MapPinFilter {
                 p.load(in);
             }
             showOpened = Boolean.parseBoolean(p.getProperty("showOpened", "true"));
+            hideNatural = Boolean.parseBoolean(p.getProperty("hideNatural", "false"));
             chests = Boolean.parseBoolean(p.getProperty("chests", "true"));
             barrels = Boolean.parseBoolean(p.getProperty("barrels", "true"));
             shulkers = Boolean.parseBoolean(p.getProperty("shulkers", "true"));
@@ -479,6 +496,7 @@ public final class MapPinFilter {
     private static void saveAsyncLocked() {
         Properties p = new Properties();
         p.setProperty("showOpened", Boolean.toString(showOpened));
+        p.setProperty("hideNatural", Boolean.toString(hideNatural));
         p.setProperty("chests", Boolean.toString(chests));
         p.setProperty("barrels", Boolean.toString(barrels));
         p.setProperty("shulkers", Boolean.toString(shulkers));
