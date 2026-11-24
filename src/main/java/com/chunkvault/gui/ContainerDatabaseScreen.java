@@ -732,7 +732,7 @@ public class ContainerDatabaseScreen extends Screen {
 
     @Override
     public void onClose() {
-        Minecraft.getInstance().setScreenAndShow(parent != null ? parent : new MapScreen());
+        Minecraft.getInstance().setScreenAndShow(parent);
     }
 
     @Override
