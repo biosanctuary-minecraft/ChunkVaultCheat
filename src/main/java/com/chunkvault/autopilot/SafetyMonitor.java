@@ -47,6 +47,7 @@ public final class SafetyMonitor {
 
     private int tickCounter;
 
+    private int mlgArmedTicks;
     private boolean mlgActive;
     private boolean mlgPlacedWater;
     private int mlgClicks;
@@ -103,7 +104,15 @@ public final class SafetyMonitor {
         return null;
     }
 
+    public void disarmMlg() {
+        mlgArmedTicks = 0;
+        if (!mlgActive && !mlgPlacedWater) {
+            resetMlg();
+        }
+    }
+
     public void onDisconnect() {
+        mlgArmedTicks = 0;
         resetMlg();
         landingTarget = null;
         landingReason = "";
@@ -129,13 +138,18 @@ public final class SafetyMonitor {
         ClientLevel level = mc.level;
         ChunkVaultSettings s = ChunkVaultSettings.get();
 
-        if (s.autopilotAutoMlg()) {
-            tickAutoMlg(mc, level, player, s);
-        } else if (mlgActive) {
-            resetMlg();
+        GhastAutopilot auto = GhastAutopilot.get();
+        if (auto.isActive()) {
+            mlgArmedTicks = 120;
+        } else if (mlgArmedTicks > 0) {
+            mlgArmedTicks--;
         }
 
-        GhastAutopilot auto = GhastAutopilot.get();
+        if (s.autopilotAutoMlg() && (auto.isActive() || mlgArmedTicks > 0 || mlgActive || mlgPlacedWater)) {
+            tickAutoMlg(mc, level, player, s);
+        } else if (mlgActive || mlgPlacedWater) {
+            resetMlg();
+        }
         if (!auto.isActive()) {
             landingTarget = null;
             landingReason = "";
@@ -399,18 +413,23 @@ public final class SafetyMonitor {
         if (mlgPlacedWater) {
             if (player.isInWater() || player.onGround()) {
                 mlgPickupDelay++;
-                if (mlgPickupDelay >= 8) {
+                if (s.autopilotMlgPickup()) {
+                    player.setXRot(90.0f);
+                }
+                if (mlgPickupDelay >= 2) {
                     if (s.autopilotMlgPickup() && mc.gameMode != null) {
                         ItemStack stack = player.getItemInHand(mlgHand);
                         if (stack.is(Items.BUCKET)) {
-                            player.setXRot(90.0f);
                             mc.gameMode.useItem(player, mlgHand);
                         }
                     }
                     resetMlg();
                 }
-            } else if (mlgPickupDelay > 40) {
-                resetMlg();
+            } else {
+                mlgPickupDelay++;
+                if (mlgPickupDelay > 40) {
+                    resetMlg();
+                }
             }
             return;
         }
