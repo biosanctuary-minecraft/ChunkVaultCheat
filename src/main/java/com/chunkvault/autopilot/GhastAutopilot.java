@@ -172,6 +172,7 @@ public final class GhastAutopilot {
             mc.player.playSound(SoundEvents.NOTE_BLOCK_PLING.value(), 1.0f, 0.6f);
             mc.player.sendSystemMessage(Component.literal("§c[ChunkVault] " + Lang.s("autopilot.alert", alertReason)));
         }
+        SafetyMonitor.flashWindow(mc);
     }
 
     public void toggle() {
@@ -306,6 +307,7 @@ public final class GhastAutopilot {
                     if (AreaPlan.isAutoStop() && RecordingState.get().isActive()) {
                         ChunkVaultClient.stopRecording();
                     }
+                    SafetyMonitor.flashWindow(mc);
                 } else {
                     stop();
                 }
