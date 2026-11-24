@@ -331,5 +331,16 @@
   "chunkvault.settings.tab.recording": "Запись",
   "chunkvault.settings.tab.world": "Мир",
   "chunkvault.settings.tab.minimap": "Мини-карта",
-  "chunkvault.settings.tab.hotkeys": "Клавиши"
+  "chunkvault.settings.tab.hotkeys": "Клавиши",
+  "chunkvault.autopilot.mode.spiral": "Спираль",
+  "chunkvault.autopilot.mode.snake": "Змейка",
+  "chunkvault.autopilot.mode.gaps": "Дыры",
+  "chunkvault.autopilot.need_ghast": "Сядьте на счастливого гаста для запуска автопилота.",
+  "chunkvault.autopilot.need_area": "Сначала откройте проект и задайте область (Area).",
+  "chunkvault.autopilot.wrong_dim": "Вы в другом измерении относительно запланированной области.",
+  "chunkvault.autopilot.started": "Автопилот запущен: %s (высота Y=%s)",
+  "chunkvault.autopilot.stopped": "Автопилот остановлен.",
+  "chunkvault.autopilot.completed": "Область завершена на 100% — автопилот остановлен.",
+  "chunkvault.autopilot.alert": "Автопилот на паузе: %s",
+  "chunkvault.autopilot.alert.stuck": "Застрял в препятствии"
 }
