@@ -1,6 +1,8 @@
 package com.chunkvault.gui;
 
 import com.chunkvault.Lang;
+import com.chunkvault.autopilot.GhastAutopilot;
+import com.chunkvault.autopilot.RoutePlanner;
 import com.chunkvault.save.ContainerDatabase;
 import com.chunkvault.state.AreaPlan;
 import com.chunkvault.state.ChunkVaultSettings;
@@ -22,6 +24,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.core.BlockPos;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.level.chunk.EmptyLevelChunk;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -292,6 +295,9 @@ public final class MinimapOverlay {
             double pcx = mapCX * dev;
             double pcy = mapCY * dev;
             double yaw = Math.toRadians(player.getViewYRot(partialTick));
+            if (settings.autopilotShowRoute() && AreaPlan.isActive() && dimensionId.equals(AreaPlan.dimension())) {
+                drawRouteOverlay(g, mapCX, mapCY, centerX, centerZ, scale, dev, pcx, pcy);
+            }
             drawArrow(g, pcx, pcy, -Math.sin(yaw), Math.cos(yaw), 2.2 * dev + 3.0);
 
             g.pose().popMatrix();
@@ -712,6 +718,55 @@ public final class MinimapOverlay {
     private static boolean isLoaded(ClientLevel level, int cx, int cz) {
         var chunk = level.getChunk(cx, cz);
         return chunk instanceof LevelChunk && !(chunk instanceof EmptyLevelChunk);
+    }
+
+    private static void drawRouteOverlay(GuiGraphicsExtractor g, double mapCX, double mapCY,
+                                         double centerX, double centerZ, double scale, double dev,
+                                         double pcx, double pcy) {
+        List<BlockPos> wps = RoutePlanner.get().previewWaypoints(25);
+        if (wps.isEmpty()) {
+            return;
+        }
+        int lineW = Math.max(1, (int) Math.round(dev));
+        double prevX = pcx;
+        double prevY = pcy;
+        boolean startFromPlayer = GhastAutopilot.get().isActive();
+        for (int i = 0; i < wps.size(); i++) {
+            BlockPos wp = wps.get(i);
+            double wx = (mapCX + (wp.getX() + 0.5 - centerX) * scale) * dev;
+            double wy = (mapCY + (wp.getZ() + 0.5 - centerZ) * scale) * dev;
+            if (i > 0 || startFromPlayer) {
+                drawDevLine(g, prevX, prevY, wx, wy, lineW, 0xAA70FF90);
+            }
+            prevX = wx;
+            prevY = wy;
+        }
+        BlockPos cur = GhastAutopilot.get().currentTarget();
+        if (cur == null) {
+            cur = wps.get(0);
+        }
+        int tx = (int) Math.round((mapCX + (cur.getX() + 0.5 - centerX) * scale) * dev);
+        int ty = (int) Math.round((mapCY + (cur.getZ() + 0.5 - centerZ) * scale) * dev);
+        int r = Math.max(1, (int) Math.round(2.0 * dev));
+        fillI(g, tx - r - 1, ty - r - 1, tx + r + 1, ty + r + 1, 0xE0000000);
+        fillI(g, tx - r, ty - r, tx + r, ty + r, 0xFFFFD070);
+    }
+
+    private static void drawDevLine(GuiGraphicsExtractor g, double x0, double y0, double x1, double y1, int thickness, int color) {
+        double dx = x1 - x0;
+        double dy = y1 - y0;
+        double dist = Math.hypot(dx, dy);
+        if (dist < 1.0) {
+            return;
+        }
+        int steps = Math.min(800, Math.max(1, (int) Math.ceil(dist / Math.max(1.0, thickness))));
+        int half = thickness / 2;
+        for (int i = 0; i <= steps; i++) {
+            double t = (double) i / steps;
+            int px = (int) Math.round(x0 + dx * t);
+            int py = (int) Math.round(y0 + dy * t);
+            fillI(g, px - half, py - half, px - half + thickness, py - half + thickness, color);
+        }
     }
 
     private static void fillI(GuiGraphicsExtractor g, int x0, int y0, int x1, int y1, int color) {
