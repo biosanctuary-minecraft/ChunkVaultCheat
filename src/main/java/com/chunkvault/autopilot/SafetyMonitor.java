@@ -1,0 +1,502 @@
+package com.chunkvault.autopilot;
+
+import com.chunkvault.Lang;
+import com.chunkvault.state.ChunkVaultSettings;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.network.chat.Component;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.tags.ItemTags;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.animal.happyghast.HappyGhast;
+import net.minecraft.world.entity.monster.Monster;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.inventory.ContainerInput;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
+import org.lwjgl.glfw.GLFW;
+
+import java.util.List;
+
+public final class SafetyMonitor {
+
+    private static final EquipmentSlot[] ARMOR_SLOTS = {
+            EquipmentSlot.HEAD,
+            EquipmentSlot.CHEST,
+            EquipmentSlot.LEGS,
+            EquipmentSlot.FEET
+    };
+
+    private static final SafetyMonitor INSTANCE = new SafetyMonitor();
+
+    private int tickCounter;
+
+    private boolean mlgActive;
+    private boolean mlgPlacedWater;
+    private int mlgClicks;
+    private int mlgPickupDelay;
+    private InteractionHand mlgHand = InteractionHand.MAIN_HAND;
+    private boolean mlgSwappedThisFall;
+
+    private BlockPos landingTarget;
+    private String landingReason = "";
+
+    private SafetyMonitor() {}
+
+    public static SafetyMonitor get() {
+        return INSTANCE;
+    }
+
+    public static void flashWindow(Minecraft mc) {
+        try {
+            if (mc != null && !mc.isWindowActive()) {
+                GLFW.glfwRequestWindowAttention(mc.getWindow().handle());
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static int swordDurabilityPercent(LocalPlayer player) {
+        if (player == null) {
+            return -1;
+        }
+        ItemStack best = findHotbarSword(player);
+        if (best == null || !best.isDamageableItem() || best.getMaxDamage() <= 0) {
+            return -1;
+        }
+        int rem = Math.max(0, best.getMaxDamage() - best.getDamageValue());
+        return (int) Math.round(rem * 100.0 / best.getMaxDamage());
+    }
+
+    private static ItemStack findHotbarSword(LocalPlayer player) {
+        int sel = player.getInventory().getSelectedSlot();
+        ItemStack held = player.getInventory().getItem(sel);
+        if (!held.isEmpty() && held.is(ItemTags.SWORDS)) {
+            return held;
+        }
+        for (int i = 0; i < 9; i++) {
+            ItemStack st = player.getInventory().getItem(i);
+            if (!st.isEmpty() && st.is(ItemTags.SWORDS)) {
+                return st;
+            }
+        }
+        return null;
+    }
+
+    public void onDisconnect() {
+        resetMlg();
+        landingTarget = null;
+        landingReason = "";
+        tickCounter = 0;
+    }
+
+    private void resetMlg() {
+        mlgActive = false;
+        mlgPlacedWater = false;
+        mlgClicks = 0;
+        mlgPickupDelay = 0;
+        mlgSwappedThisFall = false;
+    }
+
+    public void tick(Minecraft mc) {
+        if (mc == null || mc.player == null || mc.level == null) {
+            return;
+        }
+        tickCounter++;
+        LocalPlayer player = mc.player;
+        ClientLevel level = mc.level;
+        ChunkVaultSettings s = ChunkVaultSettings.get();
+
+        if (s.autopilotAutoMlg()) {
+            tickAutoMlg(mc, level, player, s);
+        } else if (mlgActive) {
+            resetMlg();
+        }
+
+        GhastAutopilot auto = GhastAutopilot.get();
+        if (!auto.isActive()) {
+            landingTarget = null;
+            landingReason = "";
+            return;
+        }
+
+        if (auto.state() == GhastAutopilot.State.LANDING && landingTarget != null) {
+            tickLandingSafety(mc, level, player);
+            return;
+        }
+
+        if (s.autopilotStopLowPlayerHp() && player.getHealth() <= 10.0f) {
+            triggerAlert(mc, Lang.s("autopilot.alert.low_hp"));
+            return;
+        }
+
+        HappyGhast ghast = GhastAutopilot.activeGhast(player);
+        if (ghast != null && s.autopilotStopLowGhastHp() && ghast.getHealth() <= ghast.getMaxHealth() * 0.5f) {
+            triggerAlert(mc, Lang.s("autopilot.alert.ghast_hp"));
+            return;
+        }
+
+        if (s.autopilotStopForeignPlayer() && tickCounter % 10 == 0) {
+            for (Player other : level.players()) {
+                if (other != player && !other.isSpectator()) {
+                    triggerAlert(mc, Lang.s("autopilot.alert.player_near", other.getName().getString()));
+                    return;
+                }
+            }
+        }
+
+        if (tickCounter % 10 == 0) {
+            checkEquipment(mc, level, player, s);
+        }
+    }
+
+    private void triggerAlert(Minecraft mc, String reason) {
+        landingTarget = null;
+        landingReason = "";
+        GhastAutopilot.get().stopWithAlert(reason);
+        flashWindow(mc);
+    }
+
+    private void checkEquipment(Minecraft mc, ClientLevel level, LocalPlayer player, ChunkVaultSettings s) {
+        int threshold = s.autopilotSwordMinDurability();
+        int swordSlot = findLowSwordHotbarSlot(player, threshold);
+        if (swordSlot >= 0) {
+            if (s.autopilotAutoSwapSword() && trySwapSpareSword(mc, player, swordSlot, threshold)) {
+                player.sendSystemMessage(Component.literal("§e[ChunkVault] " + Lang.s("autopilot.sword_swapped")));
+                return;
+            }
+            handleWearAction(mc, level, player, s, Lang.s("autopilot.alert.sword_low"));
+            return;
+        }
+
+        if (s.autopilotArmorCheck()) {
+            for (EquipmentSlot slot : ARMOR_SLOTS) {
+                ItemStack armor = player.getItemBySlot(slot);
+                if (!armor.isEmpty() && armor.isDamageableItem() && armor.getMaxDamage() > 0) {
+                    int rem = armor.getMaxDamage() - armor.getDamageValue();
+                    if (rem * 100 <= armor.getMaxDamage() * 15) {
+                        handleWearAction(mc, level, player, s, Lang.s("autopilot.alert.armor_low"));
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    private static int findLowSwordHotbarSlot(LocalPlayer player, int threshold) {
+        int sel = player.getInventory().getSelectedSlot();
+        ItemStack held = player.getInventory().getItem(sel);
+        if (isLowSword(held, threshold)) {
+            return sel;
+        }
+        for (int i = 0; i < 9; i++) {
+            if (isLowSword(player.getInventory().getItem(i), threshold)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static boolean isLowSword(ItemStack stack, int threshold) {
+        if (stack.isEmpty() || !stack.is(ItemTags.SWORDS) || !stack.isDamageableItem()) {
+            return false;
+        }
+        return (stack.getMaxDamage() - stack.getDamageValue()) <= threshold;
+    }
+
+    private static boolean trySwapSpareSword(Minecraft mc, LocalPlayer player, int targetHotbar, int threshold) {
+        if (mc.gameMode == null) {
+            return false;
+        }
+        for (int slot = 9; slot < 36; slot++) {
+            ItemStack st = player.getInventory().getItem(slot);
+            if (!st.isEmpty() && st.is(ItemTags.SWORDS) && st.isDamageableItem()) {
+                int rem = st.getMaxDamage() - st.getDamageValue();
+                if (rem > threshold) {
+                    mc.gameMode.handleContainerInput(
+                            player.inventoryMenu.containerId,
+                            slot,
+                            targetHotbar,
+                            ContainerInput.SWAP,
+                            player
+                    );
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private void handleWearAction(Minecraft mc, ClientLevel level, LocalPlayer player,
+                                  ChunkVaultSettings s, String reason) {
+        if (!s.autopilotLandOnWear()) {
+            triggerAlert(mc, reason);
+            return;
+        }
+        BlockPos spot = findSafeLandingSpot(level, player);
+        if (spot == null) {
+            triggerAlert(mc, reason + " (" + Lang.s("autopilot.alert.no_landing") + ")");
+            return;
+        }
+        landingTarget = spot;
+        landingReason = reason;
+        GhastAutopilot.get().beginLanding(spot.above(2));
+        player.sendSystemMessage(Component.literal("§e[ChunkVault] "
+                + Lang.s("autopilot.landing_start", spot.getX(), spot.getY(), spot.getZ())));
+    }
+
+    private void tickLandingSafety(Minecraft mc, ClientLevel level, LocalPlayer player) {
+        HappyGhast ghast = GhastAutopilot.activeGhast(player);
+        if (ghast == null || landingTarget == null) {
+            landingTarget = null;
+            return;
+        }
+        if (tickCounter % 10 == 0) {
+            if (hasHostilesNear(level, landingTarget, 24.0)) {
+                GhastAutopilot.get().abortLandingToHover();
+                triggerAlert(mc, Lang.s("autopilot.alert.mobs_landing"));
+                return;
+            }
+        }
+        double dx = landingTarget.getX() + 0.5 - ghast.getX();
+        double dz = landingTarget.getZ() + 0.5 - ghast.getZ();
+        double dy = ghast.getY() - (landingTarget.getY() + 1.5);
+        if (Math.hypot(dx, dz) <= 3.0 && dy <= 1.2) {
+            String reason = landingReason;
+            landingTarget = null;
+            landingReason = "";
+            GhastAutopilot.get().stopWithAlert(reason.isEmpty() ? Lang.s("autopilot.landed") : reason);
+            flashWindow(mc);
+        }
+    }
+
+    private static BlockPos findSafeLandingSpot(ClientLevel level, LocalPlayer player) {
+        if (Level.NETHER.equals(level.dimension())) {
+            return null;
+        }
+        int cx = player.blockPosition().getX();
+        int cz = player.blockPosition().getZ();
+        BlockPos best = null;
+        double bestDistSq = Double.MAX_VALUE;
+
+        for (int r = 0; r <= 48; r += 4) {
+            for (int ox = -r; ox <= r; ox += 4) {
+                for (int oz = -r; oz <= r; oz += 4) {
+                    if (r > 0 && Math.abs(ox) != r && Math.abs(oz) != r) {
+                        continue;
+                    }
+                    int x = cx + ox;
+                    int z = cz + oz;
+                    if (!RoutePlanner.isInsideSafeBorder(level, x, z, RoutePlanner.BORDER_MARGIN)) {
+                        continue;
+                    }
+                    int surfY = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z) - 1;
+                    if (surfY < level.getMinY() + 2) {
+                        continue;
+                    }
+                    BlockPos candidate = new BlockPos(x, surfY, z);
+                    if (isFlatDrySafePad(level, candidate) && !hasHostilesNear(level, candidate, 24.0)) {
+                        double dSq = (double) ox * ox + (double) oz * oz;
+                        if (dSq < bestDistSq) {
+                            bestDistSq = dSq;
+                            best = candidate;
+                        }
+                    }
+                }
+            }
+            if (best != null) {
+                return best;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isFlatDrySafePad(ClientLevel level, BlockPos center) {
+        int baseY = center.getY();
+        BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
+        for (int dx = -2; dx <= 2; dx++) {
+            for (int dz = -2; dz <= 2; dz++) {
+                int x = center.getX() + dx;
+                int z = center.getZ() + dz;
+                int y = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z) - 1;
+                if (Math.abs(y - baseY) > 1) {
+                    return false;
+                }
+                mpos.set(x, y, z);
+                BlockState floor = level.getBlockState(mpos);
+                if (floor.isAir() || floor.getCollisionShape(level, mpos).isEmpty() || !floor.getFluidState().isEmpty()) {
+                    return false;
+                }
+                if (isHazardBlock(floor.getBlock())) {
+                    return false;
+                }
+                for (int above = 1; above <= 5; above++) {
+                    mpos.set(x, y + above, z);
+                    BlockState air = level.getBlockState(mpos);
+                    if (!air.isAir() || !air.getFluidState().isEmpty()) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    private static boolean isHazardBlock(Block b) {
+        return b == Blocks.LAVA
+                || b == Blocks.WATER
+                || b == Blocks.MAGMA_BLOCK
+                || b == Blocks.CACTUS
+                || b == Blocks.FIRE
+                || b == Blocks.SOUL_FIRE
+                || b == Blocks.CAMPFIRE
+                || b == Blocks.SOUL_CAMPFIRE
+                || b == Blocks.POWDER_SNOW
+                || b == Blocks.SWEET_BERRY_BUSH
+                || b == Blocks.WITHER_ROSE;
+    }
+
+    private static boolean hasHostilesNear(ClientLevel level, BlockPos center, double radius) {
+        AABB box = new AABB(
+                center.getX() - radius, center.getY() - 12, center.getZ() - radius,
+                center.getX() + radius, center.getY() + 16, center.getZ() + radius
+        );
+        List<Monster> mobs = level.getEntitiesOfClass(Monster.class, box);
+        return !mobs.isEmpty();
+    }
+
+    private void tickAutoMlg(Minecraft mc, ClientLevel level, LocalPlayer player, ChunkVaultSettings s) {
+        if (mlgPlacedWater) {
+            if (player.isInWater() || player.onGround()) {
+                mlgPickupDelay++;
+                if (mlgPickupDelay >= 8) {
+                    if (s.autopilotMlgPickup() && mc.gameMode != null) {
+                        ItemStack stack = player.getItemInHand(mlgHand);
+                        if (stack.is(Items.BUCKET)) {
+                            player.setXRot(90.0f);
+                            mc.gameMode.useItem(player, mlgHand);
+                        }
+                    }
+                    resetMlg();
+                }
+            } else if (mlgPickupDelay > 40) {
+                resetMlg();
+            }
+            return;
+        }
+
+        boolean falling = !player.isPassenger()
+                && !player.isFallFlying()
+                && !player.isInWater()
+                && !player.isCreative()
+                && !player.isSpectator()
+                && player.getDeltaMovement().y < -0.5
+                && player.fallDistance > 3.5f;
+
+        if (!falling) {
+            if (mlgActive && (player.onGround() || player.isInWater() || player.isPassenger())) {
+                resetMlg();
+            }
+            return;
+        }
+
+        if (!mlgActive) {
+            mlgActive = true;
+            mlgClicks = 0;
+            mlgPlacedWater = false;
+            mlgPickupDelay = 0;
+            mlgSwappedThisFall = false;
+            if (GhastAutopilot.get().isActive()) {
+                GhastAutopilot.get().stopWithAlert(Lang.s("autopilot.alert.fell"));
+            }
+            flashWindow(mc);
+        }
+
+        boolean inNether = Level.NETHER.equals(level.dimension());
+        Item[] candidates = inNether
+                ? new Item[]{Items.POWDER_SNOW_BUCKET, Items.SLIME_BLOCK, Items.HAY_BLOCK, Items.COBWEB}
+                : new Item[]{Items.WATER_BUCKET, Items.POWDER_SNOW_BUCKET, Items.SLIME_BLOCK, Items.HAY_BLOCK, Items.COBWEB};
+
+        InteractionHand hand = equipMlgItem(mc, player, candidates);
+        if (hand == null || mc.gameMode == null) {
+            return;
+        }
+        mlgHand = hand;
+        player.setXRot(90.0f);
+
+        Vec3 eye = player.getEyePosition();
+        Vec3 end = eye.add(0.0, -7.0, 0.0);
+        BlockHitResult hit = level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
+        if (hit.getType() != HitResult.Type.BLOCK) {
+            return;
+        }
+
+        double distToGround = player.getY() - hit.getLocation().y;
+        if (distToGround <= 4.5 && mlgClicks < 3 && !player.isInWater()) {
+            ItemStack before = player.getItemInHand(hand);
+            boolean isWaterBucket = before.is(Items.WATER_BUCKET);
+            BlockHitResult topHit = new BlockHitResult(hit.getLocation(), Direction.UP, hit.getBlockPos(), false);
+            mc.gameMode.useItemOn(player, hand, topHit);
+            if (isWaterBucket || before.is(Items.POWDER_SNOW_BUCKET)) {
+                mc.gameMode.useItem(player, hand);
+            }
+            mlgClicks++;
+            if (isWaterBucket && (player.getItemInHand(hand).is(Items.BUCKET) || mlgClicks >= 3)) {
+                mlgPlacedWater = true;
+                mlgPickupDelay = 0;
+                player.playSound(SoundEvents.BUCKET_EMPTY, 1.0f, 1.0f);
+            }
+        }
+    }
+
+    private InteractionHand equipMlgItem(Minecraft mc, LocalPlayer player, Item[] candidates) {
+        ItemStack off = player.getOffhandItem();
+        for (Item item : candidates) {
+            if (off.is(item)) {
+                return InteractionHand.OFF_HAND;
+            }
+        }
+        for (Item item : candidates) {
+            for (int i = 0; i < 9; i++) {
+                if (player.getInventory().getItem(i).is(item)) {
+                    player.getInventory().setSelectedSlot(i);
+                    return InteractionHand.MAIN_HAND;
+                }
+            }
+        }
+        if (!mlgSwappedThisFall && mc.gameMode != null) {
+            int hotbar = player.getInventory().getSelectedSlot();
+            for (Item item : candidates) {
+                for (int slot = 9; slot < 36; slot++) {
+                    if (player.getInventory().getItem(slot).is(item)) {
+                        mc.gameMode.handleContainerInput(
+                                player.inventoryMenu.containerId,
+                                slot,
+                                hotbar,
+                                ContainerInput.SWAP,
+                                player
+                        );
+                        mlgSwappedThisFall = true;
+                        return InteractionHand.MAIN_HAND;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+}
