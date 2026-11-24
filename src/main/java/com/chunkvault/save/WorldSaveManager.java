@@ -1,5 +1,6 @@
 package com.chunkvault.save;
 
+import com.chunkvault.autopilot.BaseFinder;
 import com.chunkvault.gui.MapCache;
 import com.chunkvault.gui.ProjectMap;
 import com.chunkvault.state.AreaPlan;
@@ -149,6 +150,7 @@ public final class WorldSaveManager {
         }
         try {
             ContainerDatabase.syncChunkContainers(level, chunk);
+            BaseFinder.scanChunk(level, chunk, rootDir);
             CompoundTag tag = ChunkNbtWriter.write(level, chunk,
                     (pos, be) -> containerOverride(level, pos, be));
 
@@ -314,6 +316,7 @@ public final class WorldSaveManager {
                 try {
                     flushEntities();
                     ContainerDatabase.flushNow();
+            BaseFinder.flushNow();
                     if (playerTag != null && uuid != null) {
                         PlayerDataWriter.writeToWorld(rootDir, uuid, playerTag);
                     }
@@ -367,6 +370,7 @@ public final class WorldSaveManager {
             }
             openRegions.clear();
             ContainerDatabase.flushNow();
+            BaseFinder.flushNow();
             if (playerTag != null && uuid != null) {
                 PlayerDataWriter.writeToWorld(rootDir, uuid, playerTag);
             }
