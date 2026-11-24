@@ -100,6 +100,7 @@ public final class ChunkVaultSettings {
     private volatile boolean autopilotStopLowPlayerHp = true;
     private volatile boolean autopilotStopLowGhastHp = true;
     private volatile boolean autopilotStopForeignPlayer = false;
+    private volatile boolean autopilotAutoEat = true;
     private final EnumSet<ContainerCategory> enabledContainers = EnumSet.allOf(ContainerCategory.class);
     private final EnumSet<MinimapHudItem> enabledHudItems = defaultHudItems();
 
@@ -485,6 +486,15 @@ public final class ChunkVaultSettings {
         save();
     }
 
+    public boolean autopilotAutoEat() {
+        return autopilotAutoEat;
+    }
+
+    public void setAutopilotAutoEat(boolean value) {
+        this.autopilotAutoEat = value;
+        save();
+    }
+
     public void resetMinimapLayout() {
         this.minimapX = 0.0;
         this.minimapY = 0.0;
@@ -581,6 +591,7 @@ public final class ChunkVaultSettings {
             autopilotStopLowPlayerHp = Boolean.parseBoolean(p.getProperty("autopilotStopLowPlayerHp", "true"));
             autopilotStopLowGhastHp = Boolean.parseBoolean(p.getProperty("autopilotStopLowGhastHp", "true"));
             autopilotStopForeignPlayer = Boolean.parseBoolean(p.getProperty("autopilotStopForeignPlayer", "false"));
+            autopilotAutoEat = Boolean.parseBoolean(p.getProperty("autopilotAutoEat", "true"));
             enabledContainers.clear();
             for (ContainerCategory c : ContainerCategory.values()) {
                 if (Boolean.parseBoolean(p.getProperty("container." + c.key(), "true"))) {
@@ -633,6 +644,7 @@ public final class ChunkVaultSettings {
         p.setProperty("autopilotStopLowPlayerHp", Boolean.toString(autopilotStopLowPlayerHp));
         p.setProperty("autopilotStopLowGhastHp", Boolean.toString(autopilotStopLowGhastHp));
         p.setProperty("autopilotStopForeignPlayer", Boolean.toString(autopilotStopForeignPlayer));
+        p.setProperty("autopilotAutoEat", Boolean.toString(autopilotAutoEat));
         for (ContainerCategory c : ContainerCategory.values()) {
             p.setProperty("container." + c.key(), Boolean.toString(enabledContainers.contains(c)));
         }
