@@ -1,8 +1,12 @@
 package com.chunkvault.gui;
 
 import com.chunkvault.Lang;
+import com.chunkvault.autopilot.GhastAutopilot;
+import com.chunkvault.autopilot.RoutePlanner;
+import com.chunkvault.autopilot.SafetyMonitor;
 import com.chunkvault.state.AreaEtaTracker;
 import com.chunkvault.state.AreaPlan;
+import com.chunkvault.state.ChunkVaultSettings;
 import com.chunkvault.state.RecordingState;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
@@ -11,6 +15,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.animal.happyghast.HappyGhast;
 
 import java.util.Locale;
 
@@ -83,14 +88,53 @@ public final class AreaHudOverlay {
             etaColor = etaSec >= 0L ? 0xFFB8C4D8 : 0xFF8C94A6;
         }
 
+        String autoLine = "";
+        int autoColor = 0xFF70FF90;
+        GhastAutopilot auto = GhastAutopilot.get();
+        GhastAutopilot.State st = auto.state();
+        if (st == GhastAutopilot.State.PAUSED_ALERT) {
+            autoLine = "AUTO PAUSED: " + auto.alertReason();
+            autoColor = 0xFFFF6060;
+        } else if (auto.isActive()) {
+            StringBuilder sb = new StringBuilder();
+            if (st == GhastAutopilot.State.LANDING) {
+                sb.append("AUTO: LANDING…");
+                autoColor = 0xFFFFD070;
+            } else if (st == GhastAutopilot.State.WAITING_CHUNK) {
+                sb.append("AUTO: WAIT CHUNK");
+                autoColor = 0xFFFFD070;
+            } else {
+                String modeName = RoutePlanner.get().activePhase().name();
+                int targetY = ChunkVaultSettings.get().autopilotTargetY(curDim);
+                sb.append("AUTO: ").append(modeName).append(" • Y:").append(targetY);
+                autoColor = st == GhastAutopilot.State.AVOIDING ? 0xFFFFD070 : 0xFF70FF90;
+            }
+            HappyGhast ghast = GhastAutopilot.activeGhast(mc.player);
+            if (ghast != null) {
+                sb.append(" • Ghast ")
+                        .append((int) Math.ceil(ghast.getHealth()))
+                        .append("/")
+                        .append((int) Math.ceil(ghast.getMaxHealth()));
+            }
+            int swordPct = SafetyMonitor.swordDurabilityPercent(mc.player);
+            if (swordPct >= 0) {
+                sb.append(" • ⚔ ").append(swordPct).append("%");
+            }
+            autoLine = sb.toString();
+        }
+
         int titleRowW = font.width(title) + (recBadge.isEmpty() ? 0 : font.width(recBadge) + 12);
-        int textMaxW = Math.max(titleRowW, Math.max(font.width(statsLine), Math.max(font.width(navLine), font.width(etaLine))));
+        int textMaxW = Math.max(titleRowW, Math.max(font.width(statsLine),
+                Math.max(font.width(navLine), Math.max(font.width(etaLine), font.width(autoLine)))));
         int cardW = Math.max(176, textMaxW + 16);
         int cardH = 42;
         if (!navLine.isEmpty()) {
             cardH += 12;
         }
         if (!etaLine.isEmpty()) {
+            cardH += 12;
+        }
+        if (!autoLine.isEmpty()) {
             cardH += 12;
         }
 
@@ -126,6 +170,10 @@ public final class AreaHudOverlay {
         }
         if (!etaLine.isEmpty()) {
             g.text(font, etaLine, x0 + 8, nextY, etaColor, true);
+            nextY += 12;
+        }
+        if (!autoLine.isEmpty()) {
+            g.text(font, autoLine, x0 + 8, nextY, autoColor, true);
         }
     }
 
