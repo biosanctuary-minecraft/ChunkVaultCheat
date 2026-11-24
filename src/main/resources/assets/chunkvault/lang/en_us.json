@@ -419,5 +419,8 @@
   "chunkvault.export.busy": "PNG export is already running.",
   "chunkvault.export.empty": "No recorded chunks in this dimension to export.",
   "chunkvault.export.done": "Exported PNG: %s (%sx%s)",
-  "chunkvault.export.failed": "PNG export failed: %s"
+  "chunkvault.export.failed": "PNG export failed: %s",
+  "chunkvault.map.filter.origin_all": "All",
+  "chunkvault.map.filter.only_player": "Player",
+  "chunkvault.db.status.only_player": "Status: Player Only"
 }
