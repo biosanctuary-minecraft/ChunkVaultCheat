@@ -342,5 +342,16 @@
   "chunkvault.autopilot.stopped": "Autopilot stopped.",
   "chunkvault.autopilot.completed": "Planned area 100% complete — autopilot stopped.",
   "chunkvault.autopilot.alert": "Autopilot paused: %s",
-  "chunkvault.autopilot.alert.stuck": "Blocked by obstacle"
+  "chunkvault.autopilot.alert.stuck": "Blocked by obstacle",
+  "chunkvault.autopilot.alert.fell": "Fell off Happy Ghast (MLG triggered)",
+  "chunkvault.autopilot.alert.low_hp": "Low player HP",
+  "chunkvault.autopilot.alert.ghast_hp": "Low Happy Ghast HP",
+  "chunkvault.autopilot.alert.player_near": "Player nearby: %s",
+  "chunkvault.autopilot.alert.sword_low": "Sword durability low",
+  "chunkvault.autopilot.alert.armor_low": "Armor durability low",
+  "chunkvault.autopilot.alert.no_landing": "no safe landing spot",
+  "chunkvault.autopilot.alert.mobs_landing": "Hostile mobs appeared at landing spot",
+  "chunkvault.autopilot.sword_swapped": "Swapped to spare sword in inventory.",
+  "chunkvault.autopilot.landing_start": "Landing safely at X:%s Y:%s Z:%s…",
+  "chunkvault.autopilot.landed": "Landed safely"
 }
