@@ -51,7 +51,8 @@ public class ContainerDatabaseScreen extends Screen {
         ALL("db.status.all"),
         OPENED("db.status.opened"),
         UNOPENED("db.status.unopened"),
-        HIDE_NATURAL("db.status.hide_natural");
+        HIDE_NATURAL("db.status.hide_natural"),
+        ONLY_PLAYER("db.status.only_player");
 
         final String langKey;
 
@@ -239,6 +240,9 @@ public class ContainerDatabaseScreen extends Screen {
                 continue;
             }
             if (statusFilter == StatusFilter.HIDE_NATURAL && e.isNatural()) {
+                continue;
+            }
+            if (statusFilter == StatusFilter.ONLY_PLAYER && !e.isPlayer()) {
                 continue;
             }
             if (!allDimensions && !e.dimension().equals(curDim)) {
