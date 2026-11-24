@@ -2,7 +2,6 @@ package com.chunkvault.autopilot;
 
 import com.chunkvault.Lang;
 import com.chunkvault.gui.MapCache;
-import com.chunkvault.save.ContainerDatabase;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.network.chat.Component;
@@ -27,7 +26,6 @@ import java.text.SimpleDateFormat;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -37,7 +35,7 @@ import java.util.concurrent.Executors;
 public final class BaseFinder {
 
     private static final int MAGIC = 0x43564831;
-    private static final int ALERT_THRESHOLD = 45;
+    private static final int ALERT_THRESHOLD = 25;
 
     private static final Object LOCK = new Object();
     private static final Map<String, Map<Long, Integer>> HEAT = new ConcurrentHashMap<>();
@@ -106,57 +104,27 @@ public final class BaseFinder {
         int cx = chunk.getPos().x();
         int cz = chunk.getPos().z();
         String dim = level.dimension().identifier().toString();
-        boolean isEnd = Level.END.identifier().toString().equals(dim);
-        boolean isOverworld = Level.OVERWORLD.identifier().toString().equals(dim);
-
-        LevelChunkSection[] sections = chunk.getSections();
-        boolean hasTrialOrSculk = false;
-        boolean hasTripwire = false;
-        boolean hasMossy = false;
-        boolean hasPurpur = false;
-        boolean hasDarkOak = false;
-
-        for (LevelChunkSection section : sections) {
-            if (section == null || section.hasOnlyAir()) {
-                continue;
-            }
-            if (!hasTrialOrSculk && section.maybeHas(BaseFinder::isTrialOrSculkMarker)) {
-                hasTrialOrSculk = true;
-            }
-            if (!hasTripwire && section.maybeHas(st -> st.getBlock() == Blocks.TRIPWIRE_HOOK)) {
-                hasTripwire = true;
-            }
-            if (!hasMossy && section.maybeHas(st -> st.getBlock() == Blocks.MOSSY_COBBLESTONE)) {
-                hasMossy = true;
-            }
-            if (isEnd && !hasPurpur && section.maybeHas(st -> st.getBlock() == Blocks.PURPUR_BLOCK)) {
-                hasPurpur = true;
-            }
-            if (!hasDarkOak && section.maybeHas(st -> st.getBlock() == Blocks.DARK_OAK_PLANKS)) {
-                hasDarkOak = true;
-            }
-        }
-
-        final boolean naturalRedstoneStructure = hasTrialOrSculk || (hasTripwire && hasMossy) || hasPurpur;
-        final boolean mansionChunk = hasDarkOak;
+        final boolean isEnd = Level.END.identifier().toString().equals(dim);
 
         int score = 0;
         int shulkers = 0;
         int beacons = 0;
+        int enderChests = 0;
         int utility = 0;
 
+        LevelChunkSection[] sections = chunk.getSections();
         for (LevelChunkSection section : sections) {
             if (section == null || section.hasOnlyAir()) {
                 continue;
             }
-            if (!section.maybeHas(st -> blockWeight(st, isEnd, isOverworld, naturalRedstoneStructure, mansionChunk) > 0)) {
+            if (!section.maybeHas(st -> blockWeight(st, isEnd) > 0)) {
                 continue;
             }
             for (int y = 0; y < 16; y++) {
                 for (int z = 0; z < 16; z++) {
                     for (int x = 0; x < 16; x++) {
                         BlockState st = section.getBlockState(x, y, z);
-                        int w = blockWeight(st, isEnd, isOverworld, naturalRedstoneStructure, mansionChunk);
+                        int w = blockWeight(st, isEnd);
                         if (w > 0) {
                             score += w;
                             Block b = st.getBlock();
@@ -164,6 +132,8 @@ public final class BaseFinder {
                                 shulkers++;
                             } else if (b == Blocks.BEACON) {
                                 beacons++;
+                            } else if (b == Blocks.ENDER_CHEST) {
+                                enderChests++;
                             } else {
                                 utility++;
                             }
@@ -182,15 +152,6 @@ public final class BaseFinder {
             }
             if (score >= 120) {
                 break;
-            }
-        }
-
-        int playerContainers = 0;
-        List<ContainerDatabase.ContainerEntry> containers = ContainerDatabase.inChunkRange(dim, cx, cx, cz, cz);
-        for (ContainerDatabase.ContainerEntry e : containers) {
-            if (e.isPlayer()) {
-                playerContainers++;
-                score += 15;
             }
         }
 
@@ -222,9 +183,9 @@ public final class BaseFinder {
                 int bx = cx * 16 + 8;
                 int bz = cz * 16 + 8;
                 String details = "score=" + clamped
-                        + " playerContainers=" + playerContainers
                         + " shulkers=" + shulkers
                         + " beacons=" + beacons
+                        + " enderChests=" + enderChests
                         + " utility=" + utility;
                 appendFindAsync(projectDir != null ? projectDir : activeProjectDir, dim, bx, bz, details);
                 Minecraft mc = Minecraft.getInstance();
@@ -235,15 +196,6 @@ public final class BaseFinder {
                 SafetyMonitor.flashWindow(mc);
             }
         }
-    }
-
-    private static boolean isTrialOrSculkMarker(BlockState st) {
-        Block b = st.getBlock();
-        return b == Blocks.TRIAL_SPAWNER
-                || b == Blocks.VAULT
-                || b == Blocks.SCULK_SHRIEKER
-                || b == Blocks.SCULK_SENSOR
-                || b == Blocks.REINFORCED_DEEPSLATE;
     }
 
     private static void appendFindAsync(Path projectDir, String dim, int bx, int bz, String details) {
@@ -262,59 +214,28 @@ public final class BaseFinder {
         });
     }
 
-    private static int blockWeight(BlockState st, boolean isEnd, boolean isOverworld,
-                                   boolean naturalRedstoneStructure, boolean hasDarkOak) {
+    private static int blockWeight(BlockState st, boolean isEnd) {
         Block b = st.getBlock();
-        if (b instanceof ShulkerBoxBlock) {
-            return 25;
-        }
         if (b == Blocks.BEACON) {
-            return 40;
-        }
-        if (b == Blocks.ENDER_CHEST) {
-            return isEnd ? 0 : 25;
+            return 50;
         }
         if (b == Blocks.NETHERITE_BLOCK) {
-            return 30;
+            return 45;
+        }
+        if (b instanceof ShulkerBoxBlock) {
+            return 35;
         }
         if (b == Blocks.CONDUIT) {
+            return 35;
+        }
+        if (b == Blocks.ENDER_CHEST) {
+            return isEnd ? 0 : 35;
+        }
+        if (b == Blocks.ENCHANTING_TABLE || b == Blocks.RESPAWN_ANCHOR || b == Blocks.LODESTONE) {
+            return 30;
+        }
+        if (b == Blocks.ANVIL || b == Blocks.CHIPPED_ANVIL || b == Blocks.DAMAGED_ANVIL || b == Blocks.CRAFTER) {
             return 25;
-        }
-        if (b == Blocks.ENCHANTING_TABLE) {
-            return 20;
-        }
-        if (b == Blocks.RESPAWN_ANCHOR) {
-            return isOverworld ? 20 : 0;
-        }
-        if (b == Blocks.ANVIL || b == Blocks.CHIPPED_ANVIL || b == Blocks.DAMAGED_ANVIL) {
-            return 15;
-        }
-        if (b == Blocks.CRAFTER) {
-            return 12;
-        }
-        if (b == Blocks.DIAMOND_BLOCK) {
-            return hasDarkOak ? 0 : 20;
-        }
-        if (b == Blocks.EMERALD_BLOCK) {
-            return hasDarkOak ? 0 : 15;
-        }
-        if (naturalRedstoneStructure) {
-            return 0;
-        }
-        if (b == Blocks.LODESTONE) {
-            return 15;
-        }
-        if (b == Blocks.TRAPPED_CHEST) {
-            return 12;
-        }
-        if (b == Blocks.HOPPER || b == Blocks.OBSERVER) {
-            return 6;
-        }
-        if (b == Blocks.PISTON || b == Blocks.STICKY_PISTON) {
-            return 5;
-        }
-        if (b == Blocks.COMPARATOR || b == Blocks.REPEATER) {
-            return 4;
         }
         return 0;
     }
