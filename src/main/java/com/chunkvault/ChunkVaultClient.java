@@ -310,6 +310,24 @@ public class ChunkVaultClient implements ClientModInitializer {
                     manager.snapshotEntities(level);
                 }
             }
+            if (tickCounter % 3600 == 0 && RecordingState.get().isActive()) {
+                var manager = RecordingState.get().saveManager();
+                var level = Minecraft.getInstance().level;
+                var player = Minecraft.getInstance().player;
+                if (manager != null && level != null) {
+                    manager.snapshotEntities(level);
+                    UUID uuid = null;
+                    CompoundTag playerTag = null;
+                    boolean inOverworld = level.dimension().equals(Level.OVERWORLD);
+                    var spawnPos = (player != null && inOverworld) ? player.blockPosition() : null;
+                    if (player != null) {
+                        uuid = Minecraft.getInstance().getUser().getProfileId();
+                        playerTag = PlayerDataWriter.buildPlayerTag(
+                                player, level, ChunkVaultSettings.get().savePlayerInventory(), ChunkVaultSettings.get().saveEnderChest());
+                    }
+                    manager.checkpointAsync(spawnPos, uuid, playerTag);
+                }
+            }
         });
 
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
@@ -365,6 +383,14 @@ public class ChunkVaultClient implements ClientModInitializer {
                 VoidWorldGenBuilder.writeToWorld(RecordingState.get().saveManager().rootDir(), worldGen);
             } catch (Exception e) {
                 System.err.println("[ChunkVault] Failed to build world_gen_settings.dat: " + e);
+            }
+            var manager = RecordingState.get().saveManager();
+            var player = Minecraft.getInstance().player;
+            if (manager != null) {
+                boolean inOverworld = level.dimension().equals(Level.OVERWORLD);
+                var spawnPos = (player != null && inOverworld) ? player.blockPosition() : null;
+                UUID uuid = player != null ? Minecraft.getInstance().getUser().getProfileId() : null;
+                manager.writeInitialLevelDatAsync(spawnPos, uuid);
             }
         }
         return snapshotAlreadyLoadedChunks();
