@@ -137,7 +137,8 @@ public final class BaseFinder {
             }
         }
 
-        boolean naturalRedstoneStructure = hasTrialOrSculk || (hasTripwire && hasMossy) || hasPurpur;
+        final boolean naturalRedstoneStructure = hasTrialOrSculk || (hasTripwire && hasMossy) || hasPurpur;
+        final boolean mansionChunk = hasDarkOak;
 
         int score = 0;
         int shulkers = 0;
@@ -148,14 +149,14 @@ public final class BaseFinder {
             if (section == null || section.hasOnlyAir()) {
                 continue;
             }
-            if (!section.maybeHas(st -> blockWeight(st, isEnd, isOverworld, naturalRedstoneStructure, hasDarkOak) > 0)) {
+            if (!section.maybeHas(st -> blockWeight(st, isEnd, isOverworld, naturalRedstoneStructure, mansionChunk) > 0)) {
                 continue;
             }
             for (int y = 0; y < 16; y++) {
                 for (int z = 0; z < 16; z++) {
                     for (int x = 0; x < 16; x++) {
                         BlockState st = section.getBlockState(x, y, z);
-                        int w = blockWeight(st, isEnd, isOverworld, naturalRedstoneStructure, hasDarkOak);
+                        int w = blockWeight(st, isEnd, isOverworld, naturalRedstoneStructure, mansionChunk);
                         if (w > 0) {
                             score += w;
                             Block b = st.getBlock();
