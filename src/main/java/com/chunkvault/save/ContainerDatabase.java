@@ -17,7 +17,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.entity.EnderChestBlockEntity;
 import net.minecraft.world.level.storage.TagValueOutput;
 import net.minecraft.world.Nameable;
-import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.ChestBlock;
@@ -521,38 +521,19 @@ public final class ContainerDatabase {
 
     private static String classifyOrigin(ClientLevel level, BlockPos pos, String blockId, String chestType) {
         String id = blockId == null ? "" : blockId.toLowerCase(Locale.ROOT);
-        if (id.endsWith("shulker_box")
-                || id.endsWith(":ender_chest")
-                || id.endsWith(":trapped_chest")
-                || id.endsWith(":crafter")
-                || id.endsWith(":hopper")) {
+        boolean isEnd = level != null && Level.END.equals(level.dimension());
+        if (id.endsWith("shulker_box") || id.endsWith(":crafter")) {
             return ORIGIN_PLAYER;
         }
-        if ("left".equals(chestType) || "right".equals(chestType)) {
+        if (id.endsWith(":ender_chest") && !isEnd) {
             return ORIGIN_PLAYER;
         }
         if (level == null || pos == null) {
+            if (id.endsWith(":trapped_chest") || id.endsWith(":hopper")
+                    || "left".equals(chestType) || "right".equals(chestType)) {
+                return ORIGIN_PLAYER;
+            }
             return ORIGIN_UNKNOWN;
-        }
-
-        BlockState above = level.getBlockState(pos.above());
-        BlockState below = level.getBlockState(pos.below());
-        if (isContainerBlock(above.getBlock()) || isContainerBlock(below.getBlock())) {
-            return ORIGIN_PLAYER;
-        }
-
-        BlockState self = level.getBlockState(pos);
-        if (!self.getFluidState().isEmpty()) {
-            return ORIGIN_NATURAL;
-        }
-
-        boolean buriedBeach = isBeachBlock(above.getBlock())
-                && isBeachBlock(level.getBlockState(pos.north()).getBlock())
-                && isBeachBlock(level.getBlockState(pos.south()).getBlock())
-                && isBeachBlock(level.getBlockState(pos.east()).getBlock())
-                && isBeachBlock(level.getBlockState(pos.west()).getBlock());
-        if (buriedBeach) {
-            return ORIGIN_NATURAL;
         }
 
         int nearbyContainers = 0;
@@ -560,6 +541,7 @@ public final class ContainerDatabase {
         boolean hasSpawner = false;
         boolean hasSculk = false;
         boolean hasPortal = false;
+        boolean hasEndCity = false;
         boolean hasVillage = false;
 
         BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
@@ -593,6 +575,9 @@ public final class ContainerDatabase {
                         hasSculk = true;
                     } else if (b == Blocks.CRYING_OBSIDIAN) {
                         hasPortal = true;
+                    } else if (isEnd && (b == Blocks.PURPUR_BLOCK || b == Blocks.PURPUR_PILLAR
+                            || b == Blocks.END_STONE_BRICKS)) {
+                        hasEndCity = true;
                     } else if (b == Blocks.BELL || b == Blocks.DIRT_PATH || b == Blocks.HAY_BLOCK) {
                         hasVillage = true;
                     }
@@ -600,9 +585,34 @@ public final class ContainerDatabase {
             }
         }
 
-        if (hasSpawner || hasSculk || hasPortal || waterCount >= 16) {
+        if (hasSpawner || hasSculk || hasPortal || hasEndCity) {
             return ORIGIN_NATURAL;
         }
+        if (id.endsWith(":trapped_chest") || id.endsWith(":hopper")
+                || "left".equals(chestType) || "right".equals(chestType)) {
+            return ORIGIN_PLAYER;
+        }
+
+        BlockState above = level.getBlockState(pos.above());
+        BlockState below = level.getBlockState(pos.below());
+        if (isContainerBlock(above.getBlock()) || isContainerBlock(below.getBlock())) {
+            return ORIGIN_PLAYER;
+        }
+
+        BlockState self = level.getBlockState(pos);
+        if (!self.getFluidState().isEmpty() || waterCount >= 16) {
+            return ORIGIN_NATURAL;
+        }
+
+        boolean buriedBeach = isBeachBlock(above.getBlock())
+                && isBeachBlock(level.getBlockState(pos.north()).getBlock())
+                && isBeachBlock(level.getBlockState(pos.south()).getBlock())
+                && isBeachBlock(level.getBlockState(pos.east()).getBlock())
+                && isBeachBlock(level.getBlockState(pos.west()).getBlock());
+        if (buriedBeach) {
+            return ORIGIN_NATURAL;
+        }
+
         if (nearbyContainers >= 3 && !hasVillage) {
             return ORIGIN_PLAYER;
         }
