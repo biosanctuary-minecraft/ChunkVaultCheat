@@ -2074,7 +2074,9 @@ public class MapScreen extends Screen {
             if (abPngX1 > abPngX0 && mx >= abPngX0 && mx < abPngX1) {
                 UiSound.click();
                 trimConfirmUntil = 0;
-                MapPngExporter.exportCurrentDimensionAsync(currentDimension(), this::showToast);
+                var lvl = Minecraft.getInstance().level;
+                String dim = lvl != null ? lvl.dimension().identifier().toString() : "minecraft:overworld";
+                MapPngExporter.exportCurrentDimensionAsync(dim, this::showToast);
                 return true;
             }
             if (mx >= abRedrawX0 && mx < abRedrawX1) {
