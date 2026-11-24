@@ -50,7 +50,8 @@ public class ContainerDatabaseScreen extends Screen {
     private enum StatusFilter {
         ALL("db.status.all"),
         OPENED("db.status.opened"),
-        UNOPENED("db.status.unopened");
+        UNOPENED("db.status.unopened"),
+        HIDE_NATURAL("db.status.hide_natural");
 
         final String langKey;
 
@@ -235,6 +236,9 @@ public class ContainerDatabaseScreen extends Screen {
                 continue;
             }
             if (statusFilter == StatusFilter.UNOPENED && e.opened()) {
+                continue;
+            }
+            if (statusFilter == StatusFilter.HIDE_NATURAL && e.isNatural()) {
                 continue;
             }
             if (!allDimensions && !e.dimension().equals(curDim)) {
