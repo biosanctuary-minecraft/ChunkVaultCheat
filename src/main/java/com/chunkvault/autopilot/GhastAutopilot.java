@@ -392,10 +392,15 @@ public final class GhastAutopilot {
             }
         }
 
+        boolean isOverworld = Level.OVERWORLD.identifier().toString().equals(dim);
         double dy = targetY - py;
         float desiredPitch = 0.0f;
         if (dy > 1.5 && !isSpaceBlocked(level, px, py + 4.0, pz, 2.2, 2)) {
-            desiredPitch = (float) -Mth.clamp(dy * 0.35, 2.0, 10.0);
+            if (isOverworld && py < 180.0) {
+                desiredPitch = (float) -Mth.clamp(dy * 0.45, 4.0, 22.0);
+            } else {
+                desiredPitch = (float) -Mth.clamp(dy * 0.35, 2.0, 10.0);
+            }
         } else if (dy < -1.5 && !isSpaceBlocked(level, px, py - 2.0, pz, 2.2, 1)) {
             desiredPitch = (float) Mth.clamp((-dy) * 0.35, 2.0, 10.0);
         }
