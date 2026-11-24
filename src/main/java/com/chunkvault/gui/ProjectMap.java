@@ -2,6 +2,7 @@ package com.chunkvault.gui;
 
 import com.chunkvault.save.ContainerDatabase;
 import com.chunkvault.state.AreaPlan;
+import com.chunkvault.state.RecordingState;
 import net.fabricmc.loader.api.FabricLoader;
 
 import java.io.BufferedInputStream;
@@ -85,6 +86,7 @@ public final class ProjectMap {
     }
 
     public static void open(String folder) {
+        RecordingState.get().awaitFinished();
         synchronized (SAVE_LOCK) {
             if (name != null) {
                 save();
@@ -111,6 +113,7 @@ public final class ProjectMap {
     }
 
     public static void close() {
+        RecordingState.get().awaitFinished();
         synchronized (SAVE_LOCK) {
             if (name != null) {
                 save();
