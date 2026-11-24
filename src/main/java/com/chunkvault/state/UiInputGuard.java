@@ -47,6 +47,10 @@ public final class UiInputGuard {
         return false;
     }
 
+    public static Screen activeScreen() {
+        return activeScreen;
+    }
+
     public static boolean isShiftBlocked() {
         return activeScreen != null || System.currentTimeMillis() < graceUntilMs;
     }
