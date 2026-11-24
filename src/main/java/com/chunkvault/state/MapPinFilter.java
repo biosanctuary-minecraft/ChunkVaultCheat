@@ -60,6 +60,7 @@ public final class MapPinFilter {
 
     private static boolean showOpened = true;
     private static boolean hideNatural = false;
+    private static boolean onlyPlayer = false;
     private static boolean chests = true;
     private static boolean barrels = true;
     private static boolean shulkers = true;
@@ -104,9 +105,32 @@ public final class MapPinFilter {
         return hideNatural;
     }
 
+    public static boolean onlyPlayer() {
+        return onlyPlayer;
+    }
+
     public static void toggleHideNatural() {
         synchronized (LOCK) {
             hideNatural = !hideNatural;
+            if (hideNatural) {
+                onlyPlayer = false;
+            }
+            saveAsyncLocked();
+        }
+    }
+
+    public static void cycleOriginFilter() {
+        synchronized (LOCK) {
+            if (!hideNatural && !onlyPlayer) {
+                hideNatural = true;
+                onlyPlayer = false;
+            } else if (hideNatural && !onlyPlayer) {
+                hideNatural = false;
+                onlyPlayer = true;
+            } else {
+                hideNatural = false;
+                onlyPlayer = false;
+            }
             saveAsyncLocked();
         }
     }
@@ -282,6 +306,7 @@ public final class MapPinFilter {
         synchronized (LOCK) {
             showOpened = true;
             hideNatural = false;
+            onlyPlayer = false;
             chests = true;
             barrels = true;
             shulkers = true;
@@ -305,7 +330,7 @@ public final class MapPinFilter {
 
     public static boolean isRestricting() {
         synchronized (LOCK) {
-            if (!showOpened || !ContainerDatabase.showUnopened() || hideNatural) {
+            if (!showOpened || !ContainerDatabase.showUnopened() || hideNatural || onlyPlayer) {
                 return true;
             }
             if (!chests || !barrels || !shulkers || !enderChests || !hoppers || !dispensers || !furnaces || !brewing || !crafters) {
@@ -354,6 +379,9 @@ public final class MapPinFilter {
             if (!ContainerDatabase.showUnopened()) {
                 return false;
             }
+        }
+        if (onlyPlayer && !entry.isPlayer()) {
+            return false;
         }
         if (hideNatural && entry.isNatural()) {
             return false;
@@ -470,6 +498,7 @@ public final class MapPinFilter {
             }
             showOpened = Boolean.parseBoolean(p.getProperty("showOpened", "true"));
             hideNatural = Boolean.parseBoolean(p.getProperty("hideNatural", "false"));
+            onlyPlayer = Boolean.parseBoolean(p.getProperty("onlyPlayer", "false"));
             chests = Boolean.parseBoolean(p.getProperty("chests", "true"));
             barrels = Boolean.parseBoolean(p.getProperty("barrels", "true"));
             shulkers = Boolean.parseBoolean(p.getProperty("shulkers", "true"));
@@ -497,6 +526,7 @@ public final class MapPinFilter {
         Properties p = new Properties();
         p.setProperty("showOpened", Boolean.toString(showOpened));
         p.setProperty("hideNatural", Boolean.toString(hideNatural));
+        p.setProperty("onlyPlayer", Boolean.toString(onlyPlayer));
         p.setProperty("chests", Boolean.toString(chests));
         p.setProperty("barrels", Boolean.toString(barrels));
         p.setProperty("shulkers", Boolean.toString(shulkers));
