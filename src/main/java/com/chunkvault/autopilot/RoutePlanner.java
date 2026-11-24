@@ -17,7 +17,7 @@ public final class RoutePlanner {
 
     public static final double BORDER_MARGIN = 8.0;
     private static final double REACH_DIST_SQ = 10.0 * 10.0;
-    private static final int MAX_BUFFERED_POINTS = 160;
+    private static final int MAX_BUFFERED_POINTS = 64;
     private static final int SEGMENT_STEP_CHUNKS = 8;
     private static final int MAX_SCAN_STEPS_PER_BUILD = 24000;
 
@@ -328,7 +328,7 @@ public final class RoutePlanner {
         }
 
         activePhase = RouteMode.GAPS;
-        fillGapTarget(wb, pcx, pcz, targetY);
+        fillGapTarget(cache, wb, effR, pcx, pcz, targetY);
     }
 
     private void fillSpiral(Map<Long, MapCache.ChunkColors> cache, WorldBorder wb,
@@ -341,7 +341,11 @@ public final class RoutePlanner {
                 spiralRing = 1;
                 spiralSide = 0;
                 if (!isWaypointSwathCovered(cache, spiralCenterCx, spiralCenterCz, effR)) {
-                    addClampedChunkWaypoint(wb, spiralCenterCx, spiralCenterCz, targetY);
+                    long anchor = findFirstMissingNear(cache, spiralCenterCx, spiralCenterCz, reach);
+                    int ax = MapCache.keyX(anchor);
+                    int az = (int) anchor;
+                    long opt = optimizeWaypointIntoUnrecorded(cache, ax, az, effR);
+                    addClampedChunkWaypoint(wb, MapCache.keyX(opt), (int) opt, targetY);
                 }
                 continue;
             }
@@ -380,26 +384,30 @@ public final class RoutePlanner {
                 spiralRing++;
             }
 
+            int beforeSize = queue.size();
             if (side == 0) {
                 if (needTop) {
                     int laneZ = (int) Math.max(flyMinCz, Math.min(flyMaxCz, rz0));
-                    budget -= emitHorizontalSegment(cache, wb, scanX0, scanX1, laneZ, true, reach, targetY);
+                    budget -= emitHorizontalSegment(cache, wb, scanX0, scanX1, laneZ, true, -1, effR, reach, targetY);
                 }
             } else if (side == 1) {
                 if (needRight) {
                     int laneX = (int) Math.max(flyMinCx, Math.min(flyMaxCx, rx1));
-                    budget -= emitVerticalSegment(cache, wb, scanZ0, scanZ1, laneX, true, reach, targetY);
+                    budget -= emitVerticalSegment(cache, wb, scanZ0, scanZ1, laneX, true, 1, effR, reach, targetY);
                 }
             } else if (side == 2) {
                 if (needBottom) {
                     int laneZ = (int) Math.max(flyMinCz, Math.min(flyMaxCz, rz1));
-                    budget -= emitHorizontalSegment(cache, wb, scanX0, scanX1, laneZ, false, reach, targetY);
+                    budget -= emitHorizontalSegment(cache, wb, scanX0, scanX1, laneZ, false, 1, effR, reach, targetY);
                 }
             } else {
                 if (needLeft) {
                     int laneX = (int) Math.max(flyMinCx, Math.min(flyMaxCx, rx0));
-                    budget -= emitVerticalSegment(cache, wb, scanZ0, scanZ1, laneX, false, reach, targetY);
+                    budget -= emitVerticalSegment(cache, wb, scanZ0, scanZ1, laneX, false, -1, effR, reach, targetY);
                 }
+            }
+            if (beforeSize == 0 && !queue.isEmpty()) {
+                return;
             }
         }
     }
@@ -410,6 +418,7 @@ public final class RoutePlanner {
         int budget = MAX_SCAN_STEPS_PER_BUILD;
 
         while (queue.size() < MAX_BUFFERED_POINTS && budget > 0) {
+            int beforeSize = queue.size();
             if (snakeAlongX) {
                 long lanePos = (long) flyMinCz + (long) snakeLaneIndex * stride;
                 if (lanePos > flyMaxCz) {
@@ -423,8 +432,8 @@ public final class RoutePlanner {
                 }
                 boolean forward = (snakeLaneIndex & 1) == 0;
                 snakeLaneIndex++;
-                budget -= emitHorizontalSegment(cache, wb, effMinCx, effMaxCx, (int) lanePos, forward, reach, targetY);
-                if (snakeExhausted) {
+                budget -= emitHorizontalSegment(cache, wb, effMinCx, effMaxCx, (int) lanePos, forward, 1, effR, reach, targetY);
+                if (snakeExhausted || (beforeSize == 0 && !queue.isEmpty())) {
                     return;
                 }
             } else {
@@ -440,8 +449,8 @@ public final class RoutePlanner {
                 }
                 boolean forward = (snakeLaneIndex & 1) == 0;
                 snakeLaneIndex++;
-                budget -= emitVerticalSegment(cache, wb, effMinCz, effMaxCz, (int) lanePos, forward, reach, targetY);
-                if (snakeExhausted) {
+                budget -= emitVerticalSegment(cache, wb, effMinCz, effMaxCz, (int) lanePos, forward, 1, effR, reach, targetY);
+                if (snakeExhausted || (beforeSize == 0 && !queue.isEmpty())) {
                     return;
                 }
             }
@@ -450,7 +459,7 @@ public final class RoutePlanner {
 
     private int emitHorizontalSegment(Map<Long, MapCache.ChunkColors> cache, WorldBorder wb,
                                       int x0, int x1, int laneZ, boolean leftToRight,
-                                      int reach, int targetY) {
+                                      int outwardDir, int effR, int reach, int targetY) {
         int clampedLaneZ = clampInt(laneZ, flyMinCz, flyMaxCz);
         int bandZ0 = Math.max(effMinCz, clampedLaneZ - reach);
         int bandZ1 = Math.min(effMaxCz, clampedLaneZ + reach);
@@ -482,20 +491,33 @@ public final class RoutePlanner {
             lastMissing = firstMissing;
         }
 
-        int wpStart = clampInt(Math.min(lastMissing, firstMissing + reach), flyMinCx, flyMaxCx);
-        int wpEnd = clampInt(Math.max(firstMissing, lastMissing - reach), flyMinCx, flyMaxCx);
-        if (wpStart > wpEnd) {
-            int mid = clampInt((firstMissing + lastMissing) / 2, flyMinCx, flyMaxCx);
-            wpStart = mid;
-            wpEnd = mid;
-        }
-
-        int start = leftToRight ? wpStart : wpEnd;
-        int end = leftToRight ? wpEnd : wpStart;
+        int shift = Math.max(1, effR - Math.max(1, overlapChunks));
+        int start = leftToRight ? firstMissing : lastMissing;
+        int end = leftToRight ? lastMissing : firstMissing;
         int dir = end >= start ? 1 : -1;
         int pos = start;
         while (true) {
-            addClampedChunkWaypoint(wb, pos, clampedLaneZ, targetY);
+            int frontierZ = findFrontierZ(cache, pos, bandZ0, bandZ1, outwardDir);
+            if (frontierZ != Integer.MIN_VALUE) {
+                int targetLaneZ = clampInt(frontierZ + outwardDir * shift, flyMinCz, flyMaxCz);
+                long opt = optimizeWaypointIntoUnrecorded(cache, pos, frontierZ, effR);
+                int optX = MapCache.keyX(opt);
+                int optZ = (int) opt;
+                if (Math.abs(targetLaneZ - frontierZ) <= reach) {
+                    int shiftedX = clampInt(pos, flyMinCx, flyMaxCx);
+                    if (Math.abs(shiftedX - pos) <= reach) {
+                        int optScore = countMissingInSwath(cache, optX, optZ, effR);
+                        int shiftScore = countMissingInSwath(cache, shiftedX, targetLaneZ, effR);
+                        if (shiftScore > optScore) {
+                            optX = shiftedX;
+                            optZ = targetLaneZ;
+                        }
+                    }
+                }
+                if (!isWaypointSwathCovered(cache, optX, optZ, effR)) {
+                    addClampedChunkWaypoint(wb, optX, optZ, targetY);
+                }
+            }
             if (pos == end || queue.size() >= MAX_BUFFERED_POINTS) {
                 break;
             }
@@ -511,7 +533,7 @@ public final class RoutePlanner {
 
     private int emitVerticalSegment(Map<Long, MapCache.ChunkColors> cache, WorldBorder wb,
                                     int z0, int z1, int laneX, boolean topToBottom,
-                                    int reach, int targetY) {
+                                    int outwardDir, int effR, int reach, int targetY) {
         int clampedLaneX = clampInt(laneX, flyMinCx, flyMaxCx);
         int bandX0 = Math.max(effMinCx, clampedLaneX - reach);
         int bandX1 = Math.min(effMaxCx, clampedLaneX + reach);
@@ -543,20 +565,33 @@ public final class RoutePlanner {
             lastMissing = firstMissing;
         }
 
-        int wpStart = clampInt(Math.min(lastMissing, firstMissing + reach), flyMinCz, flyMaxCz);
-        int wpEnd = clampInt(Math.max(firstMissing, lastMissing - reach), flyMinCz, flyMaxCz);
-        if (wpStart > wpEnd) {
-            int mid = clampInt((firstMissing + lastMissing) / 2, flyMinCz, flyMaxCz);
-            wpStart = mid;
-            wpEnd = mid;
-        }
-
-        int start = topToBottom ? wpStart : wpEnd;
-        int end = topToBottom ? wpEnd : wpStart;
+        int shift = Math.max(1, effR - Math.max(1, overlapChunks));
+        int start = topToBottom ? firstMissing : lastMissing;
+        int end = topToBottom ? lastMissing : firstMissing;
         int dir = end >= start ? 1 : -1;
         int pos = start;
         while (true) {
-            addClampedChunkWaypoint(wb, clampedLaneX, pos, targetY);
+            int frontierX = findFrontierX(cache, pos, bandX0, bandX1, outwardDir);
+            if (frontierX != Integer.MIN_VALUE) {
+                int targetLaneX = clampInt(frontierX + outwardDir * shift, flyMinCx, flyMaxCx);
+                long opt = optimizeWaypointIntoUnrecorded(cache, frontierX, pos, effR);
+                int optX = MapCache.keyX(opt);
+                int optZ = (int) opt;
+                if (Math.abs(targetLaneX - frontierX) <= reach) {
+                    int shiftedZ = clampInt(pos, flyMinCz, flyMaxCz);
+                    if (Math.abs(shiftedZ - pos) <= reach) {
+                        int optScore = countMissingInSwath(cache, optX, optZ, effR);
+                        int shiftScore = countMissingInSwath(cache, targetLaneX, shiftedZ, effR);
+                        if (shiftScore > optScore) {
+                            optX = targetLaneX;
+                            optZ = shiftedZ;
+                        }
+                    }
+                }
+                if (!isWaypointSwathCovered(cache, optX, optZ, effR)) {
+                    addClampedChunkWaypoint(wb, optX, optZ, targetY);
+                }
+            }
             if (pos == end || queue.size() >= MAX_BUFFERED_POINTS) {
                 break;
             }
@@ -570,14 +605,129 @@ public final class RoutePlanner {
         return steps;
     }
 
-    private void fillGapTarget(WorldBorder wb, int pcx, int pcz, int targetY) {
+    private int findFrontierZ(Map<Long, MapCache.ChunkColors> cache, int cx, int z0, int z1, int outwardDir) {
+        if (outwardDir >= 0) {
+            for (int cz = z0; cz <= z1; cz++) {
+                if (!cache.containsKey(MapCache.key(cx, cz))) {
+                    return cz;
+                }
+            }
+        } else {
+            for (int cz = z1; cz >= z0; cz--) {
+                if (!cache.containsKey(MapCache.key(cx, cz))) {
+                    return cz;
+                }
+            }
+        }
+        return Integer.MIN_VALUE;
+    }
+
+    private int findFrontierX(Map<Long, MapCache.ChunkColors> cache, int cz, int x0, int x1, int outwardDir) {
+        if (outwardDir >= 0) {
+            for (int cx = x0; cx <= x1; cx++) {
+                if (!cache.containsKey(MapCache.key(cx, cz))) {
+                    return cx;
+                }
+            }
+        } else {
+            for (int cx = x1; cx >= x0; cx--) {
+                if (!cache.containsKey(MapCache.key(cx, cz))) {
+                    return cx;
+                }
+            }
+        }
+        return Integer.MIN_VALUE;
+    }
+
+    private long findFirstMissingNear(Map<Long, MapCache.ChunkColors> cache, int cx, int cz, int r) {
+        int x0 = Math.max(effMinCx, cx - r);
+        int x1 = Math.min(effMaxCx, cx + r);
+        int z0 = Math.max(effMinCz, cz - r);
+        int z1 = Math.min(effMaxCz, cz + r);
+        int bestX = cx;
+        int bestZ = cz;
+        int bestD = Integer.MAX_VALUE;
+        for (int z = z0; z <= z1; z++) {
+            for (int x = x0; x <= x1; x++) {
+                if (!cache.containsKey(MapCache.key(x, z))) {
+                    int d = (x - cx) * (x - cx) + (z - cz) * (z - cz);
+                    if (d < bestD) {
+                        bestD = d;
+                        bestX = x;
+                        bestZ = z;
+                    }
+                }
+            }
+        }
+        return MapCache.key(bestX, bestZ);
+    }
+
+    private long optimizeWaypointIntoUnrecorded(Map<Long, MapCache.ChunkColors> cache,
+                                                int mustCoverCx, int mustCoverCz, int effR) {
+        int reach = computeReach(effR);
+        int minCandX = clampInt(mustCoverCx - reach, flyMinCx, flyMaxCx);
+        int maxCandX = clampInt(mustCoverCx + reach, flyMinCx, flyMaxCx);
+        int minCandZ = clampInt(mustCoverCz - reach, flyMinCz, flyMaxCz);
+        int maxCandZ = clampInt(mustCoverCz + reach, flyMinCz, flyMaxCz);
+
+        int bestX = clampInt(mustCoverCx, flyMinCx, flyMaxCx);
+        int bestZ = clampInt(mustCoverCz, flyMinCz, flyMaxCz);
+        int bestScore = countMissingInSwath(cache, bestX, bestZ, effR);
+        int bestDistSq = (bestX - mustCoverCx) * (bestX - mustCoverCx)
+                + (bestZ - mustCoverCz) * (bestZ - mustCoverCz);
+
+        for (int candX = minCandX; ; candX = (candX == maxCandX ? maxCandX + 1 : Math.min(maxCandX, candX + 2))) {
+            if (candX > maxCandX) {
+                break;
+            }
+            if (Math.abs(candX - mustCoverCx) > reach) {
+                continue;
+            }
+            for (int candZ = minCandZ; ; candZ = (candZ == maxCandZ ? maxCandZ + 1 : Math.min(maxCandZ, candZ + 2))) {
+                if (candZ > maxCandZ) {
+                    break;
+                }
+                if (Math.abs(candZ - mustCoverCz) > reach) {
+                    continue;
+                }
+                int score = countMissingInSwath(cache, candX, candZ, effR);
+                int distSq = (candX - mustCoverCx) * (candX - mustCoverCx)
+                        + (candZ - mustCoverCz) * (candZ - mustCoverCz);
+                if (score > bestScore || (score == bestScore && distSq < bestDistSq)) {
+                    bestScore = score;
+                    bestDistSq = distSq;
+                    bestX = candX;
+                    bestZ = candZ;
+                }
+            }
+        }
+        return MapCache.key(bestX, bestZ);
+    }
+
+    private int countMissingInSwath(Map<Long, MapCache.ChunkColors> cache, int cx, int cz, int effR) {
+        int x0 = Math.max(effMinCx, cx - effR);
+        int x1 = Math.min(effMaxCx, cx + effR);
+        int z0 = Math.max(effMinCz, cz - effR);
+        int z1 = Math.min(effMaxCz, cz + effR);
+        int missing = 0;
+        for (int z = z0; z <= z1; z += 2) {
+            for (int x = x0; x <= x1; x += 2) {
+                if (!cache.containsKey(MapCache.key(x, z))) {
+                    missing++;
+                }
+            }
+        }
+        return missing;
+    }
+
+    private void fillGapTarget(Map<Long, MapCache.ChunkColors> cache, WorldBorder wb,
+                               int effR, int pcx, int pcz, int targetY) {
         AreaPlan.Progress prog = AreaPlan.computeProgress(pcx, pcz);
         if (!prog.hasMissing() || prog.remaining() <= 0) {
             return;
         }
-        int cx = clampInt(prog.nearestCx(), flyMinCx, flyMaxCx);
-        int cz = clampInt(prog.nearestCz(), flyMinCz, flyMaxCz);
-        addClampedChunkWaypoint(wb, cx, cz, targetY);
+        long opt = optimizeWaypointIntoUnrecorded(cache, prog.nearestCx(), prog.nearestCz(), effR);
+        addClampedChunkWaypoint(wb, MapCache.keyX(opt), (int) opt, targetY);
     }
 
     private void addClampedChunkWaypoint(WorldBorder wb, int cx, int cz, int targetY) {
