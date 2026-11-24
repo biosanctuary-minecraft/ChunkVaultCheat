@@ -6,6 +6,7 @@ import com.chunkvault.save.ContainerDatabase;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.ShulkerBoxBlock;
@@ -36,7 +37,7 @@ import java.util.concurrent.Executors;
 public final class BaseFinder {
 
     private static final int MAGIC = 0x43564831;
-    private static final int ALERT_THRESHOLD = 35;
+    private static final int ALERT_THRESHOLD = 45;
 
     private static final Object LOCK = new Object();
     private static final Map<String, Map<Long, Integer>> HEAT = new ConcurrentHashMap<>();
@@ -105,25 +106,56 @@ public final class BaseFinder {
         int cx = chunk.getPos().x();
         int cz = chunk.getPos().z();
         String dim = level.dimension().identifier().toString();
+        boolean isEnd = Level.END.identifier().toString().equals(dim);
+        boolean isOverworld = Level.OVERWORLD.identifier().toString().equals(dim);
+
+        LevelChunkSection[] sections = chunk.getSections();
+        boolean hasTrialOrSculk = false;
+        boolean hasTripwire = false;
+        boolean hasMossy = false;
+        boolean hasPurpur = false;
+        boolean hasDarkOak = false;
+
+        for (LevelChunkSection section : sections) {
+            if (section == null || section.hasOnlyAir()) {
+                continue;
+            }
+            if (!hasTrialOrSculk && section.maybeHas(BaseFinder::isTrialOrSculkMarker)) {
+                hasTrialOrSculk = true;
+            }
+            if (!hasTripwire && section.maybeHas(st -> st.getBlock() == Blocks.TRIPWIRE_HOOK)) {
+                hasTripwire = true;
+            }
+            if (!hasMossy && section.maybeHas(st -> st.getBlock() == Blocks.MOSSY_COBBLESTONE)) {
+                hasMossy = true;
+            }
+            if (isEnd && !hasPurpur && section.maybeHas(st -> st.getBlock() == Blocks.PURPUR_BLOCK)) {
+                hasPurpur = true;
+            }
+            if (!hasDarkOak && section.maybeHas(st -> st.getBlock() == Blocks.DARK_OAK_PLANKS)) {
+                hasDarkOak = true;
+            }
+        }
+
+        boolean naturalRedstoneStructure = hasTrialOrSculk || (hasTripwire && hasMossy) || hasPurpur;
 
         int score = 0;
         int shulkers = 0;
         int beacons = 0;
         int utility = 0;
 
-        LevelChunkSection[] sections = chunk.getSections();
         for (LevelChunkSection section : sections) {
             if (section == null || section.hasOnlyAir()) {
                 continue;
             }
-            if (!section.maybeHas(BaseFinder::isPlayerMadeState)) {
+            if (!section.maybeHas(st -> blockWeight(st, isEnd, isOverworld, naturalRedstoneStructure, hasDarkOak) > 0)) {
                 continue;
             }
             for (int y = 0; y < 16; y++) {
                 for (int z = 0; z < 16; z++) {
                     for (int x = 0; x < 16; x++) {
                         BlockState st = section.getBlockState(x, y, z);
-                        int w = blockWeight(st);
+                        int w = blockWeight(st, isEnd, isOverworld, naturalRedstoneStructure, hasDarkOak);
                         if (w > 0) {
                             score += w;
                             Block b = st.getBlock();
@@ -204,6 +236,15 @@ public final class BaseFinder {
         }
     }
 
+    private static boolean isTrialOrSculkMarker(BlockState st) {
+        Block b = st.getBlock();
+        return b == Blocks.TRIAL_SPAWNER
+                || b == Blocks.VAULT
+                || b == Blocks.SCULK_SHRIEKER
+                || b == Blocks.SCULK_SENSOR
+                || b == Blocks.REINFORCED_DEEPSLATE;
+    }
+
     private static void appendFindAsync(Path projectDir, String dim, int bx, int bz, String details) {
         if (projectDir == null) {
             return;
@@ -220,11 +261,8 @@ public final class BaseFinder {
         });
     }
 
-    private static boolean isPlayerMadeState(BlockState st) {
-        return blockWeight(st) > 0;
-    }
-
-    private static int blockWeight(BlockState st) {
+    private static int blockWeight(BlockState st, boolean isEnd, boolean isOverworld,
+                                   boolean naturalRedstoneStructure, boolean hasDarkOak) {
         Block b = st.getBlock();
         if (b instanceof ShulkerBoxBlock) {
             return 25;
@@ -233,7 +271,7 @@ public final class BaseFinder {
             return 40;
         }
         if (b == Blocks.ENDER_CHEST) {
-            return 25;
+            return isEnd ? 0 : 25;
         }
         if (b == Blocks.NETHERITE_BLOCK) {
             return 30;
@@ -241,14 +279,31 @@ public final class BaseFinder {
         if (b == Blocks.CONDUIT) {
             return 25;
         }
-        if (b == Blocks.ENCHANTING_TABLE || b == Blocks.DIAMOND_BLOCK || b == Blocks.RESPAWN_ANCHOR) {
+        if (b == Blocks.ENCHANTING_TABLE) {
             return 20;
         }
-        if (b == Blocks.ANVIL || b == Blocks.CHIPPED_ANVIL || b == Blocks.DAMAGED_ANVIL
-                || b == Blocks.EMERALD_BLOCK || b == Blocks.LODESTONE) {
+        if (b == Blocks.RESPAWN_ANCHOR) {
+            return isOverworld ? 20 : 0;
+        }
+        if (b == Blocks.ANVIL || b == Blocks.CHIPPED_ANVIL || b == Blocks.DAMAGED_ANVIL) {
             return 15;
         }
-        if (b == Blocks.CRAFTER || b == Blocks.TRAPPED_CHEST) {
+        if (b == Blocks.CRAFTER) {
+            return 12;
+        }
+        if (b == Blocks.DIAMOND_BLOCK) {
+            return hasDarkOak ? 0 : 20;
+        }
+        if (b == Blocks.EMERALD_BLOCK) {
+            return hasDarkOak ? 0 : 15;
+        }
+        if (naturalRedstoneStructure) {
+            return 0;
+        }
+        if (b == Blocks.LODESTONE) {
+            return 15;
+        }
+        if (b == Blocks.TRAPPED_CHEST) {
             return 12;
         }
         if (b == Blocks.HOPPER || b == Blocks.OBSERVER) {
