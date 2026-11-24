@@ -179,6 +179,7 @@ public final class GhastAutopilot {
     }
 
     public void stop() {
+        SafetyMonitor.get().disarmMlg();
         stopInternal(State.IDLE, "", true);
     }
 
