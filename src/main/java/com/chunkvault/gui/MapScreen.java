@@ -1620,8 +1620,7 @@ public class MapScreen extends Screen {
                 if (!regionKeys.contains(MapCache.key(rx, rz))) {
                     continue;
                 }
-                boolean smooth = pxPerBlock < 1.0 || scale != targetScale;
-                MapTextures.Lod lod = MapTextures.acquire(dimensionId, rx, rz, lodIdx, cache, frame, smooth);
+                MapTextures.Lod lod = MapTextures.acquire(dimensionId, rx, rz, lodIdx, cache, frame, false);
                 if (lod == null) {
                     continue;
                 }
