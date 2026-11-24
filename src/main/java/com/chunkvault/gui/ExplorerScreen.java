@@ -2,6 +2,7 @@ package com.chunkvault.gui;
 
 import com.chunkvault.ChunkVaultClient;
 import com.chunkvault.Lang;
+import com.chunkvault.state.PreviewModeState;
 import com.chunkvault.state.RecordingState;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.loader.api.FabricLoader;
@@ -9,6 +10,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 
@@ -63,10 +65,14 @@ public class ExplorerScreen extends Screen {
 
     private int r2Y0;
     private int r2Y1;
+    private int playX0;
+    private int playX1;
     private int copyX0;
     private int copyX1;
     private int folderX0;
     private int folderX1;
+    private long playConfirmUntil;
+    private String playConfirmName = "";
 
     private int r3Y0;
     private int r3Y1;
@@ -133,9 +139,11 @@ public class ExplorerScreen extends Screen {
 
         r2Y0 = r1Y1 + 5;
         r2Y1 = r2Y0 + 22;
-        int half = (w - gap) / 2;
-        copyX0 = x;
-        copyX1 = x + half;
+        int third = (w - gap * 2) / 3;
+        playX0 = x;
+        playX1 = x + third;
+        copyX0 = playX1 + gap;
+        copyX1 = copyX0 + third;
         folderX0 = copyX1 + gap;
         folderX1 = x + w;
 
@@ -151,6 +159,8 @@ public class ExplorerScreen extends Screen {
         draggingScrollbar = false;
         deleteConfirmUntil = 0L;
         deleteConfirmName = "";
+        playConfirmUntil = 0L;
+        playConfirmName = "";
         scanFolders();
         if (selected >= entries.size()) {
             selected = -1;
@@ -293,6 +303,63 @@ public class ExplorerScreen extends Screen {
         } catch (Exception e) {
             say(Lang.s("explorer.folder_failed", String.valueOf(e.getMessage())), false);
         }
+    }
+
+    private void playSelectedInSingleplayer() {
+        if (copying || deleting) {
+            return;
+        }
+        if (selected < 0 || selected >= entries.size()) {
+            say(Lang.s("explorer.select_world"), false);
+            return;
+        }
+        String name = entries.get(selected).name();
+        String active = RecordingState.get().sessionName();
+        if (RecordingState.get().isActive() && active != null
+                && RecordingState.sanitize(active).equalsIgnoreCase(name)) {
+            playConfirmUntil = 0L;
+            say(Lang.s("explorer.world_recording"), false);
+            return;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        boolean onMultiplayer = !mc.isLocalServer() && mc.getCurrentServer() != null;
+        long now = System.currentTimeMillis();
+        if (onMultiplayer && !(playConfirmUntil > now && name.equals(playConfirmName))) {
+            playConfirmName = name;
+            playConfirmUntil = now + 4000L;
+            say(Lang.s("explorer.play_sp_confirm_hint", name), false);
+            return;
+        }
+        playConfirmUntil = 0L;
+        playConfirmName = "";
+        Path src = root().resolve(name);
+        String previewFolder = "CV_Preview_" + RecordingState.sanitize(name);
+        Path previewDir = gameDir().resolve("saves").resolve(previewFolder);
+        PreviewModeState.rememberCurrentServer();
+        copying = true;
+        say(Lang.s("explorer.play_sp_preparing"), true);
+        Thread t = new Thread(() -> {
+            try {
+                RecordingState.get().awaitFinished();
+                if (Files.exists(previewDir)) {
+                    deleteTree(previewDir);
+                }
+                copyTree(src, previewDir);
+                Files.writeString(previewDir.resolve(PreviewModeState.MARKER_FILE), name);
+                mc.execute(() -> {
+                    copying = false;
+                    if (mc.level != null) {
+                        mc.disconnectWithProgressScreen(true);
+                    }
+                    mc.createWorldOpenFlows().openWorld(previewFolder, () -> mc.setScreenAndShow(new TitleScreen()));
+                });
+            } catch (Exception e) {
+                copying = false;
+                say(Lang.s("explorer.copy_error", String.valueOf(e.getMessage())), false);
+            }
+        }, "chunkvault-preview");
+        t.setDaemon(true);
+        t.start();
     }
 
     private void copySelected() {
@@ -574,6 +641,15 @@ public class ExplorerScreen extends Screen {
                 confirmingDel ? 0xFFC03838 : 0xFF6B2C2C,
                 confirmingDel ? 0xFFFFFFFF : 0xFFFFB0B0, hasSel && !busy);
 
+        boolean confirmingPlay = hasSel && playConfirmUntil > now
+                && entries.get(selected).name().equals(playConfirmName);
+        drawStyledButton(g, playX0, playX1, r2Y0, r2Y1,
+                confirmingPlay ? Lang.s("explorer.delete_confirm") : Lang.s("explorer.play_sp"),
+                mouseX, mouseY,
+                confirmingPlay ? 0xFFFFD070 : 0xFF7B68EE,
+                confirmingPlay ? 0xFF6B5418 : 0xFF2C2658,
+                confirmingPlay ? 0xFF8C6E22 : 0xFF3F367A,
+                confirmingPlay ? 0xFFFFFFFF : 0xFFD8D0FF, hasSel && !busy);
         drawStyledButton(g, copyX0, copyX1, r2Y0, r2Y1, Lang.s("explorer.copy"), mouseX, mouseY,
                 0xFF3B6E80, 0xFF1A2E3A, 0xFF284858, 0xFFE0F4FF, hasSel && !busy);
         drawStyledButton(g, folderX0, folderX1, r2Y0, r2Y1, Lang.s("explorer.open_folder"), mouseX, mouseY,
@@ -607,6 +683,12 @@ public class ExplorerScreen extends Screen {
             }
             if (my >= r2Y0 && my < r2Y1) {
                 deleteConfirmUntil = 0L;
+                if (mx >= playX0 && mx < playX1) {
+                    UiSound.click();
+                    playSelectedInSingleplayer();
+                    return true;
+                }
+                playConfirmUntil = 0L;
                 if (mx >= copyX0 && mx < copyX1) {
                     UiSound.click();
                     copySelected();
