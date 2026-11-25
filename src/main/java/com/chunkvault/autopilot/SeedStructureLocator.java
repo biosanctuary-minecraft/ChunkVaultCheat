@@ -37,7 +37,9 @@ import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 public final class SeedStructureLocator {
@@ -89,9 +91,19 @@ public final class SeedStructureLocator {
         return t;
     });
 
+    private final int workerThreads = Math.max(2, Math.min(8, Runtime.getRuntime().availableProcessors() - 1));
+    private final ExecutorService workerPool = Executors.newFixedThreadPool(workerThreads, r -> {
+        Thread t = new Thread(r, "chunkvault-structure-worker");
+        t.setDaemon(true);
+        return t;
+    });
+
     private final ConcurrentHashMap<CacheKey, List<PredictedStructure>> cache = new ConcurrentHashMap<>();
     private final AtomicLong generation = new AtomicLong();
     private final AtomicBoolean scanning = new AtomicBoolean();
+    private final AtomicInteger scanDone = new AtomicInteger();
+    private volatile int scanTotal;
+    private final Object templateLock = new Object();
     private volatile CacheKey pendingKey;
     private volatile CacheKey priorityKey;
     private volatile List<PredictedStructure> lastResults = List.of();
@@ -114,6 +126,15 @@ public final class SeedStructureLocator {
 
     public boolean isScanning() {
         return scanning.get();
+    }
+
+    public int scanProgressPercent() {
+        int tot = scanTotal;
+        if (tot <= 0) {
+            return 0;
+        }
+        int done = scanDone.get();
+        return Math.max(0, Math.min(99, (int) ((done * 100L) / tot)));
     }
 
     public void invalidate() {
@@ -299,17 +320,51 @@ public final class SeedStructureLocator {
     }
 
     private List<PredictedStructure> scanEndCities(EndEngine engine, CacheKey key, long gen) {
-        List<PredictedStructure> out = new ArrayList<>();
         int minRx = Math.floorDiv(key.minCx(), END_CITY_SPACING);
         int maxRx = Math.floorDiv(key.maxCx(), END_CITY_SPACING);
         int minRz = Math.floorDiv(key.minCz(), END_CITY_SPACING);
         int maxRz = Math.floorDiv(key.maxCz(), END_CITY_SPACING);
+        int totalRows = Math.max(1, maxRz - minRz + 1);
+        scanDone.set(0);
+        scanTotal = totalRows;
+
+        if (totalRows <= 4) {
+            return scanRowRange(engine, key, gen, minRx, maxRx, minRz, maxRz);
+        }
+
+        int numTasks = Math.min(workerThreads, totalRows);
+        List<Future<List<PredictedStructure>>> futures = new ArrayList<>(numTasks);
+        for (int t = 0; t < numTasks; t++) {
+            int rStart = minRz + (int) (((long) t * totalRows) / numTasks);
+            int rEnd = minRz + (int) (((long) (t + 1) * totalRows) / numTasks) - 1;
+            if (rStart > rEnd) {
+                continue;
+            }
+            futures.add(workerPool.submit(() -> scanRowRange(engine, key, gen, minRx, maxRx, rStart, rEnd)));
+        }
+
+        List<PredictedStructure> out = new ArrayList<>();
+        for (Future<List<PredictedStructure>> f : futures) {
+            try {
+                List<PredictedStructure> part = f.get();
+                if (part != null) {
+                    out.addAll(part);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return out;
+    }
+
+    private List<PredictedStructure> scanRowRange(EndEngine engine, CacheKey key, long gen,
+                                                  int minRx, int maxRx, int startRz, int endRz) {
+        List<PredictedStructure> out = new ArrayList<>();
         int bound = END_CITY_SPACING - END_CITY_SEPARATION;
         WorldgenRandom spreadRand = new WorldgenRandom(new LegacyRandomSource(0L));
         WorldgenRandom pieceRand = new WorldgenRandom(new LegacyRandomSource(0L));
         List<StructurePiece> pieces = new ArrayList<>(64);
 
-        for (int rz = minRz; rz <= maxRz; rz++) {
+        for (int rz = startRz; rz <= endRz; rz++) {
             if (gen != generation.get()) {
                 return out;
             }
@@ -337,13 +392,15 @@ public final class SeedStructureLocator {
                 int startX = (cx << 4) + 7;
                 int startZ = (cz << 4) + 7;
                 pieces.clear();
-                EndCityPieces.startHouseTower(
-                        templateManager,
-                        new BlockPos(startX, y, startZ),
-                        rotation,
-                        pieces,
-                        pieceRand
-                );
+                synchronized (templateLock) {
+                    EndCityPieces.startHouseTower(
+                            templateManager,
+                            new BlockPos(startX, y, startZ),
+                            rotation,
+                            pieces,
+                            pieceRand
+                    );
+                }
 
                 boolean hasShip = false;
                 int targetX = startX;
@@ -366,6 +423,7 @@ public final class SeedStructureLocator {
                 }
                 out.add(new PredictedStructure(cx, cz, targetX, targetZ, hasShip, key.type()));
             }
+            scanDone.incrementAndGet();
         }
         return out;
     }
@@ -384,8 +442,17 @@ public final class SeedStructureLocator {
         int bx = (cx << 4) + 7;
         int bz = (cz << 4) + 7;
         int h1 = engine.generator.getFirstOccupiedHeight(bx, bz, Heightmap.Types.WORLD_SURFACE_WG, END_HEIGHT, engine.randomState);
+        if (h1 < 60) {
+            return h1;
+        }
         int h2 = engine.generator.getFirstOccupiedHeight(bx, bz + dz, Heightmap.Types.WORLD_SURFACE_WG, END_HEIGHT, engine.randomState);
+        if (h2 < 60) {
+            return h2;
+        }
         int h3 = engine.generator.getFirstOccupiedHeight(bx + dx, bz, Heightmap.Types.WORLD_SURFACE_WG, END_HEIGHT, engine.randomState);
+        if (h3 < 60) {
+            return h3;
+        }
         int h4 = engine.generator.getFirstOccupiedHeight(bx + dx, bz + dz, Heightmap.Types.WORLD_SURFACE_WG, END_HEIGHT, engine.randomState);
         return Math.min(Math.min(h1, h2), Math.min(h3, h4));
     }
