@@ -422,5 +422,19 @@
   "chunkvault.export.failed": "PNG export failed: %s",
   "chunkvault.map.filter.origin_all": "All",
   "chunkvault.map.filter.only_player": "Player",
-  "chunkvault.db.status.only_player": "Status: Player Only"
+  "chunkvault.db.status.only_player": "Status: Player Only",
+  "chunkvault.autopilot.struct.end_ships": "End Ships",
+  "chunkvault.autopilot.struct.end_cities": "All End Cities",
+  "chunkvault.autopilot.set.struct_type": "Structure Target",
+  "chunkvault.autopilot.set.struct_type.desc": "Predict End Cities with Ships only or all End Cities",
+  "chunkvault.autopilot.set.struct_seed": "Structure Seed",
+  "chunkvault.autopilot.set.struct_seed.desc": "World seed for offline End City & Ship prediction",
+  "chunkvault.autopilot.set.struct_seed_box": "Enter seed…",
+  "chunkvault.autopilot.set.struct_seed_copy": "World",
+  "chunkvault.autopilot.set.show_structures": "Show Structures on Map",
+  "chunkvault.autopilot.set.show_structures.desc": "Display predicted End Cities & Ships on map and minimap",
+  "chunkvault.autopilot.struct.tip.ship": "End Ship (predicted)",
+  "chunkvault.autopilot.struct.tip.city": "End City (predicted)",
+  "chunkvault.autopilot.struct.visited": "Visited",
+  "chunkvault.autopilot.struct.unvisited": "Unvisited"
 }
