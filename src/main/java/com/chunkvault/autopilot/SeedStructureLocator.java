@@ -1,0 +1,352 @@
+package com.chunkvault.autopilot;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.core.HolderGetter;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.data.registries.VanillaRegistries;
+import net.minecraft.server.packs.PackType;
+import net.minecraft.server.packs.repository.ServerPacksSource;
+import net.minecraft.server.packs.resources.CloseableResourceManager;
+import net.minecraft.server.packs.resources.MultiPackResourceManager;
+import net.minecraft.world.level.LevelHeightAccessor;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.TheEndBiomeSource;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Rotation;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.LegacyRandomSource;
+import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
+import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
+import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.WorldgenRandom;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.minecraft.world.level.levelgen.structure.StructurePiece;
+import net.minecraft.world.level.levelgen.structure.structures.EndCityPieces;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager;
+import net.minecraft.world.level.levelgen.synth.NormalNoise;
+import net.minecraft.world.level.storage.LevelStorageSource;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+
+public final class SeedStructureLocator {
+
+    public static final int DEFAULT_END_CITY_SALT = 10387313;
+    private static final int END_CITY_SPACING = 20;
+    private static final int END_CITY_SEPARATION = 11;
+    private static final long MIN_RING_DIST_SQ = 63L * 63L;
+    private static final LevelHeightAccessor END_HEIGHT = LevelHeightAccessor.create(0, 256);
+    private static final int MAX_CACHE_ENTRIES = 16;
+
+    public record PredictedStructure(
+            int chunkX,
+            int chunkZ,
+            int blockX,
+            int blockZ,
+            boolean hasShip,
+            StructureTargetType type
+    ) {}
+
+    private record CacheKey(
+            long seed,
+            int salt,
+            String dim,
+            int minCx,
+            int maxCx,
+            int minCz,
+            int maxCz,
+            StructureTargetType type
+    ) {}
+
+    private static final class EndEngine {
+        final long seed;
+        final NoiseBasedChunkGenerator generator;
+        final RandomState randomState;
+
+        EndEngine(long seed, NoiseBasedChunkGenerator generator, RandomState randomState) {
+            this.seed = seed;
+            this.generator = generator;
+            this.randomState = randomState;
+        }
+    }
+
+    private static final SeedStructureLocator INSTANCE = new SeedStructureLocator();
+
+    private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "chunkvault-structure-locator");
+        t.setDaemon(true);
+        return t;
+    });
+
+    private final ConcurrentHashMap<CacheKey, List<PredictedStructure>> cache = new ConcurrentHashMap<>();
+    private final AtomicLong generation = new AtomicLong();
+    private final AtomicBoolean scanning = new AtomicBoolean();
+    private volatile CacheKey pendingKey;
+    private volatile List<PredictedStructure> lastResults = List.of();
+    private volatile long lastSeed;
+    private volatile int lastSalt;
+    private volatile String lastDim = "";
+    private volatile StructureTargetType lastType = StructureTargetType.END_SHIPS;
+
+    private HolderLookup.Provider vanillaLookup;
+    private StructureTemplateManager templateManager;
+    private CloseableResourceManager templateResourceManager;
+    private EndEngine endEngine;
+    private boolean initFailed;
+
+    private SeedStructureLocator() {}
+
+    public static SeedStructureLocator get() {
+        return INSTANCE;
+    }
+
+    public boolean isScanning() {
+        return scanning.get();
+    }
+
+    public void invalidate() {
+        generation.incrementAndGet();
+        cache.clear();
+        pendingKey = null;
+        lastResults = List.of();
+    }
+
+    public List<PredictedStructure> query(long seed, int salt, String dim,
+                                          int minCx, int maxCx, int minCz, int maxCz,
+                                          StructureTargetType targetType) {
+        if (dim == null || !"minecraft:the_end".equals(dim) || initFailed) {
+            return List.of();
+        }
+        int aMinX = Math.min(minCx, maxCx);
+        int aMaxX = Math.max(minCx, maxCx);
+        int aMinZ = Math.min(minCz, maxCz);
+        int aMaxZ = Math.max(minCz, maxCz);
+        StructureTargetType type = targetType == null ? StructureTargetType.END_SHIPS : targetType;
+        CacheKey key = new CacheKey(seed, salt, dim, aMinX, aMaxX, aMinZ, aMaxZ, type);
+
+        List<PredictedStructure> hit = cache.get(key);
+        if (hit != null) {
+            return hit;
+        }
+
+        if (!key.equals(pendingKey)) {
+            pendingKey = key;
+            long gen = generation.incrementAndGet();
+            scanning.set(true);
+            executor.submit(() -> runScan(key, gen));
+        }
+
+        if (seed == lastSeed && salt == lastSalt && dim.equals(lastDim) && type == lastType) {
+            return lastResults;
+        }
+        return List.of();
+    }
+
+    private void runScan(CacheKey key, long gen) {
+        try {
+            if (gen != generation.get()) {
+                return;
+            }
+            if (!ensureInitialized()) {
+                return;
+            }
+            EndEngine engine = ensureEndEngine(key.seed());
+            if (engine == null) {
+                return;
+            }
+
+            List<PredictedStructure> found = scanEndCities(engine, key, gen);
+            if (gen != generation.get()) {
+                return;
+            }
+
+            List<PredictedStructure> immutable = Collections.unmodifiableList(found);
+            if (cache.size() >= MAX_CACHE_ENTRIES) {
+                cache.clear();
+            }
+            cache.put(key, immutable);
+            lastSeed = key.seed();
+            lastSalt = key.salt();
+            lastDim = key.dim();
+            lastType = key.type();
+            lastResults = immutable;
+        } catch (Throwable t) {
+            System.err.println("[ChunkVault] SeedStructureLocator scan failed: " + t);
+        } finally {
+            if (key.equals(pendingKey)) {
+                pendingKey = null;
+            }
+            if (gen == generation.get()) {
+                scanning.set(false);
+            }
+        }
+    }
+
+    private boolean ensureInitialized() {
+        if (templateManager != null && vanillaLookup != null) {
+            return true;
+        }
+        if (initFailed) {
+            return false;
+        }
+        try {
+            HolderLookup.Provider lookup = VanillaRegistries.createLookup();
+            HolderGetter<Block> blockLookup = lookup.lookupOrThrow(Registries.BLOCK);
+            CloseableResourceManager rm = new MultiPackResourceManager(
+                    PackType.SERVER_DATA,
+                    List.of(ServerPacksSource.createVanillaPackSource())
+            );
+            Path tmpDir = Files.createTempDirectory("chunkvault_struct_tpl");
+            tmpDir.toFile().deleteOnExit();
+            StructureTemplateManager mgr;
+            try (LevelStorageSource.LevelStorageAccess access =
+                         LevelStorageSource.createDefault(tmpDir).createAccess("tpl")) {
+                mgr = new StructureTemplateManager(
+                        rm,
+                        access,
+                        Minecraft.getInstance().getFixerUpper(),
+                        blockLookup
+                );
+            }
+            this.vanillaLookup = lookup;
+            this.templateResourceManager = rm;
+            this.templateManager = mgr;
+            return true;
+        } catch (Throwable t) {
+            initFailed = true;
+            System.err.println("[ChunkVault] SeedStructureLocator init failed: " + t);
+            return false;
+        }
+    }
+
+    private EndEngine ensureEndEngine(long seed) {
+        EndEngine cur = this.endEngine;
+        if (cur != null && cur.seed == seed) {
+            return cur;
+        }
+        try {
+            HolderLookup.RegistryLookup<NoiseGeneratorSettings> noiseSettingsLookup =
+                    vanillaLookup.lookupOrThrow(Registries.NOISE_SETTINGS);
+            Holder<NoiseGeneratorSettings> endSettings =
+                    noiseSettingsLookup.getOrThrow(NoiseGeneratorSettings.END);
+            HolderLookup.RegistryLookup<NormalNoise.NoiseParameters> noises =
+                    vanillaLookup.lookupOrThrow(Registries.NOISE);
+            HolderLookup.RegistryLookup<Biome> biomes =
+                    vanillaLookup.lookupOrThrow(Registries.BIOME);
+            RandomState randomState = RandomState.create(endSettings.value(), noises, seed);
+            NoiseBasedChunkGenerator generator = new NoiseBasedChunkGenerator(
+                    TheEndBiomeSource.create(biomes),
+                    endSettings
+            );
+            EndEngine created = new EndEngine(seed, generator, randomState);
+            this.endEngine = created;
+            return created;
+        } catch (Throwable t) {
+            System.err.println("[ChunkVault] Failed to build End noise engine: " + t);
+            return null;
+        }
+    }
+
+    private List<PredictedStructure> scanEndCities(EndEngine engine, CacheKey key, long gen) {
+        List<PredictedStructure> out = new ArrayList<>();
+        int minRx = Math.floorDiv(key.minCx(), END_CITY_SPACING);
+        int maxRx = Math.floorDiv(key.maxCx(), END_CITY_SPACING);
+        int minRz = Math.floorDiv(key.minCz(), END_CITY_SPACING);
+        int maxRz = Math.floorDiv(key.maxCz(), END_CITY_SPACING);
+        int bound = END_CITY_SPACING - END_CITY_SEPARATION;
+        WorldgenRandom spreadRand = new WorldgenRandom(new LegacyRandomSource(0L));
+        WorldgenRandom pieceRand = new WorldgenRandom(new LegacyRandomSource(0L));
+        List<StructurePiece> pieces = new ArrayList<>(64);
+
+        for (int rz = minRz; rz <= maxRz; rz++) {
+            if (gen != generation.get()) {
+                return out;
+            }
+            for (int rx = minRx; rx <= maxRx; rx++) {
+                spreadRand.setLargeFeatureWithSalt(key.seed(), rx, rz, key.salt());
+                int ox = (spreadRand.nextInt(bound) + spreadRand.nextInt(bound)) / 2;
+                int oz = (spreadRand.nextInt(bound) + spreadRand.nextInt(bound)) / 2;
+                int cx = rx * END_CITY_SPACING + ox;
+                int cz = rz * END_CITY_SPACING + oz;
+
+                if (cx < key.minCx() || cx > key.maxCx() || cz < key.minCz() || cz > key.maxCz()) {
+                    continue;
+                }
+                if ((long) cx * cx + (long) cz * cz < MIN_RING_DIST_SQ) {
+                    continue;
+                }
+
+                pieceRand.setLargeFeatureSeed(key.seed(), cx, cz);
+                Rotation rotation = Rotation.getRandom(pieceRand);
+                int y = lowestYIn5by5Offset7(engine, cx, cz, rotation);
+                if (y < 60) {
+                    continue;
+                }
+
+                int startX = (cx << 4) + 7;
+                int startZ = (cz << 4) + 7;
+                pieces.clear();
+                EndCityPieces.startHouseTower(
+                        templateManager,
+                        new BlockPos(startX, y, startZ),
+                        rotation,
+                        pieces,
+                        pieceRand
+                );
+
+                boolean hasShip = false;
+                int targetX = startX;
+                int targetZ = startZ;
+                for (int i = 0; i < pieces.size(); i++) {
+                    BoundingBox bb = pieces.get(i).getBoundingBox();
+                    int sx = bb.maxX() - bb.minX() + 1;
+                    int sy = bb.maxY() - bb.minY() + 1;
+                    int sz = bb.maxZ() - bb.minZ() + 1;
+                    if (sy >= 20 && Math.max(sx, sz) >= 25) {
+                        hasShip = true;
+                        targetX = (bb.minX() + bb.maxX()) / 2;
+                        targetZ = (bb.minZ() + bb.maxZ()) / 2;
+                        break;
+                    }
+                }
+
+                if (key.type() == StructureTargetType.END_SHIPS && !hasShip) {
+                    continue;
+                }
+                out.add(new PredictedStructure(cx, cz, targetX, targetZ, hasShip, key.type()));
+            }
+        }
+        return out;
+    }
+
+    private static int lowestYIn5by5Offset7(EndEngine engine, int cx, int cz, Rotation rotation) {
+        int dx = 5;
+        int dz = 5;
+        if (rotation == Rotation.CLOCKWISE_90) {
+            dx = -5;
+        } else if (rotation == Rotation.CLOCKWISE_180) {
+            dx = -5;
+            dz = -5;
+        } else if (rotation == Rotation.COUNTERCLOCKWISE_90) {
+            dz = -5;
+        }
+        int bx = (cx << 4) + 7;
+        int bz = (cz << 4) + 7;
+        int h1 = engine.generator.getFirstOccupiedHeight(bx, bz, Heightmap.Types.WORLD_SURFACE_WG, END_HEIGHT, engine.randomState);
+        int h2 = engine.generator.getFirstOccupiedHeight(bx, bz + dz, Heightmap.Types.WORLD_SURFACE_WG, END_HEIGHT, engine.randomState);
+        int h3 = engine.generator.getFirstOccupiedHeight(bx + dx, bz, Heightmap.Types.WORLD_SURFACE_WG, END_HEIGHT, engine.randomState);
+        int h4 = engine.generator.getFirstOccupiedHeight(bx + dx, bz + dz, Heightmap.Types.WORLD_SURFACE_WG, END_HEIGHT, engine.randomState);
+        return Math.min(Math.min(h1, h2), Math.min(h3, h4));
+    }
+}
