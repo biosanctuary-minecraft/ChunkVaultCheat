@@ -1,6 +1,8 @@
 package com.chunkvault.state;
 
 import com.chunkvault.autopilot.RouteMode;
+import com.chunkvault.autopilot.SeedStructureLocator;
+import com.chunkvault.autopilot.StructureTargetType;
 import net.fabricmc.loader.api.FabricLoader;
 
 import java.io.IOException;
@@ -101,6 +103,11 @@ public final class ChunkVaultSettings {
     private volatile boolean autopilotStopLowGhastHp = true;
     private volatile boolean autopilotStopForeignPlayer = false;
     private volatile boolean autopilotAutoEat = true;
+    private volatile long autopilotStructureSeed = 0L;
+    private volatile boolean autopilotStructureSeedSet = false;
+    private volatile StructureTargetType autopilotStructureType = StructureTargetType.END_SHIPS;
+    private volatile int autopilotEndCitySalt = SeedStructureLocator.DEFAULT_END_CITY_SALT;
+    private volatile boolean autopilotShowStructuresOnMap = true;
     private final EnumSet<ContainerCategory> enabledContainers = EnumSet.allOf(ContainerCategory.class);
     private final EnumSet<MinimapHudItem> enabledHudItems = defaultHudItems();
 
@@ -495,6 +502,79 @@ public final class ChunkVaultSettings {
         save();
     }
 
+    public long autopilotStructureSeed() {
+        return autopilotStructureSeed;
+    }
+
+    public void setAutopilotStructureSeed(long value) {
+        boolean changed = this.autopilotStructureSeed != value || !this.autopilotStructureSeedSet;
+        this.autopilotStructureSeed = value;
+        this.autopilotStructureSeedSet = true;
+        if (changed) {
+            SeedStructureLocator.get().invalidate();
+        }
+        save();
+    }
+
+    public boolean autopilotStructureSeedSet() {
+        return autopilotStructureSeedSet;
+    }
+
+    public void setAutopilotStructureSeedSet(boolean value) {
+        boolean changed = this.autopilotStructureSeedSet != value;
+        this.autopilotStructureSeedSet = value;
+        if (changed) {
+            SeedStructureLocator.get().invalidate();
+        }
+        save();
+    }
+
+    public void clearAutopilotStructureSeed() {
+        boolean changed = this.autopilotStructureSeedSet || this.autopilotStructureSeed != 0L;
+        this.autopilotStructureSeed = 0L;
+        this.autopilotStructureSeedSet = false;
+        if (changed) {
+            SeedStructureLocator.get().invalidate();
+        }
+        save();
+    }
+
+    public StructureTargetType autopilotStructureType() {
+        return autopilotStructureType;
+    }
+
+    public void setAutopilotStructureType(StructureTargetType type) {
+        StructureTargetType next = type == null ? StructureTargetType.END_SHIPS : type;
+        boolean changed = this.autopilotStructureType != next;
+        this.autopilotStructureType = next;
+        if (changed) {
+            SeedStructureLocator.get().invalidate();
+        }
+        save();
+    }
+
+    public int autopilotEndCitySalt() {
+        return autopilotEndCitySalt;
+    }
+
+    public void setAutopilotEndCitySalt(int salt) {
+        boolean changed = this.autopilotEndCitySalt != salt;
+        this.autopilotEndCitySalt = salt;
+        if (changed) {
+            SeedStructureLocator.get().invalidate();
+        }
+        save();
+    }
+
+    public boolean autopilotShowStructuresOnMap() {
+        return autopilotShowStructuresOnMap;
+    }
+
+    public void setAutopilotShowStructuresOnMap(boolean value) {
+        this.autopilotShowStructuresOnMap = value;
+        save();
+    }
+
     public void resetMinimapLayout() {
         this.minimapX = 0.0;
         this.minimapY = 0.0;
@@ -592,6 +672,11 @@ public final class ChunkVaultSettings {
             autopilotStopLowGhastHp = Boolean.parseBoolean(p.getProperty("autopilotStopLowGhastHp", "true"));
             autopilotStopForeignPlayer = Boolean.parseBoolean(p.getProperty("autopilotStopForeignPlayer", "false"));
             autopilotAutoEat = Boolean.parseBoolean(p.getProperty("autopilotAutoEat", "true"));
+            autopilotStructureSeed = Long.parseLong(p.getProperty("autopilotStructureSeed", "0"));
+            autopilotStructureSeedSet = Boolean.parseBoolean(p.getProperty("autopilotStructureSeedSet", "false"));
+            autopilotStructureType = StructureTargetType.byId(p.getProperty("autopilotStructureType", "end_ships"));
+            autopilotEndCitySalt = Integer.parseInt(p.getProperty("autopilotEndCitySalt", Integer.toString(SeedStructureLocator.DEFAULT_END_CITY_SALT)));
+            autopilotShowStructuresOnMap = Boolean.parseBoolean(p.getProperty("autopilotShowStructuresOnMap", "true"));
             enabledContainers.clear();
             for (ContainerCategory c : ContainerCategory.values()) {
                 if (Boolean.parseBoolean(p.getProperty("container." + c.key(), "true"))) {
@@ -645,6 +730,11 @@ public final class ChunkVaultSettings {
         p.setProperty("autopilotStopLowGhastHp", Boolean.toString(autopilotStopLowGhastHp));
         p.setProperty("autopilotStopForeignPlayer", Boolean.toString(autopilotStopForeignPlayer));
         p.setProperty("autopilotAutoEat", Boolean.toString(autopilotAutoEat));
+        p.setProperty("autopilotStructureSeed", Long.toString(autopilotStructureSeed));
+        p.setProperty("autopilotStructureSeedSet", Boolean.toString(autopilotStructureSeedSet));
+        p.setProperty("autopilotStructureType", autopilotStructureType.id());
+        p.setProperty("autopilotEndCitySalt", Integer.toString(autopilotEndCitySalt));
+        p.setProperty("autopilotShowStructuresOnMap", Boolean.toString(autopilotShowStructuresOnMap));
         for (ContainerCategory c : ContainerCategory.values()) {
             p.setProperty("container." + c.key(), Boolean.toString(enabledContainers.contains(c)));
         }
