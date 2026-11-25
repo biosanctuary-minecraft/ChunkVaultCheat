@@ -2,7 +2,9 @@ package com.chunkvault.gui;
 
 import com.chunkvault.Lang;
 import com.chunkvault.autopilot.GhastAutopilot;
+import com.chunkvault.autopilot.RouteMode;
 import com.chunkvault.autopilot.RoutePlanner;
+import com.chunkvault.autopilot.StructureTargetType;
 import com.chunkvault.autopilot.SafetyMonitor;
 import com.chunkvault.state.AreaEtaTracker;
 import com.chunkvault.state.AreaPlan;
@@ -78,9 +80,33 @@ public final class AreaHudOverlay {
             navColor = 0xFF9AA0B0;
         }
 
+        ChunkVaultSettings settings = ChunkVaultSettings.get();
+        GhastAutopilot auto = GhastAutopilot.get();
+        GhastAutopilot.State st = auto.state();
+        RoutePlanner planner = RoutePlanner.get();
+        boolean structMode = settings.autopilotRouteMode() == RouteMode.STRUCTURES
+                && sameDim && "minecraft:the_end".equals(curDim);
+
         String etaLine = "";
         int etaColor = 0xFF8C94A6;
-        if (!done && sameDim) {
+        if (structMode && planner.isWaitingForStructures()) {
+            etaLine = Lang.s("autopilot.structures.scanning");
+            etaColor = 0xFFFFD070;
+        } else if (structMode && planner.structuresTotal() > 0) {
+            int sVis = planner.structuresVisited();
+            int sTot = planner.structuresTotal();
+            double sPct = (sVis * 100.0) / sTot;
+            String sPctText = String.format(Locale.ROOT, "%.1f%%", sPct);
+            double remDist = planner.remainingStructureDistance(mc.player.getX(), mc.player.getZ());
+            long remMeters = Math.round(remDist);
+            double spd = auto.smoothedSpeedBps();
+            long sEtaSec = (auto.isActive() && spd > 0.5 && remDist > 1.0) ? Math.round(remDist / spd) : -1L;
+            String sEtaText = remDist <= 1.0 ? "0s" : AreaEtaTracker.formatEta(sEtaSec);
+            String key = settings.autopilotStructureType() == StructureTargetType.END_SHIPS
+                    ? "hud.structures_eta" : "hud.structures_eta_cities";
+            etaLine = Lang.s(key, sVis, sTot, sPctText, remMeters, sEtaText);
+            etaColor = 0xFFFF88FF;
+        } else if (!done && sameDim) {
             long etaSec = AreaEtaTracker.estimateEtaSeconds(prog);
             String etaText = AreaEtaTracker.formatEta(etaSec);
             String speedText = String.format(Locale.ROOT, "%.1f", AreaEtaTracker.smoothedSpeed());
@@ -90,8 +116,6 @@ public final class AreaHudOverlay {
 
         String autoLine = "";
         int autoColor = 0xFF70FF90;
-        GhastAutopilot auto = GhastAutopilot.get();
-        GhastAutopilot.State st = auto.state();
         if (st == GhastAutopilot.State.PAUSED_ALERT) {
             autoLine = "AUTO PAUSED: " + auto.alertReason();
             autoColor = 0xFFFF6060;
@@ -101,7 +125,7 @@ public final class AreaHudOverlay {
                 sb.append("AUTO: LANDING…");
                 autoColor = 0xFFFFD070;
             } else if (st == GhastAutopilot.State.WAITING_CHUNK) {
-                sb.append("AUTO: WAIT CHUNK");
+                sb.append(planner.isWaitingForStructures() ? "AUTO: SCANNING…" : "AUTO: WAIT CHUNK");
                 autoColor = 0xFFFFD070;
             } else {
                 String modeName = RoutePlanner.get().activePhase().name();
