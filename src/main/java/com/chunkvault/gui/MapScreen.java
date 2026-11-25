@@ -4,6 +4,7 @@ import com.chunkvault.ChunkVaultClient;
 import com.chunkvault.autopilot.BaseFinder;
 import com.chunkvault.autopilot.GhastAutopilot;
 import com.chunkvault.autopilot.RoutePlanner;
+import com.chunkvault.autopilot.SeedStructureLocator;
 import com.chunkvault.Lang;
 import com.chunkvault.save.ContainerDatabase;
 import com.chunkvault.save.MapPngExporter;
@@ -186,6 +187,8 @@ public class MapScreen extends Screen {
     private double dragStartY;
 
     private PinGroup hoveredPin;
+    private SeedStructureLocator.PredictedStructure hoveredStructure;
+    private boolean hoveredStructureVisited;
     private int focusX;
     private int focusZ;
     private long focusUntil;
@@ -650,6 +653,13 @@ public class MapScreen extends Screen {
                 && AreaPlan.isActive() && dimensionId.equals(AreaPlan.dimension())) {
             drawRouteOverlay(g, mapCX, mapCY, pcx, pcy, dev);
         }
+        hoveredStructure = null;
+        hoveredStructureVisited = false;
+        if (hasProject && ChunkVaultSettings.get().autopilotShowStructuresOnMap()
+                && ChunkVaultSettings.get().autopilotStructureSeedSet()
+                && "minecraft:the_end".equals(dimensionId)) {
+            drawPredictedStructures(g, cache, dimensionId, mapCX, mapCY, minCx, maxCx, minCz, maxCz, mouseX, mouseY, inMap);
+        }
         drawArrow(g, pcx, pcy, -Math.sin(yaw), Math.cos(yaw), 3.2 * dev + 5.0);
 
         hoveredPin = null;
@@ -849,6 +859,13 @@ public class MapScreen extends Screen {
                     List.of(0xFFFFFFFF, 0xFF9AA0B0), mouseX, mouseY);
         } else if (hoveredPin != null) {
             drawPinTooltip(g, hoveredPin, mouseX, mouseY);
+        } else if (hoveredStructure != null) {
+            String title = Lang.s(hoveredStructure.hasShip() ? "autopilot.struct.tip.ship" : "autopilot.struct.tip.city");
+            String stLabel = Lang.s(hoveredStructureVisited ? "autopilot.struct.visited" : "autopilot.struct.unvisited");
+            String coordsLine = "X:" + hoveredStructure.blockX() + "  Z:" + hoveredStructure.blockZ() + "  •  " + stLabel;
+            int titleCol = hoveredStructureVisited ? 0xFF70E090 : 0xFFFF77FF;
+            int subCol = hoveredStructureVisited ? 0xFF9AA0B0 : 0xFFFFD070;
+            drawSimpleTooltip(g, List.of(title, coordsLine), List.of(titleCol, subCol), mouseX, mouseY);
         }
     }
 
@@ -1452,8 +1469,11 @@ public class MapScreen extends Screen {
         if (this.font.width(summary) > maxSummaryW) {
             summary = prog.recorded() + "/" + prog.total() + " (" + pct + ")";
         }
+        if (this.font.width(summary) > maxSummaryW) {
+            summary = pct;
+        }
         int summaryColor = prog.remaining() == 0 && prog.total() > 0 ? 0xFF70FF90 : 0xFFFFFFFF;
-        if (maxSummaryW > 30) {
+        if (maxSummaryW > 20 && this.font.width(summary) <= maxSummaryW) {
             g.text(this.font, summary, 8, cy, summaryColor, true);
         }
     }
@@ -1748,6 +1768,90 @@ public class MapScreen extends Screen {
             int x1 = Math.max(x0 + 1, (int) Math.round(x0 + ppc));
             int y1 = Math.max(y0 + 1, (int) Math.round(y0 + ppc));
             fillI(g, x0, y0, x1, y1, col);
+        }
+    }
+
+    private void drawPredictedStructures(GuiGraphicsExtractor g, Map<Long, MapCache.ChunkColors> cache,
+                                         String dimensionId, double mapCX, double mapCY,
+                                         int minCx, int maxCx, int minCz, int maxCz,
+                                         int mouseX, int mouseY, boolean inMap) {
+        ChunkVaultSettings s = ChunkVaultSettings.get();
+        int qMinCx;
+        int qMaxCx;
+        int qMinCz;
+        int qMaxCz;
+        if (AreaPlan.isActive() && dimensionId.equals(AreaPlan.dimension())) {
+            qMinCx = AreaPlan.minCx();
+            qMaxCx = AreaPlan.maxCx();
+            qMinCz = AreaPlan.minCz();
+            qMaxCz = AreaPlan.maxCz();
+        } else {
+            int centerCx = (minCx + maxCx) >> 1;
+            int centerCz = (minCz + maxCz) >> 1;
+            int halfX = Math.min(256, Math.max(64, (maxCx - minCx) / 2 + 64));
+            int halfZ = Math.min(256, Math.max(64, (maxCz - minCz) / 2 + 64));
+            qMinCx = Math.floorDiv(centerCx - halfX, 64) * 64;
+            qMaxCx = Math.floorDiv(centerCx + halfX + 63, 64) * 64;
+            qMinCz = Math.floorDiv(centerCz - halfZ, 64) * 64;
+            qMaxCz = Math.floorDiv(centerCz + halfZ + 63, 64) * 64;
+        }
+        List<SeedStructureLocator.PredictedStructure> list = SeedStructureLocator.get().query(
+                s.autopilotStructureSeed(), s.autopilotEndCitySalt(), dimensionId,
+                qMinCx, qMaxCx, qMinCz, qMaxCz, s.autopilotStructureType());
+        if (list.isEmpty()) {
+            return;
+        }
+        int r = Math.max(3, (int) Math.round(4.5 * dev));
+        int borderW = Math.max(1, (int) Math.round(1.5 * dev));
+        int hitR = Math.max(r + borderW + 2, (int) Math.round(6.5 * dev));
+        int pad = r + borderW + 4;
+        double mxDev = mouseX * dev;
+        double myDev = mouseY * dev;
+        SeedStructureLocator.PredictedStructure best = null;
+        boolean bestVisited = false;
+        double bestDistSq = Double.MAX_VALUE;
+        for (int i = 0; i < list.size(); i++) {
+            SeedStructureLocator.PredictedStructure st = list.get(i);
+            int sxDev = (int) Math.round((mapCX + (st.blockX() + 0.5 - centerX) * scale) * dev);
+            int syDev = (int) Math.round((mapCY + (st.blockZ() + 0.5 - centerZ) * scale) * dev);
+            if (sxDev < clipX0 - pad || sxDev > clipX1 + pad || syDev < clipY0 - pad || syDev > clipY1 + pad) {
+                continue;
+            }
+            boolean visited = cache.containsKey(MapCache.key(st.chunkX(), st.chunkZ()))
+                    || cache.containsKey(MapCache.key(st.blockX() >> 4, st.blockZ() >> 4));
+            if (inMap && Math.abs(mxDev - sxDev) <= hitR && Math.abs(myDev - syDev) <= hitR) {
+                double dx = mxDev - sxDev;
+                double dy = myDev - syDev;
+                double d2 = dx * dx + dy * dy;
+                if (d2 < bestDistSq) {
+                    bestDistSq = d2;
+                    best = st;
+                    bestVisited = visited;
+                }
+            }
+            int fillCol = visited ? 0x9950D070 : 0xFFFF55FF;
+            int borderCol = visited ? 0xCC1E4A28 : 0xFFFFD040;
+            drawDiamondDev(g, sxDev, syDev, r, borderW, borderCol, fillCol);
+        }
+        if (best != null) {
+            int sxDev = (int) Math.round((mapCX + (best.blockX() + 0.5 - centerX) * scale) * dev);
+            int syDev = (int) Math.round((mapCY + (best.blockZ() + 0.5 - centerZ) * scale) * dev);
+            int fillCol = bestVisited ? 0xCC60E888 : 0xFFFF77FF;
+            drawDiamondDev(g, sxDev, syDev, r + 1, borderW, 0xFFFFFFFF, fillCol);
+            hoveredStructure = best;
+            hoveredStructureVisited = bestVisited;
+        }
+    }
+
+    private void drawDiamondDev(GuiGraphicsExtractor g, int cx, int cy, int r, int borderW, int borderCol, int fillCol) {
+        int outer = r + borderW;
+        for (int dy = -outer; dy <= outer; dy++) {
+            int span = outer - Math.abs(dy);
+            fillI(g, cx - span, cy + dy, cx + span + 1, cy + dy + 1, borderCol);
+        }
+        for (int dy = -r; dy <= r; dy++) {
+            int span = r - Math.abs(dy);
+            fillI(g, cx - span, cy + dy, cx + span + 1, cy + dy + 1, fillCol);
         }
     }
 
