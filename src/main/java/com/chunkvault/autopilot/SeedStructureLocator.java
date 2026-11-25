@@ -153,6 +153,33 @@ public final class SeedStructureLocator {
         return List.of();
     }
 
+    public List<PredictedStructure> queryExact(long seed, int salt, String dim,
+                                               int minCx, int maxCx, int minCz, int maxCz,
+                                               StructureTargetType targetType) {
+        if (dim == null || !"minecraft:the_end".equals(dim) || initFailed) {
+            return List.of();
+        }
+        int aMinX = Math.min(minCx, maxCx);
+        int aMaxX = Math.max(minCx, maxCx);
+        int aMinZ = Math.min(minCz, maxCz);
+        int aMaxZ = Math.max(minCz, maxCz);
+        StructureTargetType type = targetType == null ? StructureTargetType.END_SHIPS : targetType;
+        CacheKey key = new CacheKey(seed, salt, dim, aMinX, aMaxX, aMinZ, aMaxZ, type);
+
+        List<PredictedStructure> hit = cache.get(key);
+        if (hit != null) {
+            return hit;
+        }
+
+        if (!key.equals(pendingKey)) {
+            pendingKey = key;
+            long gen = generation.incrementAndGet();
+            scanning.set(true);
+            executor.submit(() -> runScan(key, gen));
+        }
+        return null;
+    }
+
     private void runScan(CacheKey key, long gen) {
         try {
             if (gen != generation.get()) {
