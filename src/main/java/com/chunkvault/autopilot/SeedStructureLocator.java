@@ -93,6 +93,7 @@ public final class SeedStructureLocator {
     private final AtomicLong generation = new AtomicLong();
     private final AtomicBoolean scanning = new AtomicBoolean();
     private volatile CacheKey pendingKey;
+    private volatile CacheKey priorityKey;
     private volatile List<PredictedStructure> lastResults = List.of();
     private volatile long lastSeed;
     private volatile int lastSalt;
@@ -119,6 +120,7 @@ public final class SeedStructureLocator {
         generation.incrementAndGet();
         cache.clear();
         pendingKey = null;
+        priorityKey = null;
         lastResults = List.of();
     }
 
@@ -139,8 +141,15 @@ public final class SeedStructureLocator {
         if (hit != null) {
             return hit;
         }
+        for (var entry : cache.entrySet()) {
+            CacheKey k = entry.getKey();
+            if (k.seed() == seed && k.salt() == salt && k.dim().equals(dim) && k.type() == type
+                    && k.minCx() <= aMinX && k.maxCx() >= aMaxX && k.minCz() <= aMinZ && k.maxCz() >= aMaxZ) {
+                return entry.getValue();
+            }
+        }
 
-        if (!key.equals(pendingKey)) {
+        if (priorityKey == null && !key.equals(pendingKey)) {
             pendingKey = key;
             long gen = generation.incrementAndGet();
             scanning.set(true);
@@ -171,7 +180,8 @@ public final class SeedStructureLocator {
             return hit;
         }
 
-        if (!key.equals(pendingKey)) {
+        if (!key.equals(priorityKey)) {
+            priorityKey = key;
             pendingKey = key;
             long gen = generation.incrementAndGet();
             scanning.set(true);
@@ -213,6 +223,9 @@ public final class SeedStructureLocator {
         } finally {
             if (key.equals(pendingKey)) {
                 pendingKey = null;
+            }
+            if (key.equals(priorityKey)) {
+                priorityKey = null;
             }
             if (gen == generation.get()) {
                 scanning.set(false);
