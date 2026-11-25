@@ -17,6 +17,10 @@ import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.Container;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.decoration.ItemFrame;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -187,6 +191,7 @@ public final class WorldSaveManager {
         String dimensionId = level.dimension().identifier().toString();
         String entitiesFolder = regionFolderFor(level).replaceAll("region$", "entities");
         Map<Long, MapCache.ChunkColors> projectChunks = ProjectMap.forDimension(dimensionId);
+        Set<String> liveElytraKeys = new HashSet<>();
         for (Entity entity : level.entitiesForRendering()) {
             try {
                 if (entity instanceof Player || entity.isPassenger() || entity.isRemoved()
@@ -203,12 +208,34 @@ public final class WorldSaveManager {
                 if (!chunkRecorded) {
                     continue;
                 }
+                String entityId = EntityType.getKey(entity.getType()).toString();
+                if (entity instanceof ItemFrame frame) {
+                    ItemStack held = frame.getItem();
+                    if (!held.isEmpty() && held.is(Items.ELYTRA)) {
+                        String k = ContainerDatabase.putItemFrame(level, frame.getPos(), entityId, held);
+                        if (k != null) {
+                            liveElytraKeys.add(k);
+                        }
+                    }
+                } else if (entity instanceof ItemEntity itemEntity) {
+                    ItemStack dropped = itemEntity.getItem();
+                    if (!dropped.isEmpty() && dropped.is(Items.ELYTRA)) {
+                        String k = ContainerDatabase.putItemFrame(level, itemEntity.blockPosition(), "minecraft:elytra", dropped);
+                        if (k != null) {
+                            liveElytraKeys.add(k);
+                        }
+                    }
+                }
                 TagValueOutput output = TagValueOutput.createWithContext(ProblemReporter.DISCARDING, level.registryAccess());
-                output.putString("id", EntityType.getKey(entity.getType()).toString());
+                output.putString("id", entityId);
                 entity.saveWithoutId(output);
                 entityRecords.put(entity.getUUID(), new EntityRecord(entitiesFolder, chunkX, chunkZ, output.buildResult()));
             } catch (Throwable ignored) {
             }
+        }
+        net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+        if (mc.player != null) {
+            ContainerDatabase.syncNearbyElytraEntities(level, mc.player.getX(), mc.player.getZ(), 24.0, liveElytraKeys);
         }
     }
 
