@@ -436,5 +436,15 @@
   "chunkvault.autopilot.struct.tip.ship": "End Ship (predicted)",
   "chunkvault.autopilot.struct.tip.city": "End City (predicted)",
   "chunkvault.autopilot.struct.visited": "Visited",
-  "chunkvault.autopilot.struct.unvisited": "Unvisited"
+  "chunkvault.autopilot.struct.unvisited": "Unvisited",
+  "autopilot.mode.structures": "Structures",
+  "autopilot.structures.need_end": "Structures autopilot only works in The End.",
+  "autopilot.structures.need_seed": "Set the Structure Seed in Autopilot settings first.",
+  "autopilot.structures.scanning": "Scanning structures in area…",
+  "autopilot.set.struct_salt": "End City Salt",
+  "autopilot.set.struct_salt.desc": "Paper/Folia feature-seeds end-city salt (vanilla: 10387313)",
+  "autopilot.set.struct_salt_box": "10387313",
+  "autopilot.set.struct_salt_reset": "Reset",
+  "hud.structures_eta": "Ships: %d / %d (%s) • %dm • ETA: %s",
+  "hud.structures_eta_cities": "Cities: %d / %d (%s) • %dm • ETA: %s"
 }
