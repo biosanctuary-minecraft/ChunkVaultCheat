@@ -49,7 +49,7 @@ public final class SeedStructureLocator {
     private static final int END_CITY_SPACING = 20;
     private static final int END_CITY_SEPARATION = 11;
     private static final long MIN_RING_DIST_SQ = 63L * 63L;
-    private static final LevelHeightAccessor END_HEIGHT = LevelHeightAccessor.create(56, 72);
+    private static final LevelHeightAccessor END_HEIGHT = LevelHeightAccessor.create(56, 24);
     private static final int MAX_CACHE_ENTRIES = 16;
 
     public record PredictedStructure(
@@ -92,7 +92,7 @@ public final class SeedStructureLocator {
         return t;
     });
 
-    private final int workerThreads = Math.max(1, Math.min(6, Runtime.getRuntime().availableProcessors() - 1));
+    private final int workerThreads = Math.max(2, Math.min(12, Runtime.getRuntime().availableProcessors() - 1));
     private final ExecutorService workerPool = Executors.newFixedThreadPool(workerThreads, r -> {
         Thread t = new Thread(r, "chunkvault-structure-worker");
         t.setDaemon(true);
