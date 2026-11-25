@@ -416,7 +416,7 @@ public final class SafetyMonitor {
                 if (s.autopilotMlgPickup()) {
                     player.setXRot(90.0f);
                 }
-                if (mlgPickupDelay >= 2) {
+                if (mlgPickupDelay >= 6) {
                     if (s.autopilotMlgPickup() && mc.gameMode != null) {
                         ItemStack stack = player.getItemInHand(mlgHand);
                         if (stack.is(Items.BUCKET)) {
