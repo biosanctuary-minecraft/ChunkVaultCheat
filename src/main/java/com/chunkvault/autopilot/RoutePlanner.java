@@ -3,6 +3,7 @@ package com.chunkvault.autopilot;
 import com.chunkvault.gui.MapCache;
 import com.chunkvault.gui.ProjectMap;
 import com.chunkvault.state.AreaPlan;
+import com.chunkvault.state.ChunkVaultSettings;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
@@ -67,6 +68,13 @@ public final class RoutePlanner {
     private boolean lastSegmentFinished = true;
 
     private boolean completed;
+    private boolean waitingForStructures;
+    private boolean structuresBuilt;
+    private int structuresTotal;
+    private int structuresAlreadyVisited;
+    private long lastStructSeed;
+    private int lastStructSalt;
+    private StructureTargetType lastStructType;
     private int lastTargetY = 300;
     private final List<BlockPos> queue = new ArrayList<>();
     private int cursor;
@@ -106,10 +114,44 @@ public final class RoutePlanner {
         return completed;
     }
 
+    public synchronized boolean isWaitingForStructures() {
+        return waitingForStructures;
+    }
+
+    public synchronized int structuresTotal() {
+        return structuresTotal;
+    }
+
+    public synchronized int structuresVisited() {
+        return Math.min(structuresTotal, structuresAlreadyVisited + cursor);
+    }
+
+    public synchronized double remainingStructureDistance(double px, double pz) {
+        if (mode != RouteMode.STRUCTURES || cursor >= queue.size()) {
+            return 0.0;
+        }
+        double dist = 0.0;
+        double curX = px;
+        double curZ = pz;
+        for (int i = cursor; i < queue.size(); i++) {
+            BlockPos wp = queue.get(i);
+            double wx = wp.getX() + 0.5;
+            double wz = wp.getZ() + 0.5;
+            dist += Math.hypot(wx - curX, wz - curZ);
+            curX = wx;
+            curZ = wz;
+        }
+        return dist;
+    }
+
     public synchronized void reset() {
         queue.clear();
         cursor = 0;
         completed = false;
+        waitingForStructures = false;
+        structuresBuilt = false;
+        structuresTotal = 0;
+        structuresAlreadyVisited = 0;
         hasValidBounds = false;
         spiralRing = 0;
         spiralSide = 0;
@@ -194,6 +236,12 @@ public final class RoutePlanner {
         int stride = Math.max(2, (effR + 1) * 2 + 1 - overlapChunks * 2);
         WorldBorder wb = level.getWorldBorder();
 
+        ChunkVaultSettings settings = ChunkVaultSettings.get();
+        boolean structChanged = mode == RouteMode.STRUCTURES
+                && (lastStructSeed != settings.autopilotStructureSeed()
+                || lastStructSalt != settings.autopilotEndCitySalt()
+                || lastStructType != settings.autopilotStructureType());
+
         boolean needsRebuild = lastMode != mode
                 || lastEffR != effR
                 || lastOverlap != overlapChunks
@@ -205,7 +253,8 @@ public final class RoutePlanner {
                 || Math.abs(wb.getMinX() - lastBorderMinX) > 1.0
                 || Math.abs(wb.getMaxX() - lastBorderMaxX) > 1.0
                 || Math.abs(wb.getMinZ() - lastBorderMinZ) > 1.0
-                || Math.abs(wb.getMaxZ() - lastBorderMaxZ) > 1.0;
+                || Math.abs(wb.getMaxZ() - lastBorderMaxZ) > 1.0
+                || structChanged;
 
         if (needsRebuild) {
             rebuildState(dim, effR, stride, wb, px, pz);
@@ -213,12 +262,17 @@ public final class RoutePlanner {
 
         if (!hasValidBounds) {
             completed = true;
+            waitingForStructures = false;
             queue.clear();
             cursor = 0;
             return null;
         }
 
         Map<Long, MapCache.ChunkColors> cache = ProjectMap.forDimension(dim);
+
+        if (mode == RouteMode.STRUCTURES) {
+            return currentStructureTarget(level, wb, cache, settings, dim, px, pz, targetY);
+        }
 
         while (cursor < queue.size()) {
             BlockPos wp = queue.get(cursor);
@@ -306,6 +360,14 @@ public final class RoutePlanner {
         queue.clear();
         cursor = 0;
         completed = false;
+        waitingForStructures = false;
+        structuresBuilt = false;
+        structuresTotal = 0;
+        structuresAlreadyVisited = 0;
+        ChunkVaultSettings s = ChunkVaultSettings.get();
+        lastStructSeed = s.autopilotStructureSeed();
+        lastStructSalt = s.autopilotEndCitySalt();
+        lastStructType = s.autopilotStructureType();
         activePhase = mode;
         segmentResumeActive = false;
         segmentResumePos = 0;
@@ -330,6 +392,155 @@ public final class RoutePlanner {
         snakeAlongX = spanX >= spanZ;
         snakeLaneIndex = 0;
         snakeExhausted = false;
+    }
+
+    private BlockPos currentStructureTarget(ClientLevel level, WorldBorder wb,
+                                            Map<Long, MapCache.ChunkColors> cache,
+                                            ChunkVaultSettings settings, String dim,
+                                            double px, double pz, int targetY) {
+        activePhase = RouteMode.STRUCTURES;
+        if (!structuresBuilt) {
+            if (!settings.autopilotStructureSeedSet() || !"minecraft:the_end".equals(dim)) {
+                waitingForStructures = false;
+                completed = true;
+                return null;
+            }
+            List<SeedStructureLocator.PredictedStructure> found = SeedStructureLocator.get().queryExact(
+                    settings.autopilotStructureSeed(),
+                    settings.autopilotEndCitySalt(),
+                    dim,
+                    effMinCx, effMaxCx, effMinCz, effMaxCz,
+                    settings.autopilotStructureType());
+            if (found == null) {
+                waitingForStructures = true;
+                completed = false;
+                return null;
+            }
+            waitingForStructures = false;
+            structuresBuilt = true;
+            buildStructureRoute(level, wb, cache, found, px, pz, targetY);
+        }
+
+        while (cursor < queue.size()) {
+            BlockPos wp = queue.get(cursor);
+            double dx = wp.getX() + 0.5 - px;
+            double dz = wp.getZ() + 0.5 - pz;
+            if (dx * dx + dz * dz <= REACH_DIST_SQ) {
+                cursor++;
+                continue;
+            }
+            completed = false;
+            return new BlockPos(wp.getX(), targetY, wp.getZ());
+        }
+
+        completed = true;
+        return null;
+    }
+
+    private void buildStructureRoute(ClientLevel level, WorldBorder wb,
+                                     Map<Long, MapCache.ChunkColors> cache,
+                                     List<SeedStructureLocator.PredictedStructure> found,
+                                     double px, double pz, int targetY) {
+        queue.clear();
+        cursor = 0;
+        List<SeedStructureLocator.PredictedStructure> unvisited = new ArrayList<>();
+        int totalInBounds = 0;
+        for (int i = 0; i < found.size(); i++) {
+            SeedStructureLocator.PredictedStructure st = found.get(i);
+            if (!isInsideSafeBorder(level, st.blockX() + 0.5, st.blockZ() + 0.5, BORDER_MARGIN)) {
+                continue;
+            }
+            totalInBounds++;
+            boolean visited = cache.containsKey(MapCache.key(st.blockX() >> 4, st.blockZ() >> 4));
+            if (!visited) {
+                unvisited.add(st);
+            }
+        }
+        structuresTotal = totalInBounds;
+        structuresAlreadyVisited = totalInBounds - unvisited.size();
+
+        int n = unvisited.size();
+        if (n == 0) {
+            return;
+        }
+
+        int[] order = new int[n];
+        boolean[] used = new boolean[n];
+        double curX = px;
+        double curZ = pz;
+        for (int step = 0; step < n; step++) {
+            int bestIdx = -1;
+            double bestDistSq = Double.MAX_VALUE;
+            for (int i = 0; i < n; i++) {
+                if (used[i]) {
+                    continue;
+                }
+                SeedStructureLocator.PredictedStructure st = unvisited.get(i);
+                double dx = st.blockX() + 0.5 - curX;
+                double dz = st.blockZ() + 0.5 - curZ;
+                double d2 = dx * dx + dz * dz;
+                if (d2 < bestDistSq) {
+                    bestDistSq = d2;
+                    bestIdx = i;
+                }
+            }
+            order[step] = bestIdx;
+            used[bestIdx] = true;
+            SeedStructureLocator.PredictedStructure chosen = unvisited.get(bestIdx);
+            curX = chosen.blockX() + 0.5;
+            curZ = chosen.blockZ() + 0.5;
+        }
+
+        if (n >= 3) {
+            double[] xs = new double[n];
+            double[] zs = new double[n];
+            for (int i = 0; i < n; i++) {
+                SeedStructureLocator.PredictedStructure st = unvisited.get(i);
+                xs[i] = st.blockX() + 0.5;
+                zs[i] = st.blockZ() + 0.5;
+            }
+            for (int iter = 0; iter < 200; iter++) {
+                boolean improved = false;
+                for (int i = 0; i < n - 1; i++) {
+                    double prevX = i == 0 ? px : xs[order[i - 1]];
+                    double prevZ = i == 0 ? pz : zs[order[i - 1]];
+                    int a = order[i];
+                    for (int k = i + 1; k < n; k++) {
+                        int b = order[k];
+                        double before = Math.hypot(xs[a] - prevX, zs[a] - prevZ);
+                        double after = Math.hypot(xs[b] - prevX, zs[b] - prevZ);
+                        if (k + 1 < n) {
+                            int c = order[k + 1];
+                            before += Math.hypot(xs[c] - xs[b], zs[c] - zs[b]);
+                            after += Math.hypot(xs[c] - xs[a], zs[c] - zs[a]);
+                        }
+                        if (after + 1e-3 < before) {
+                            int lo = i;
+                            int hi = k;
+                            while (lo < hi) {
+                                int tmp = order[lo];
+                                order[lo] = order[hi];
+                                order[hi] = tmp;
+                                lo++;
+                                hi--;
+                            }
+                            a = order[i];
+                            improved = true;
+                        }
+                    }
+                }
+                if (!improved) {
+                    break;
+                }
+            }
+        }
+
+        for (int i = 0; i < n; i++) {
+            SeedStructureLocator.PredictedStructure st = unvisited.get(order[i]);
+            int bx = (int) Math.round(clampXToBorder(wb, st.blockX() + 0.5, BORDER_MARGIN));
+            int bz = (int) Math.round(clampZToBorder(wb, st.blockZ() + 0.5, BORDER_MARGIN));
+            queue.add(new BlockPos(bx, targetY, bz));
+        }
     }
 
     private void refillQueue(Map<Long, MapCache.ChunkColors> cache, WorldBorder wb,
