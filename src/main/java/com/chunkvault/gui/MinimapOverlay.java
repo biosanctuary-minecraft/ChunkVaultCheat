@@ -3,6 +3,7 @@ package com.chunkvault.gui;
 import com.chunkvault.Lang;
 import com.chunkvault.autopilot.GhastAutopilot;
 import com.chunkvault.autopilot.RoutePlanner;
+import com.chunkvault.autopilot.SeedStructureLocator;
 import com.chunkvault.save.ContainerDatabase;
 import com.chunkvault.state.AreaPlan;
 import com.chunkvault.state.ChunkVaultSettings;
@@ -291,6 +292,10 @@ public final class MinimapOverlay {
             }
 
             drawPins(g, dimensionId, mapCX, mapCY, centerX, centerZ, scale, dev, minCx, maxCx, minCz, maxCz);
+            if (settings.autopilotShowStructuresOnMap() && settings.autopilotStructureSeedSet()
+                    && "minecraft:the_end".equals(dimensionId)) {
+                drawPredictedStructures(g, cache, dimensionId, mapCX, mapCY, centerX, centerZ, scale, dev, minCx, maxCx, minCz, maxCz);
+            }
 
             double pcx = mapCX * dev;
             double pcy = mapCY * dev;
@@ -718,6 +723,64 @@ public final class MinimapOverlay {
     private static boolean isLoaded(ClientLevel level, int cx, int cz) {
         var chunk = level.getChunk(cx, cz);
         return chunk instanceof LevelChunk && !(chunk instanceof EmptyLevelChunk);
+    }
+
+    private static void drawPredictedStructures(GuiGraphicsExtractor g, Map<Long, MapCache.ChunkColors> cache,
+                                                String dimensionId, double mapCX, double mapCY,
+                                                double centerX, double centerZ, double scale, double dev,
+                                                int minCx, int maxCx, int minCz, int maxCz) {
+        ChunkVaultSettings s = ChunkVaultSettings.get();
+        int qMinCx;
+        int qMaxCx;
+        int qMinCz;
+        int qMaxCz;
+        if (AreaPlan.isActive() && dimensionId.equals(AreaPlan.dimension())) {
+            qMinCx = AreaPlan.minCx();
+            qMaxCx = AreaPlan.maxCx();
+            qMinCz = AreaPlan.minCz();
+            qMaxCz = AreaPlan.maxCz();
+        } else {
+            int centerCx = (minCx + maxCx) >> 1;
+            int centerCz = (minCz + maxCz) >> 1;
+            qMinCx = Math.floorDiv(centerCx - 64, 64) * 64;
+            qMaxCx = Math.floorDiv(centerCx + 127, 64) * 64;
+            qMinCz = Math.floorDiv(centerCz - 64, 64) * 64;
+            qMaxCz = Math.floorDiv(centerCz + 127, 64) * 64;
+        }
+        List<SeedStructureLocator.PredictedStructure> list = SeedStructureLocator.get().query(
+                s.autopilotStructureSeed(), s.autopilotEndCitySalt(), dimensionId,
+                qMinCx, qMaxCx, qMinCz, qMaxCz, s.autopilotStructureType());
+        if (list.isEmpty()) {
+            return;
+        }
+        int r = Math.max(2, (int) Math.round(3.0 * dev));
+        int borderW = Math.max(1, (int) Math.round(dev));
+        int pad = r + borderW + 2;
+        for (int i = 0; i < list.size(); i++) {
+            SeedStructureLocator.PredictedStructure st = list.get(i);
+            int sxDev = (int) Math.round((mapCX + (st.blockX() + 0.5 - centerX) * scale) * dev);
+            int syDev = (int) Math.round((mapCY + (st.blockZ() + 0.5 - centerZ) * scale) * dev);
+            if (sxDev < clipX0 - pad || sxDev > clipX1 + pad || syDev < clipY0 - pad || syDev > clipY1 + pad) {
+                continue;
+            }
+            boolean visited = cache.containsKey(MapCache.key(st.chunkX(), st.chunkZ()))
+                    || cache.containsKey(MapCache.key(st.blockX() >> 4, st.blockZ() >> 4));
+            int fillCol = visited ? 0x9950D070 : 0xFFFF55FF;
+            int borderCol = visited ? 0xCC1E4A28 : 0xFFFFD040;
+            drawDiamondDev(g, sxDev, syDev, r, borderW, borderCol, fillCol);
+        }
+    }
+
+    private static void drawDiamondDev(GuiGraphicsExtractor g, int cx, int cy, int r, int borderW, int borderCol, int fillCol) {
+        int outer = r + borderW;
+        for (int dy = -outer; dy <= outer; dy++) {
+            int span = outer - Math.abs(dy);
+            fillI(g, cx - span, cy + dy, cx + span + 1, cy + dy + 1, borderCol);
+        }
+        for (int dy = -r; dy <= r; dy++) {
+            int span = r - Math.abs(dy);
+            fillI(g, cx - span, cy + dy, cx + span + 1, cy + dy + 1, fillCol);
+        }
     }
 
     private static void drawRouteOverlay(GuiGraphicsExtractor g, double mapCX, double mapCY,
