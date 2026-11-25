@@ -6,6 +6,7 @@ import com.chunkvault.autopilot.RouteMode;
 import com.chunkvault.autopilot.RoutePlanner;
 import com.chunkvault.autopilot.StructureTargetType;
 import com.chunkvault.autopilot.SafetyMonitor;
+import com.chunkvault.autopilot.SeedStructureLocator;
 import com.chunkvault.state.AreaEtaTracker;
 import com.chunkvault.state.AreaPlan;
 import com.chunkvault.state.ChunkVaultSettings;
@@ -115,7 +116,8 @@ public final class AreaHudOverlay {
         String etaLine = "";
         int etaColor = 0xFF8C94A6;
         if (structMode && planner.isWaitingForStructures()) {
-            etaLine = Lang.s("autopilot.structures.scanning");
+            int scanPct = SeedStructureLocator.get().scanProgressPercent();
+            etaLine = Lang.s("autopilot.structures.scanning") + (scanPct > 0 ? " " + scanPct + "%" : "");
             etaColor = 0xFFFFD070;
         } else if (structHasTargets) {
             double sPct = (sVis * 100.0) / sTot;
