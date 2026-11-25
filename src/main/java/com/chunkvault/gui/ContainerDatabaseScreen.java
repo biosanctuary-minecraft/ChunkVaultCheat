@@ -161,11 +161,21 @@ public class ContainerDatabaseScreen extends Screen {
     }
 
     private static ItemStack iconFor(String blockId) {
+        if (ContainerDatabase.isItemFrameId(blockId)) {
+            return new ItemStack(Items.ELYTRA);
+        }
         Identifier id = Identifier.tryParse(blockId == null ? "" : blockId);
         if (id != null) {
             var opt = BuiltInRegistries.BLOCK.getOptional(id);
             if (opt.isPresent()) {
                 ItemStack s = new ItemStack(opt.get().asItem());
+                if (!s.isEmpty()) {
+                    return s;
+                }
+            }
+            var itemOpt = BuiltInRegistries.ITEM.getOptional(id);
+            if (itemOpt.isPresent()) {
+                ItemStack s = new ItemStack(itemOpt.get());
                 if (!s.isEmpty()) {
                     return s;
                 }
