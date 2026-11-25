@@ -132,6 +132,10 @@ public final class ContainerDatabase {
                     Block block = opt.get();
                     return block.getName().getString();
                 }
+                var itemOpt = BuiltInRegistries.ITEM.getOptional(id);
+                if (itemOpt.isPresent()) {
+                    return itemOpt.get().getName().getString();
+                }
             }
             return blockId == null ? "" : blockId;
         }
@@ -334,6 +338,86 @@ public final class ContainerDatabase {
         }
     }
 
+    public static boolean isItemFrameId(String blockId) {
+        return "minecraft:item_frame".equals(blockId)
+                || "minecraft:glow_item_frame".equals(blockId)
+                || "minecraft:elytra".equals(blockId);
+    }
+
+    public static void syncNearbyElytraEntities(ClientLevel level, double px, double pz, double maxDist,
+                                                java.util.Set<String> liveKeys) {
+        if (level == null || liveKeys == null) {
+            return;
+        }
+        String dimension = level.dimension().identifier().toString();
+        double maxDistSq = maxDist * maxDist;
+        synchronized (INDEX_LOCK) {
+            List<ContainerEntry> stale = null;
+            for (ContainerEntry e : ENTRIES.values()) {
+                if (!dimension.equals(e.dimension()) || !isItemFrameId(e.blockId())) {
+                    continue;
+                }
+                if (liveKeys.contains(e.key())) {
+                    continue;
+                }
+                double dx = e.x() + 0.5 - px;
+                double dz = e.z() + 0.5 - pz;
+                if (dx * dx + dz * dz <= maxDistSq) {
+                    if (stale == null) {
+                        stale = new ArrayList<>();
+                    }
+                    stale.add(e);
+                }
+            }
+            if (stale != null) {
+                for (ContainerEntry e : stale) {
+                    ENTRIES.remove(e.key());
+                    removeSingleLocked(e);
+                }
+                REVISION.incrementAndGet();
+                dirty = true;
+                scheduleSaveLocked();
+            }
+        }
+    }
+
+    public static String putItemFrame(ClientLevel level, BlockPos pos, String frameId, ItemStack stack) {
+        if (level == null || pos == null || stack == null || stack.isEmpty()) {
+            return null;
+        }
+        try {
+            String dimension = level.dimension().identifier().toString();
+            String id = (frameId == null || frameId.isEmpty()) ? "minecraft:item_frame" : frameId;
+            String key = keyOf(dimension, pos.getX(), pos.getY(), pos.getZ());
+            NonNullList<ItemStack> items = NonNullList.withSize(1, ItemStack.EMPTY);
+            items.set(0, stack.copy());
+            TagValueOutput output = TagValueOutput.createWithContext(ProblemReporter.DISCARDING, level.registryAccess());
+            ContainerHelper.saveAllItems(output, items);
+            CompoundTag tag = output.buildResult();
+            ContainerEntry existing = ENTRIES.get(key);
+            if (existing != null && id.equals(existing.blockId()) && existing.opened()
+                    && existing.blockEntityTag() != null && existing.blockEntityTag().equals(tag)) {
+                return key;
+            }
+            ContainerEntry entry = new ContainerEntry(
+                    key, dimension, pos.getX(), pos.getY(), pos.getZ(),
+                    id, "", 1, 1,
+                    System.currentTimeMillis(), "", null, true, tag, ORIGIN_NATURAL
+            );
+            synchronized (INDEX_LOCK) {
+                ENTRIES.put(entry.key(), entry);
+                indexSingleLocked(entry);
+                REVISION.incrementAndGet();
+                dirty = true;
+                scheduleSaveLocked();
+            }
+            return key;
+        } catch (Throwable t) {
+            System.err.println("[ChunkVault] Failed to store item frame at " + pos + ": " + t);
+            return null;
+        }
+    }
+
     public static void syncChunkContainers(ClientLevel level, LevelChunk chunk) {
         if (level == null || chunk == null) {
             return;
@@ -383,6 +467,9 @@ public final class ContainerDatabase {
             if (existingInChunk != null && !existingInChunk.isEmpty()) {
                 List<ContainerEntry> stale = null;
                 for (ContainerEntry e : existingInChunk) {
+                    if (isItemFrameId(e.blockId())) {
+                        continue;
+                    }
                     String liveId = liveBlockIds.get(e.key());
                     if (liveId == null || !liveId.equals(e.blockId())) {
                         if (stale == null) {
@@ -776,7 +863,9 @@ public final class ContainerDatabase {
 
     public static int colorFor(ContainerEntry entry) {
         int base;
-        if (entry.blockId() != null && entry.blockId().endsWith(":ender_chest")) {
+        if (isItemFrameId(entry.blockId())) {
+            base = 0xFFFF55FF;
+        } else if (entry.blockId() != null && entry.blockId().endsWith(":ender_chest")) {
             base = 0xFF28B8A8;
         } else if (CAT_SHULKERS.equals(entry.category())) {
             base = MapPinFilter.shulkerColorRgb(entry.blockId());
