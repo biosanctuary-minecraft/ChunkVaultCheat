@@ -35,6 +35,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -48,7 +49,7 @@ public final class SeedStructureLocator {
     private static final int END_CITY_SPACING = 20;
     private static final int END_CITY_SEPARATION = 11;
     private static final long MIN_RING_DIST_SQ = 63L * 63L;
-    private static final LevelHeightAccessor END_HEIGHT = LevelHeightAccessor.create(0, 256);
+    private static final LevelHeightAccessor END_HEIGHT = LevelHeightAccessor.create(56, 72);
     private static final int MAX_CACHE_ENTRIES = 16;
 
     public record PredictedStructure(
@@ -91,7 +92,7 @@ public final class SeedStructureLocator {
         return t;
     });
 
-    private final int workerThreads = Math.max(2, Math.min(8, Runtime.getRuntime().availableProcessors() - 1));
+    private final int workerThreads = Math.max(1, Math.min(6, Runtime.getRuntime().availableProcessors() - 1));
     private final ExecutorService workerPool = Executors.newFixedThreadPool(workerThreads, r -> {
         Thread t = new Thread(r, "chunkvault-structure-worker");
         t.setDaemon(true);
@@ -103,9 +104,12 @@ public final class SeedStructureLocator {
     private final AtomicBoolean scanning = new AtomicBoolean();
     private final AtomicInteger scanDone = new AtomicInteger();
     private volatile int scanTotal;
+    private volatile String scanStage = "";
+    private volatile String lastError = "";
     private final Object templateLock = new Object();
     private volatile CacheKey pendingKey;
     private volatile CacheKey priorityKey;
+    private volatile CacheKey failedKey;
     private volatile List<PredictedStructure> lastResults = List.of();
     private volatile long lastSeed;
     private volatile int lastSalt;
@@ -137,11 +141,37 @@ public final class SeedStructureLocator {
         return Math.max(0, Math.min(99, (int) ((done * 100L) / tot)));
     }
 
+    public String scanStatusText() {
+        String err = lastError;
+        if (err != null && !err.isEmpty()) {
+            return "ERR: " + err;
+        }
+        String stage = scanStage;
+        if ("init".equals(stage)) {
+            return "init…";
+        }
+        if ("engine".equals(stage)) {
+            return "engine…";
+        }
+        int tot = scanTotal;
+        if (tot > 0) {
+            int done = Math.min(tot, scanDone.get());
+            int pct = Math.max(0, Math.min(99, (int) ((done * 100L) / tot)));
+            return pct + "% (" + done + "/" + tot + ")";
+        }
+        return "0%";
+    }
+
     public void invalidate() {
         generation.incrementAndGet();
         cache.clear();
         pendingKey = null;
         priorityKey = null;
+        failedKey = null;
+        lastError = "";
+        scanStage = "";
+        scanDone.set(0);
+        scanTotal = 0;
         lastResults = List.of();
     }
 
@@ -165,12 +195,13 @@ public final class SeedStructureLocator {
         for (var entry : cache.entrySet()) {
             CacheKey k = entry.getKey();
             if (k.seed() == seed && k.salt() == salt && k.dim().equals(dim) && k.type() == type
-                    && k.minCx() <= aMinX && k.maxCx() >= aMaxX && k.minCz() <= aMinZ && k.maxCz() >= aMaxZ) {
+                    && k.minCx() <= aMinX + 2 && k.maxCx() >= aMaxX - 2
+                    && k.minCz() <= aMinZ + 2 && k.maxCz() >= aMaxZ - 2) {
                 return entry.getValue();
             }
         }
 
-        if (priorityKey == null && !key.equals(pendingKey)) {
+        if (priorityKey == null && !key.equals(pendingKey) && !key.equals(failedKey)) {
             pendingKey = key;
             long gen = generation.incrementAndGet();
             scanning.set(true);
@@ -200,10 +231,14 @@ public final class SeedStructureLocator {
         if (hit != null) {
             return hit;
         }
+        if (key.equals(failedKey)) {
+            return List.of();
+        }
 
         if (!key.equals(priorityKey)) {
             priorityKey = key;
             pendingKey = key;
+            lastError = "";
             long gen = generation.incrementAndGet();
             scanning.set(true);
             executor.submit(() -> runScan(key, gen));
@@ -216,14 +251,19 @@ public final class SeedStructureLocator {
             if (gen != generation.get()) {
                 return;
             }
+            scanStage = "init";
             if (!ensureInitialized()) {
+                failedKey = key;
                 return;
             }
+            scanStage = "engine";
             EndEngine engine = ensureEndEngine(key.seed());
             if (engine == null) {
+                failedKey = key;
                 return;
             }
 
+            scanStage = "scan";
             List<PredictedStructure> found = scanEndCities(engine, key, gen);
             if (gen != generation.get()) {
                 return;
@@ -239,8 +279,13 @@ public final class SeedStructureLocator {
             lastDim = key.dim();
             lastType = key.type();
             lastResults = immutable;
+            lastError = "";
+            scanStage = "";
         } catch (Throwable t) {
+            lastError = t.getClass().getSimpleName();
+            failedKey = key;
             System.err.println("[ChunkVault] SeedStructureLocator scan failed: " + t);
+            t.printStackTrace();
         } finally {
             if (key.equals(pendingKey)) {
                 pendingKey = null;
@@ -286,7 +331,9 @@ public final class SeedStructureLocator {
             return true;
         } catch (Throwable t) {
             initFailed = true;
+            lastError = t.getClass().getSimpleName();
             System.err.println("[ChunkVault] SeedStructureLocator init failed: " + t);
+            t.printStackTrace();
             return false;
         }
     }
@@ -314,7 +361,9 @@ public final class SeedStructureLocator {
             this.endEngine = created;
             return created;
         } catch (Throwable t) {
+            lastError = t.getClass().getSimpleName();
             System.err.println("[ChunkVault] Failed to build End noise engine: " + t);
+            t.printStackTrace();
             return null;
         }
     }
@@ -324,11 +373,12 @@ public final class SeedStructureLocator {
         int maxRx = Math.floorDiv(key.maxCx(), END_CITY_SPACING);
         int minRz = Math.floorDiv(key.minCz(), END_CITY_SPACING);
         int maxRz = Math.floorDiv(key.maxCz(), END_CITY_SPACING);
+        int totalCols = Math.max(1, maxRx - minRx + 1);
         int totalRows = Math.max(1, maxRz - minRz + 1);
         scanDone.set(0);
-        scanTotal = totalRows;
+        scanTotal = totalCols * totalRows;
 
-        if (totalRows <= 4) {
+        if (totalRows <= 2 || workerThreads <= 1) {
             return scanRowRange(engine, key, gen, minRx, maxRx, minRz, maxRz);
         }
 
@@ -350,7 +400,13 @@ public final class SeedStructureLocator {
                 if (part != null) {
                     out.addAll(part);
                 }
-            } catch (Throwable ignored) {
+            } catch (ExecutionException e) {
+                Throwable cause = e.getCause() != null ? e.getCause() : e;
+                lastError = cause.getClass().getSimpleName();
+                System.err.println("[ChunkVault] Structure worker failed: " + cause);
+                cause.printStackTrace();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
             }
         }
         return out;
@@ -369,6 +425,7 @@ public final class SeedStructureLocator {
                 return out;
             }
             for (int rx = minRx; rx <= maxRx; rx++) {
+                scanDone.incrementAndGet();
                 spreadRand.setLargeFeatureWithSalt(key.seed(), rx, rz, key.salt());
                 int ox = (spreadRand.nextInt(bound) + spreadRand.nextInt(bound)) / 2;
                 int oz = (spreadRand.nextInt(bound) + spreadRand.nextInt(bound)) / 2;
@@ -423,7 +480,6 @@ public final class SeedStructureLocator {
                 }
                 out.add(new PredictedStructure(cx, cz, targetX, targetZ, hasShip, key.type()));
             }
-            scanDone.incrementAndGet();
         }
         return out;
     }
