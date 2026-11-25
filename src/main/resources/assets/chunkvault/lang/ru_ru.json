@@ -422,5 +422,19 @@
   "chunkvault.export.failed": "Ошибка экспорта PNG: %s",
   "chunkvault.map.filter.origin_all": "Все",
   "chunkvault.map.filter.only_player": "Игрока",
-  "chunkvault.db.status.only_player": "Статус: Только игрока"
+  "chunkvault.db.status.only_player": "Статус: Только игрока",
+  "chunkvault.autopilot.struct.end_ships": "Корабли Энда",
+  "chunkvault.autopilot.struct.end_cities": "Все Энд-города",
+  "chunkvault.autopilot.set.struct_type": "Целевые структуры",
+  "chunkvault.autopilot.set.struct_type.desc": "Искать только Энд-города с кораблём или все города",
+  "chunkvault.autopilot.set.struct_seed": "Сид для структур",
+  "chunkvault.autopilot.set.struct_seed.desc": "Сид мира для офлайн-поиска Энд-городов и кораблей",
+  "chunkvault.autopilot.set.struct_seed_box": "Введите сид…",
+  "chunkvault.autopilot.set.struct_seed_copy": "Из мира",
+  "chunkvault.autopilot.set.show_structures": "Структуры на карте",
+  "chunkvault.autopilot.set.show_structures.desc": "Показывать предсказанные Энд-города и корабли на карте",
+  "chunkvault.autopilot.struct.tip.ship": "Корабль Энда (предсказано)",
+  "chunkvault.autopilot.struct.tip.city": "Энд-город (предсказано)",
+  "chunkvault.autopilot.struct.visited": "Посещено",
+  "chunkvault.autopilot.struct.unvisited": "Не посещено"
 }
