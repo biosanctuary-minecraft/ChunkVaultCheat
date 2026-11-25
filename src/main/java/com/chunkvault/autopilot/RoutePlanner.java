@@ -515,9 +515,15 @@ public final class RoutePlanner {
                 xs[i] = st.blockX() + 0.5;
                 zs[i] = st.blockZ() + 0.5;
             }
-            for (int iter = 0; iter < 200; iter++) {
+            long deadlineNs = System.nanoTime() + 40_000_000L;
+            int maxIter = n > 500 ? 30 : 200;
+            for (int iter = 0; iter < maxIter; iter++) {
                 boolean improved = false;
                 for (int i = 0; i < n - 1; i++) {
+                    if ((i & 31) == 0 && System.nanoTime() > deadlineNs) {
+                        improved = false;
+                        break;
+                    }
                     double prevX = i == 0 ? px : xs[order[i - 1]];
                     double prevZ = i == 0 ? pz : zs[order[i - 1]];
                     int a = order[i];
