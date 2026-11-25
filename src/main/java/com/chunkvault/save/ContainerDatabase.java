@@ -134,7 +134,7 @@ public final class ContainerDatabase {
                 }
                 var itemOpt = BuiltInRegistries.ITEM.getOptional(id);
                 if (itemOpt.isPresent()) {
-                    return itemOpt.get().getName().getString();
+                    return new ItemStack(itemOpt.get()).getHoverName().getString();
                 }
             }
             return blockId == null ? "" : blockId;
