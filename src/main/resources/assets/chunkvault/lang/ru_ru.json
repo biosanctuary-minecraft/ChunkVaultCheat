@@ -436,5 +436,15 @@
   "chunkvault.autopilot.struct.tip.ship": "Корабль Энда (предсказано)",
   "chunkvault.autopilot.struct.tip.city": "Энд-город (предсказано)",
   "chunkvault.autopilot.struct.visited": "Посещено",
-  "chunkvault.autopilot.struct.unvisited": "Не посещено"
+  "chunkvault.autopilot.struct.unvisited": "Не посещено",
+  "autopilot.mode.structures": "Структуры",
+  "autopilot.structures.need_end": "Автопилот по структурам работает только в Энде.",
+  "autopilot.structures.need_seed": "Сначала укажи Сид для структур в настройках автопилота.",
+  "autopilot.structures.scanning": "Поиск структур в области…",
+  "autopilot.set.struct_salt": "Соль Энд-городов",
+  "autopilot.set.struct_salt.desc": "Соль end-city из конфига Paper/Folia (ванила: 10387313)",
+  "autopilot.set.struct_salt_box": "10387313",
+  "autopilot.set.struct_salt_reset": "Сброс",
+  "hud.structures_eta": "Корабли: %d / %d (%s) • %dм • ETA: %s",
+  "hud.structures_eta_cities": "Города: %d / %d (%s) • %dм • ETA: %s"
 }
