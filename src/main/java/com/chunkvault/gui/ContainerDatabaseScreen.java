@@ -249,11 +249,14 @@ public class ContainerDatabaseScreen extends Screen {
             if (statusFilter == StatusFilter.UNOPENED && e.opened()) {
                 continue;
             }
-            if (statusFilter == StatusFilter.HIDE_NATURAL && e.isNatural()) {
-                continue;
-            }
-            if (statusFilter == StatusFilter.ONLY_PLAYER && !e.isPlayer()) {
-                continue;
+            boolean isElytraLoot = ContainerDatabase.isItemFrameId(e.blockId());
+            if (!isElytraLoot) {
+                if (statusFilter == StatusFilter.HIDE_NATURAL && e.isNatural()) {
+                    continue;
+                }
+                if (statusFilter == StatusFilter.ONLY_PLAYER && !e.isPlayer()) {
+                    continue;
+                }
             }
             if (!allDimensions && !e.dimension().equals(curDim)) {
                 continue;
