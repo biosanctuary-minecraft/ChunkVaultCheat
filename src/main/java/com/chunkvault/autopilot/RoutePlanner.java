@@ -126,6 +126,22 @@ public final class RoutePlanner {
         return Math.min(structuresTotal, structuresAlreadyVisited + cursor);
     }
 
+    public synchronized BlockPos peekNextTarget() {
+        return cursor < queue.size() ? queue.get(cursor) : null;
+    }
+
+    public synchronized void ensureStructureRoute(Minecraft mc, ClientLevel level, double px, double pz, int targetY) {
+        ChunkVaultSettings s = ChunkVaultSettings.get();
+        if (s.autopilotRouteMode() != RouteMode.STRUCTURES) {
+            return;
+        }
+        if (this.mode != RouteMode.STRUCTURES) {
+            this.mode = RouteMode.STRUCTURES;
+            this.overlapChunks = Math.max(0, Math.min(4, s.autopilotOverlap()));
+        }
+        currentTarget(mc, level, px, pz, targetY);
+    }
+
     public synchronized double remainingStructureDistance(double px, double pz) {
         if (mode != RouteMode.STRUCTURES || cursor >= queue.size()) {
             return 0.0;
