@@ -41,7 +41,7 @@ public final class ChunkNbtWriter {
         int minSection = chunk.getMinSectionY();
         for (int i = 0; i < rawSections.length; i++) {
             LevelChunkSection section = rawSections[i];
-            if (section == null || section.hasOnlyAir()) {
+            if (section == null) {
                 continue;
             }
             sections.add(writeSection(level, section, minSection + i));
@@ -75,6 +75,16 @@ public final class ChunkNbtWriter {
     }
 
     private static CompoundTag writeBlockStates(LevelChunkSection section) {
+        if (section.hasOnlyAir()) {
+            CompoundTag out = new CompoundTag();
+            ListTag paletteTag = new ListTag();
+            CompoundTag airTag = new CompoundTag();
+            airTag.putString("Name", "minecraft:air");
+            paletteTag.add(airTag);
+            out.put("palette", paletteTag);
+            return out;
+        }
+
         Map<BlockState, Integer> paletteIndex = new LinkedHashMap<>();
         List<BlockState> palette = new ArrayList<>();
         int[] indices = new int[4096];
