@@ -380,11 +380,14 @@ public final class MapPinFilter {
                 return false;
             }
         }
-        if (onlyPlayer && !entry.isPlayer()) {
-            return false;
-        }
-        if (hideNatural && entry.isNatural()) {
-            return false;
+        boolean isElytraLoot = ContainerDatabase.isItemFrameId(entry.blockId());
+        if (!isElytraLoot) {
+            if (onlyPlayer && !entry.isPlayer()) {
+                return false;
+            }
+            if (hideNatural && entry.isNatural()) {
+                return false;
+            }
         }
 
         String id = entry.blockId() == null ? "" : entry.blockId().toLowerCase(Locale.ROOT);
