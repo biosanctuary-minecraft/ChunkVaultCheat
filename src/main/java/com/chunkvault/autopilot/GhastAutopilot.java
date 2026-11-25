@@ -64,6 +64,10 @@ public final class GhastAutopilot {
 
     private BlockPos overrideTarget;
     private boolean landingMode;
+    private double lastSpeedX;
+    private double lastSpeedZ;
+    private boolean hasLastSpeedPos;
+    private volatile double smoothedSpeedBps;
 
     private GhastAutopilot() {}
 
@@ -81,6 +85,10 @@ public final class GhastAutopilot {
 
     public BlockPos currentTarget() {
         return currentTarget;
+    }
+
+    public double smoothedSpeedBps() {
+        return smoothedSpeedBps;
     }
 
     public boolean isActive() {
@@ -147,8 +155,20 @@ public final class GhastAutopilot {
         }
 
         ChunkVaultSettings s = ChunkVaultSettings.get();
+        if (s.autopilotRouteMode() == RouteMode.STRUCTURES) {
+            if (!"minecraft:the_end".equals(dim)) {
+                player.sendSystemMessage(Component.literal("§c[ChunkVault] " + Lang.s("autopilot.structures.need_end")));
+                return false;
+            }
+            if (!s.autopilotStructureSeedSet()) {
+                player.sendSystemMessage(Component.literal("§c[ChunkVault] " + Lang.s("autopilot.structures.need_seed")));
+                return false;
+            }
+        }
         RoutePlanner.get().configure(s.autopilotRouteMode(), s.autopilotOverlap());
         RoutePlanner.get().reset();
+        hasLastSpeedPos = false;
+        smoothedSpeedBps = 0.0;
 
         alertReason = "";
         overrideTarget = null;
@@ -160,6 +180,8 @@ public final class GhastAutopilot {
         stuckTicks = 0;
         blockedStuckTicks = 0;
         anchorInit = false;
+        hasLastSpeedPos = false;
+        smoothedSpeedBps = 0.0;
         forwardInput = false;
         backwardInput = false;
         leftInput = false;
@@ -319,6 +341,17 @@ public final class GhastAutopilot {
         double py = ghast.getY();
         double pz = ghast.getZ();
 
+        if (hasLastSpeedPos) {
+            double stepDist = Math.hypot(px - lastSpeedX, pz - lastSpeedZ);
+            if (stepDist < 10.0) {
+                double instBps = stepDist * 20.0;
+                smoothedSpeedBps = smoothedSpeedBps <= 0.01 ? instBps : (smoothedSpeedBps * 0.92 + instBps * 0.08);
+            }
+        }
+        lastSpeedX = px;
+        lastSpeedZ = pz;
+        hasLastSpeedPos = true;
+
         BlockPos target;
         int targetY;
         if (landingMode && overrideTarget != null) {
@@ -331,6 +364,17 @@ public final class GhastAutopilot {
             planner.configure(s.autopilotRouteMode(), s.autopilotOverlap());
             target = planner.currentTarget(mc, level, px, pz, targetY);
             if (target == null) {
+                if (planner.isWaitingForStructures()) {
+                    state = State.WAITING_CHUNK;
+                    currentTarget = null;
+                    forwardInput = false;
+                    backwardInput = false;
+                    leftInput = false;
+                    rightInput = false;
+                    jumpInput = false;
+                    smoothPitch(player, 0.0f);
+                    return;
+                }
                 if (planner.isCompleted()) {
                     stopInternal(State.IDLE, "", false);
                     player.sendSystemMessage(Component.literal("§a[ChunkVault] " + Lang.s("autopilot.completed")));
