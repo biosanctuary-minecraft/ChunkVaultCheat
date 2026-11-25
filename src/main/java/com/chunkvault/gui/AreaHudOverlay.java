@@ -116,9 +116,9 @@ public final class AreaHudOverlay {
         String etaLine = "";
         int etaColor = 0xFF8C94A6;
         if (structMode && planner.isWaitingForStructures()) {
-            int scanPct = SeedStructureLocator.get().scanProgressPercent();
-            etaLine = Lang.s("autopilot.structures.scanning") + (scanPct > 0 ? " " + scanPct + "%" : "");
-            etaColor = 0xFFFFD070;
+            String scanStatus = SeedStructureLocator.get().scanStatusText();
+            etaLine = Lang.s("autopilot.structures.scanning") + " " + scanStatus;
+            etaColor = scanStatus.startsWith("ERR:") ? 0xFFFF6060 : 0xFFFFD070;
         } else if (structHasTargets) {
             double sPct = (sVis * 100.0) / sTot;
             String sPctText = String.format(Locale.ROOT, "%.1f%%", sPct);
