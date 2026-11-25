@@ -63,6 +63,8 @@ public class SettingsScreen extends Screen {
     private static final int STEP_BTN_W = 18;
     private static final int FILTER_W = 72;
     private static final int SEED_W = 162;
+    private static final int STRUCT_COPY_W = 54;
+    private static final int STRUCT_SEED_W = 128;
     private static final int KEY_BTN_W = 132;
     private static final int RESET_BTN_W = 22;
     private static final int SCROLLBAR_W = 8;
@@ -76,6 +78,8 @@ public class SettingsScreen extends Screen {
     private int activeTab = lastTab;
     private EditBox seedBox;
     private String seedText;
+    private EditBox structSeedBox;
+    private String structSeedText;
     private List<ChunkVaultClient.HotkeyEntry> hotkeyEntries = List.of();
     private KeyMapping listening;
 
@@ -108,7 +112,9 @@ public class SettingsScreen extends Screen {
         this.parent = parent;
         this.activeTab = Math.max(0, Math.min(TAB_COUNT - 1, initialTab));
         lastTab = this.activeTab;
-        this.seedText = Long.toString(ChunkVaultSettings.get().seed());
+        ChunkVaultSettings cur = ChunkVaultSettings.get();
+        this.seedText = Long.toString(cur.seed());
+        this.structSeedText = cur.autopilotStructureSeedSet() ? Long.toString(cur.autopilotStructureSeed()) : "";
     }
 
     @Override
@@ -132,6 +138,15 @@ public class SettingsScreen extends Screen {
         seedBox.setVisible(activeTab == TAB_WORLD);
         this.addRenderableWidget(seedBox);
 
+        int copyX0 = contentRight - 6 - STRUCT_COPY_W;
+        structSeedBox = new EditBox(this.font, copyX0 - 4 - STRUCT_SEED_W, listY0 + 20 * ROW_H + 4, STRUCT_SEED_W, 19, Lang.c("autopilot.set.struct_seed_box"));
+        structSeedBox.setMaxLength(20);
+        structSeedBox.setValue(structSeedText == null ? "" : structSeedText);
+        structSeedBox.setHint(Lang.c("autopilot.set.struct_seed_box"));
+        structSeedBox.setResponder(s -> structSeedText = s);
+        structSeedBox.setVisible(activeTab == TAB_AUTOPILOT);
+        this.addRenderableWidget(structSeedBox);
+
         doneY0 = this.height - 32;
         doneY1 = doneY0 + 22;
         int half = (panelW - 8) / 2;
@@ -146,7 +161,7 @@ public class SettingsScreen extends Screen {
             case TAB_RECORDING -> 6;
             case TAB_WORLD -> 3;
             case TAB_MINIMAP -> 6 + HUD_ITEMS.length;
-            case TAB_AUTOPILOT -> 19;
+            case TAB_AUTOPILOT -> 22;
             case TAB_HOTKEYS -> hotkeyEntries.size();
             default -> 0;
         };
@@ -194,6 +209,8 @@ public class SettingsScreen extends Screen {
         }
         if (activeTab == TAB_WORLD) {
             applySeed();
+        } else if (activeTab == TAB_AUTOPILOT) {
+            applyStructureSeed();
         }
         activeTab = tab;
         lastTab = tab;
@@ -203,6 +220,10 @@ public class SettingsScreen extends Screen {
         if (seedBox != null) {
             seedBox.setFocused(false);
             seedBox.setVisible(activeTab == TAB_WORLD);
+        }
+        if (structSeedBox != null) {
+            structSeedBox.setFocused(false);
+            structSeedBox.setVisible(activeTab == TAB_AUTOPILOT);
         }
     }
 
@@ -214,6 +235,22 @@ public class SettingsScreen extends Screen {
             String text = seedText == null ? "" : seedText.trim();
             long seed = text.isEmpty() ? 0L : Long.parseLong(text);
             ChunkVaultSettings.get().setSeed(seed);
+        } catch (NumberFormatException ignored) {
+        }
+    }
+
+    private void applyStructureSeed() {
+        if (structSeedBox != null) {
+            structSeedText = structSeedBox.getValue();
+        }
+        String text = structSeedText == null ? "" : structSeedText.trim();
+        if (text.isEmpty()) {
+            ChunkVaultSettings.get().clearAutopilotStructureSeed();
+            return;
+        }
+        try {
+            long val = Long.parseLong(text);
+            ChunkVaultSettings.get().setAutopilotStructureSeed(val);
         } catch (NumberFormatException ignored) {
         }
     }
@@ -294,6 +331,7 @@ public class SettingsScreen extends Screen {
     public void onClose() {
         listening = null;
         applySeed();
+        applyStructureSeed();
         if (parent != null) {
             Minecraft.getInstance().setScreenAndShow(parent);
         } else {
@@ -331,6 +369,20 @@ public class SettingsScreen extends Screen {
             } else {
                 seedBox.setVisible(false);
                 seedBox.active = false;
+            }
+        }
+        if (structSeedBox != null) {
+            if (activeTab == TAB_AUTOPILOT) {
+                int sy = listY0 + 20 * ROW_H - scroll + 4;
+                boolean vis = sy >= listY0 && sy + 19 <= listY1;
+                int copyX0 = contentRight - 6 - STRUCT_COPY_W;
+                structSeedBox.setX(copyX0 - 4 - STRUCT_SEED_W);
+                structSeedBox.setY(sy);
+                structSeedBox.setVisible(vis);
+                structSeedBox.active = vis;
+            } else {
+                structSeedBox.setVisible(false);
+                structSeedBox.active = false;
             }
         }
 
@@ -579,6 +631,17 @@ public class SettingsScreen extends Screen {
                 Lang.s("autopilot.set.auto_eat"), Lang.s("autopilot.set.auto_eat.desc"),
                 s.autopilotAutoEat() ? Lang.s("common.on") : Lang.s("common.off"),
                 s.autopilotAutoEat(), true);
+
+        drawToggleRow(g, 19, contentRight, mouseX, mouseY, 0xFFFF55FF,
+                Lang.s("autopilot.set.struct_type"), Lang.s("autopilot.set.struct_type.desc"),
+                Lang.s("autopilot.struct." + s.autopilotStructureType().id()), true, true);
+
+        drawStructureSeedRow(g, 20, contentRight, mouseX, mouseY);
+
+        drawToggleRow(g, 21, contentRight, mouseX, mouseY, 0xFFFF55FF,
+                Lang.s("autopilot.set.show_structures"), Lang.s("autopilot.set.show_structures.desc"),
+                s.autopilotShowStructuresOnMap() ? Lang.s("common.on") : Lang.s("common.off"),
+                s.autopilotShowStructuresOnMap(), true);
     }
 
     private void drawHotkeysTab(GuiGraphicsExtractor g, int contentRight, int mouseX, int mouseY) {
@@ -763,6 +826,26 @@ public class SettingsScreen extends Screen {
         int limitX = contentRight - 6 - SEED_W;
         drawRowBase(g, idx, contentRight, mouseX, mouseY, enabled ? 0xFF6B85C0 : 0xFF3E4454,
                 Lang.s("settings.row.seed"), Lang.s("settings.row.seed.desc"), limitX, enabled);
+    }
+
+    private void drawStructureSeedRow(GuiGraphicsExtractor g, int idx, int contentRight, int mouseX, int mouseY) {
+        int ry0 = listY0 + idx * ROW_H - scroll;
+        int ry1 = ry0 + ROW_H;
+        if (ry1 <= listY0 || ry0 >= listY1) {
+            return;
+        }
+        int copyX1 = contentRight - 6;
+        int copyX0 = copyX1 - STRUCT_COPY_W;
+        int limitX = copyX0 - 4 - STRUCT_SEED_W;
+        drawRowBase(g, idx, contentRight, mouseX, mouseY, 0xFFFFD040,
+                Lang.s("autopilot.set.struct_seed"), Lang.s("autopilot.set.struct_seed.desc"), limitX, true);
+        int by0 = ry0 + 4;
+        int by1 = ry1 - 5;
+        boolean hover = mouseX >= copyX0 && mouseX < copyX1
+                && mouseY >= Math.max(listY0, by0) && mouseY < Math.min(listY1, by1);
+        g.fill(copyX0, by0, copyX1, by1, hover ? 0xFFFFFFFF : 0xFF7A6028);
+        g.fill(copyX0 + 1, by0 + 1, copyX1 - 1, by1 - 1, hover ? 0xFF7A5618 : 0xFF4A3614);
+        g.centeredText(this.font, Lang.s("autopilot.set.struct_seed_copy"), (copyX0 + copyX1) / 2, by0 + 5, 0xFFFFE090);
     }
 
     private void drawActionRow(GuiGraphicsExtractor g, int idx, int contentRight, int mouseX, int mouseY,
@@ -1018,6 +1101,23 @@ public class SettingsScreen extends Screen {
                         case 16 -> { UiSound.click(); s.setAutopilotStopForeignPlayer(!s.autopilotStopForeignPlayer()); return true; }
                         case 17 -> { UiSound.click(); s.setAutopilotShowRoute(!s.autopilotShowRoute()); return true; }
                         case 18 -> { UiSound.click(); s.setAutopilotAutoEat(!s.autopilotAutoEat()); return true; }
+                        case 19 -> { UiSound.click(); s.setAutopilotStructureType(s.autopilotStructureType().next()); return true; }
+                        case 20 -> {
+                            int copyX1 = contentRight - 6;
+                            int copyX0 = copyX1 - STRUCT_COPY_W;
+                            if (mx >= copyX0 && mx < copyX1) {
+                                UiSound.click();
+                                String val = Long.toString(s.seed());
+                                structSeedText = val;
+                                if (structSeedBox != null) {
+                                    structSeedBox.setValue(val);
+                                }
+                                s.setAutopilotStructureSeed(s.seed());
+                                return true;
+                            }
+                            return super.mouseClicked(event, isDoubleClick);
+                        }
+                        case 21 -> { UiSound.click(); s.setAutopilotShowStructuresOnMap(!s.autopilotShowStructuresOnMap()); return true; }
                         default -> {}
                     }
                 }
