@@ -449,7 +449,7 @@ public final class GhastAutopilot {
         boolean needAvoid = !landingMode
                 && (obstacleAhead || avoidTicks > 0 || escapeTarget != null || reverseTicks > 0 || blockedStuckTicks >= 60);
         if (needAvoid) {
-            if (!obstacleAhead && ceilingClear && escapeTarget == null && reverseTicks == 0) {
+            if (!obstacleAhead && escapeTarget == null && reverseTicks == 0) {
                 clearCorridorTicks++;
                 if (clearCorridorTicks >= 2) {
                     avoidTicks = 0;
