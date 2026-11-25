@@ -7,6 +7,8 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.border.WorldBorder;
+import net.minecraft.world.level.chunk.EmptyLevelChunk;
+import net.minecraft.world.level.chunk.LevelChunk;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -152,7 +154,34 @@ public final class RoutePlanner {
     }
 
     private int computeReach(int effR) {
-        return Math.max(1, Math.min(effR - Math.max(1, overlapChunks), (int) Math.floor(effR * 0.72) + 1));
+        int byOverlap = Math.max(1, effR - overlapChunks);
+        int byDiag = Math.max(1, effR - 1);
+        return Math.min(byOverlap, byDiag);
+    }
+
+    private static boolean isChunkLoaded(ClientLevel level, int cx, int cz) {
+        var chunk = level.getChunk(cx, cz);
+        return chunk instanceof LevelChunk && !(chunk instanceof EmptyLevelChunk);
+    }
+
+    private static int measureLoadedRadius(ClientLevel level, int pcx, int pcz) {
+        int n = 0;
+        while (n < 32 && isChunkLoaded(level, pcx, pcz - n - 1)) {
+            n++;
+        }
+        int s = 0;
+        while (s < 32 && isChunkLoaded(level, pcx, pcz + s + 1)) {
+            s++;
+        }
+        int w = 0;
+        while (w < 32 && isChunkLoaded(level, pcx - w - 1, pcz)) {
+            w++;
+        }
+        int e = 0;
+        while (e < 32 && isChunkLoaded(level, pcx + e + 1, pcz)) {
+            e++;
+        }
+        return Math.min(Math.min(n, s), Math.min(w, e));
     }
 
     public synchronized BlockPos currentTarget(Minecraft mc, ClientLevel level, double px, double pz, int targetY) {
@@ -171,7 +200,10 @@ public final class RoutePlanner {
         }
 
         lastTargetY = targetY;
-        int effR = Math.max(2, mc.options.getEffectiveRenderDistance());
+        int pcxNow = (int) Math.floor(px / 16.0);
+        int pczNow = (int) Math.floor(pz / 16.0);
+        int measuredR = measureLoadedRadius(level, pcxNow, pczNow);
+        int effR = Math.max(Math.max(2, mc.options.getEffectiveRenderDistance()), measuredR);
         int stride = Math.max(2, effR * 2 - overlapChunks);
         WorldBorder wb = level.getWorldBorder();
 
@@ -709,9 +741,10 @@ public final class RoutePlanner {
         int x1 = Math.min(effMaxCx, cx + effR);
         int z0 = Math.max(effMinCz, cz - effR);
         int z1 = Math.min(effMaxCz, cz + effR);
+        int step = effR > 10 ? 2 : 1;
         int missing = 0;
-        for (int z = z0; z <= z1; z += 2) {
-            for (int x = x0; x <= x1; x += 2) {
+        for (int z = z0; z <= z1; z += step) {
+            for (int x = x0; x <= x1; x += step) {
                 if (!cache.containsKey(MapCache.key(x, z))) {
                     missing++;
                 }
