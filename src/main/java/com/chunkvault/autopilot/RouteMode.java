@@ -3,7 +3,8 @@ package com.chunkvault.autopilot;
 public enum RouteMode {
     SPIRAL("spiral"),
     SNAKE("snake"),
-    GAPS("gaps");
+    GAPS("gaps"),
+    STRUCTURES("structures");
 
     private final String id;
 
