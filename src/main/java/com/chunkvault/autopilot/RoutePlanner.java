@@ -61,6 +61,11 @@ public final class RoutePlanner {
     private int snakeLaneIndex;
     private boolean snakeExhausted;
 
+    private boolean segmentResumeActive;
+    private int segmentResumePos;
+    private boolean segmentForward = true;
+    private boolean lastSegmentFinished = true;
+
     private boolean completed;
     private int lastTargetY = 300;
     private final List<BlockPos> queue = new ArrayList<>();
@@ -111,6 +116,10 @@ public final class RoutePlanner {
         spiralExhausted = false;
         snakeLaneIndex = 0;
         snakeExhausted = false;
+        segmentResumeActive = false;
+        segmentResumePos = 0;
+        segmentForward = true;
+        lastSegmentFinished = true;
         lastMode = null;
         lastEffR = 0;
         lastOverlap = -1;
@@ -298,6 +307,10 @@ public final class RoutePlanner {
         cursor = 0;
         completed = false;
         activePhase = mode;
+        segmentResumeActive = false;
+        segmentResumePos = 0;
+        segmentForward = true;
+        lastSegmentFinished = true;
 
         int pcx = (int) Math.floor(px / 16.0);
         int pcz = (int) Math.floor(pz / 16.0);
@@ -330,7 +343,7 @@ public final class RoutePlanner {
             spiralExhausted = true;
         } else if (mode == RouteMode.SNAKE && !snakeExhausted) {
             activePhase = RouteMode.SNAKE;
-            fillSnake(cache, wb, effR, stride, targetY);
+            fillSnake(cache, wb, effR, stride, pcx, pcz, targetY);
             if (!queue.isEmpty()) {
                 return;
             }
@@ -367,6 +380,7 @@ public final class RoutePlanner {
             boolean needLeft = spiralCenterCx - prevDist > flyMinCx;
 
             if (!needTop && !needRight && !needBottom && !needLeft) {
+                segmentResumeActive = false;
                 spiralExhausted = true;
                 return;
             }
@@ -388,33 +402,38 @@ public final class RoutePlanner {
             int scanZ1 = Math.min(effMaxCz, z1 + lineReach);
 
             int side = spiralSide;
-            spiralSide++;
-            if (spiralSide >= 4) {
-                spiralSide = 0;
-                spiralRing++;
-            }
-
             int beforeSize = queue.size();
+            lastSegmentFinished = true;
+
             if (side == 0) {
                 if (needTop) {
                     int laneZ = (int) Math.max(flyMinCz, Math.min(flyMaxCz, rz0));
-                    budget -= emitHorizontalSegment(cache, wb, scanX0, scanX1, laneZ, true, -1, effR, lineReach, targetY);
+                    budget -= emitHorizontalSegment(cache, wb, scanX0, scanX1, laneZ, true, false, 0, -1, effR, lineReach, targetY);
                 }
             } else if (side == 1) {
                 if (needRight) {
                     int laneX = (int) Math.max(flyMinCx, Math.min(flyMaxCx, rx1));
-                    budget -= emitVerticalSegment(cache, wb, scanZ0, scanZ1, laneX, true, 1, effR, lineReach, targetY);
+                    budget -= emitVerticalSegment(cache, wb, scanZ0, scanZ1, laneX, true, false, 0, 1, effR, lineReach, targetY);
                 }
             } else if (side == 2) {
                 if (needBottom) {
                     int laneZ = (int) Math.max(flyMinCz, Math.min(flyMaxCz, rz1));
-                    budget -= emitHorizontalSegment(cache, wb, scanX0, scanX1, laneZ, false, 1, effR, lineReach, targetY);
+                    budget -= emitHorizontalSegment(cache, wb, scanX0, scanX1, laneZ, false, false, 0, 1, effR, lineReach, targetY);
                 }
             } else {
                 if (needLeft) {
                     int laneX = (int) Math.max(flyMinCx, Math.min(flyMaxCx, rx0));
-                    budget -= emitVerticalSegment(cache, wb, scanZ0, scanZ1, laneX, false, -1, effR, lineReach, targetY);
+                    budget -= emitVerticalSegment(cache, wb, scanZ0, scanZ1, laneX, false, false, 0, -1, effR, lineReach, targetY);
                 }
+            }
+
+            if (!lastSegmentFinished) {
+                return;
+            }
+            spiralSide++;
+            if (spiralSide >= 4) {
+                spiralSide = 0;
+                spiralRing++;
             }
             if (beforeSize == 0 && !queue.isEmpty()) {
                 return;
@@ -423,27 +442,36 @@ public final class RoutePlanner {
     }
 
     private void fillSnake(Map<Long, MapCache.ChunkColors> cache, WorldBorder wb,
-                           int effR, int stride, int targetY) {
+                           int effR, int stride, int pcx, int pcz, int targetY) {
         int lineReach = computeLineReach(effR);
         int budget = MAX_SCAN_STEPS_PER_BUILD;
 
         while (queue.size() < MAX_BUFFERED_POINTS && budget > 0) {
             int beforeSize = queue.size();
+            boolean finalLane = false;
+            lastSegmentFinished = true;
             if (snakeAlongX) {
                 long lanePos = (long) flyMinCz + (long) snakeLaneIndex * stride;
                 if (lanePos > flyMaxCz) {
                     if (snakeLaneIndex > 0 && lanePos - stride < flyMaxCz) {
                         lanePos = flyMaxCz;
-                        snakeExhausted = true;
+                        finalLane = true;
                     } else {
+                        segmentResumeActive = false;
                         snakeExhausted = true;
                         return;
                     }
                 }
-                boolean forward = (snakeLaneIndex & 1) == 0;
+                budget -= emitHorizontalSegment(cache, wb, effMinCx, effMaxCx, (int) lanePos, true, true, pcx, 1, effR, lineReach, targetY);
+                if (!lastSegmentFinished) {
+                    return;
+                }
                 snakeLaneIndex++;
-                budget -= emitHorizontalSegment(cache, wb, effMinCx, effMaxCx, (int) lanePos, forward, 1, effR, lineReach, targetY);
-                if (snakeExhausted || (beforeSize == 0 && !queue.isEmpty())) {
+                if (finalLane) {
+                    snakeExhausted = true;
+                    return;
+                }
+                if (beforeSize == 0 && !queue.isEmpty()) {
                     return;
                 }
             } else {
@@ -451,16 +479,23 @@ public final class RoutePlanner {
                 if (lanePos > flyMaxCx) {
                     if (snakeLaneIndex > 0 && lanePos - stride < flyMaxCx) {
                         lanePos = flyMaxCx;
-                        snakeExhausted = true;
+                        finalLane = true;
                     } else {
+                        segmentResumeActive = false;
                         snakeExhausted = true;
                         return;
                     }
                 }
-                boolean forward = (snakeLaneIndex & 1) == 0;
+                budget -= emitVerticalSegment(cache, wb, effMinCz, effMaxCz, (int) lanePos, true, true, pcz, 1, effR, lineReach, targetY);
+                if (!lastSegmentFinished) {
+                    return;
+                }
                 snakeLaneIndex++;
-                budget -= emitVerticalSegment(cache, wb, effMinCz, effMaxCz, (int) lanePos, forward, 1, effR, lineReach, targetY);
-                if (snakeExhausted || (beforeSize == 0 && !queue.isEmpty())) {
+                if (finalLane) {
+                    snakeExhausted = true;
+                    return;
+                }
+                if (beforeSize == 0 && !queue.isEmpty()) {
                     return;
                 }
             }
@@ -468,8 +503,10 @@ public final class RoutePlanner {
     }
 
     private int emitHorizontalSegment(Map<Long, MapCache.ChunkColors> cache, WorldBorder wb,
-                                      int x0, int x1, int laneZ, boolean leftToRight,
-                                      int outwardDir, int effR, int lineReach, int targetY) {
+                                      int x0, int x1, int laneZ, boolean defaultForward,
+                                      boolean pickNearest, int playerCx, int outwardDir,
+                                      int effR, int lineReach, int targetY) {
+        lastSegmentFinished = true;
         int clampedLaneZ = clampInt(laneZ, flyMinCz, flyMaxCz);
         int bandZ0 = Math.max(effMinCz, clampedLaneZ - lineReach);
         int bandZ1 = Math.min(effMaxCz, clampedLaneZ + lineReach);
@@ -488,6 +525,7 @@ public final class RoutePlanner {
             }
         }
         if (firstMissing == Integer.MAX_VALUE) {
+            segmentResumeActive = false;
             return steps;
         }
         for (int cx = x1; cx >= firstMissing; cx -= step) {
@@ -501,16 +539,31 @@ public final class RoutePlanner {
             lastMissing = firstMissing;
         }
 
-        int start = leftToRight ? firstMissing : lastMissing;
-        int end = leftToRight ? lastMissing : firstMissing;
-        int dir = end >= start ? 1 : -1;
+        boolean forward;
+        int start;
+        int end;
+        if (segmentResumeActive) {
+            forward = segmentForward;
+            end = forward ? lastMissing : firstMissing;
+            if ((forward && segmentResumePos > end) || (!forward && segmentResumePos < end)) {
+                segmentResumeActive = false;
+                return steps;
+            }
+            start = clampInt(segmentResumePos, firstMissing, lastMissing);
+        } else {
+            forward = pickNearest
+                    ? Math.abs(playerCx - firstMissing) <= Math.abs(playerCx - lastMissing)
+                    : defaultForward;
+            segmentForward = forward;
+            start = forward ? firstMissing : lastMissing;
+            end = forward ? lastMissing : firstMissing;
+        }
+
+        int dir = forward ? 1 : -1;
         int pos = start;
-        int emitted = 0;
-        int emptyRun = 0;
         while (true) {
             int frontierZ = findFrontierZ(cache, pos, bandZ0, bandZ1, outwardDir);
             if (frontierZ != Integer.MIN_VALUE) {
-                emptyRun = 0;
                 int targetLaneZ = clampInt(frontierZ + outwardDir * lineReach, flyMinCz, flyMaxCz);
                 long opt = optimizeWaypointIntoUnrecorded(cache, pos, frontierZ, effR);
                 int optX = MapCache.keyX(opt);
@@ -530,30 +583,33 @@ public final class RoutePlanner {
                 }
                 if (!isWaypointSwathCovered(cache, optX, optZ, effR)) {
                     addClampedChunkWaypoint(wb, optX, optZ, targetY);
-                    emitted++;
-                }
-            } else if (emitted > 0) {
-                emptyRun++;
-                if (emptyRun >= 4) {
-                    break;
                 }
             }
-            if (pos == end || queue.size() >= MAX_BUFFERED_POINTS) {
+            if (pos == end) {
+                segmentResumeActive = false;
+                lastSegmentFinished = true;
                 break;
             }
             int next = pos + dir * SEGMENT_STEP_CHUNKS;
             if ((dir > 0 && next >= end) || (dir < 0 && next <= end)) {
-                pos = end;
-            } else {
-                pos = next;
+                next = end;
             }
+            if (queue.size() >= MAX_BUFFERED_POINTS) {
+                segmentResumeActive = true;
+                segmentResumePos = next;
+                lastSegmentFinished = false;
+                break;
+            }
+            pos = next;
         }
         return steps;
     }
 
     private int emitVerticalSegment(Map<Long, MapCache.ChunkColors> cache, WorldBorder wb,
-                                    int z0, int z1, int laneX, boolean topToBottom,
-                                    int outwardDir, int effR, int lineReach, int targetY) {
+                                    int z0, int z1, int laneX, boolean defaultForward,
+                                    boolean pickNearest, int playerCz, int outwardDir,
+                                    int effR, int lineReach, int targetY) {
+        lastSegmentFinished = true;
         int clampedLaneX = clampInt(laneX, flyMinCx, flyMaxCx);
         int bandX0 = Math.max(effMinCx, clampedLaneX - lineReach);
         int bandX1 = Math.min(effMaxCx, clampedLaneX + lineReach);
@@ -572,6 +628,7 @@ public final class RoutePlanner {
             }
         }
         if (firstMissing == Integer.MAX_VALUE) {
+            segmentResumeActive = false;
             return steps;
         }
         for (int cz = z1; cz >= firstMissing; cz -= step) {
@@ -585,16 +642,31 @@ public final class RoutePlanner {
             lastMissing = firstMissing;
         }
 
-        int start = topToBottom ? firstMissing : lastMissing;
-        int end = topToBottom ? lastMissing : firstMissing;
-        int dir = end >= start ? 1 : -1;
+        boolean forward;
+        int start;
+        int end;
+        if (segmentResumeActive) {
+            forward = segmentForward;
+            end = forward ? lastMissing : firstMissing;
+            if ((forward && segmentResumePos > end) || (!forward && segmentResumePos < end)) {
+                segmentResumeActive = false;
+                return steps;
+            }
+            start = clampInt(segmentResumePos, firstMissing, lastMissing);
+        } else {
+            forward = pickNearest
+                    ? Math.abs(playerCz - firstMissing) <= Math.abs(playerCz - lastMissing)
+                    : defaultForward;
+            segmentForward = forward;
+            start = forward ? firstMissing : lastMissing;
+            end = forward ? lastMissing : firstMissing;
+        }
+
+        int dir = forward ? 1 : -1;
         int pos = start;
-        int emitted = 0;
-        int emptyRun = 0;
         while (true) {
             int frontierX = findFrontierX(cache, pos, bandX0, bandX1, outwardDir);
             if (frontierX != Integer.MIN_VALUE) {
-                emptyRun = 0;
                 int targetLaneX = clampInt(frontierX + outwardDir * lineReach, flyMinCx, flyMaxCx);
                 long opt = optimizeWaypointIntoUnrecorded(cache, frontierX, pos, effR);
                 int optX = MapCache.keyX(opt);
@@ -614,23 +686,24 @@ public final class RoutePlanner {
                 }
                 if (!isWaypointSwathCovered(cache, optX, optZ, effR)) {
                     addClampedChunkWaypoint(wb, optX, optZ, targetY);
-                    emitted++;
-                }
-            } else if (emitted > 0) {
-                emptyRun++;
-                if (emptyRun >= 4) {
-                    break;
                 }
             }
-            if (pos == end || queue.size() >= MAX_BUFFERED_POINTS) {
+            if (pos == end) {
+                segmentResumeActive = false;
+                lastSegmentFinished = true;
                 break;
             }
             int next = pos + dir * SEGMENT_STEP_CHUNKS;
             if ((dir > 0 && next >= end) || (dir < 0 && next <= end)) {
-                pos = end;
-            } else {
-                pos = next;
+                next = end;
             }
+            if (queue.size() >= MAX_BUFFERED_POINTS) {
+                segmentResumeActive = true;
+                segmentResumePos = next;
+                lastSegmentFinished = false;
+                break;
+            }
+            pos = next;
         }
         return steps;
     }
