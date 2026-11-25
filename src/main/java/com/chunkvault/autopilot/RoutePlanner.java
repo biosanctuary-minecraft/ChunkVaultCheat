@@ -258,19 +258,29 @@ public final class RoutePlanner {
                 || lastStructSalt != settings.autopilotEndCitySalt()
                 || lastStructType != settings.autopilotStructureType());
 
-        boolean needsRebuild = lastMode != mode
-                || lastEffR != effR
-                || lastOverlap != overlapChunks
-                || !dim.equals(lastDim)
-                || lastMinCx != AreaPlan.minCx()
-                || lastMaxCx != AreaPlan.maxCx()
-                || lastMinCz != AreaPlan.minCz()
-                || lastMaxCz != AreaPlan.maxCz()
-                || Math.abs(wb.getMinX() - lastBorderMinX) > 1.0
-                || Math.abs(wb.getMaxX() - lastBorderMaxX) > 1.0
-                || Math.abs(wb.getMinZ() - lastBorderMinZ) > 1.0
-                || Math.abs(wb.getMaxZ() - lastBorderMaxZ) > 1.0
-                || structChanged;
+        boolean needsRebuild;
+        if (mode == RouteMode.STRUCTURES) {
+            needsRebuild = lastMode != mode
+                    || !dim.equals(lastDim)
+                    || lastMinCx != AreaPlan.minCx()
+                    || lastMaxCx != AreaPlan.maxCx()
+                    || lastMinCz != AreaPlan.minCz()
+                    || lastMaxCz != AreaPlan.maxCz()
+                    || structChanged;
+        } else {
+            needsRebuild = lastMode != mode
+                    || lastEffR != effR
+                    || lastOverlap != overlapChunks
+                    || !dim.equals(lastDim)
+                    || lastMinCx != AreaPlan.minCx()
+                    || lastMaxCx != AreaPlan.maxCx()
+                    || lastMinCz != AreaPlan.minCz()
+                    || lastMaxCz != AreaPlan.maxCz()
+                    || Math.abs(wb.getMinX() - lastBorderMinX) > 1.0
+                    || Math.abs(wb.getMaxX() - lastBorderMaxX) > 1.0
+                    || Math.abs(wb.getMinZ() - lastBorderMinZ) > 1.0
+                    || Math.abs(wb.getMaxZ() - lastBorderMaxZ) > 1.0;
+        }
 
         if (needsRebuild) {
             rebuildState(dim, effR, stride, wb, px, pz);
@@ -425,7 +435,7 @@ public final class RoutePlanner {
                     settings.autopilotStructureSeed(),
                     settings.autopilotEndCitySalt(),
                     dim,
-                    effMinCx, effMaxCx, effMinCz, effMaxCz,
+                    AreaPlan.minCx(), AreaPlan.maxCx(), AreaPlan.minCz(), AreaPlan.maxCz(),
                     settings.autopilotStructureType());
             if (found == null) {
                 waitingForStructures = true;
