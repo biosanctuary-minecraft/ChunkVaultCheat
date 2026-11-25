@@ -1,6 +1,7 @@
 package com.chunkvault.gui;
 
 import com.chunkvault.ChunkVaultClient;
+import com.chunkvault.autopilot.SeedStructureLocator;
 import com.chunkvault.Lang;
 import com.chunkvault.save.ContainerDatabase;
 import com.chunkvault.state.AutoRecord;
@@ -80,6 +81,8 @@ public class SettingsScreen extends Screen {
     private String seedText;
     private EditBox structSeedBox;
     private String structSeedText;
+    private EditBox structSaltBox;
+    private String structSaltText;
     private List<ChunkVaultClient.HotkeyEntry> hotkeyEntries = List.of();
     private KeyMapping listening;
 
@@ -115,6 +118,7 @@ public class SettingsScreen extends Screen {
         ChunkVaultSettings cur = ChunkVaultSettings.get();
         this.seedText = Long.toString(cur.seed());
         this.structSeedText = cur.autopilotStructureSeedSet() ? Long.toString(cur.autopilotStructureSeed()) : "";
+        this.structSaltText = Integer.toString(cur.autopilotEndCitySalt());
     }
 
     @Override
@@ -147,6 +151,14 @@ public class SettingsScreen extends Screen {
         structSeedBox.setVisible(activeTab == TAB_AUTOPILOT);
         this.addRenderableWidget(structSeedBox);
 
+        structSaltBox = new EditBox(this.font, copyX0 - 4 - STRUCT_SEED_W, listY0 + 21 * ROW_H + 4, STRUCT_SEED_W, 19, Lang.c("autopilot.set.struct_salt_box"));
+        structSaltBox.setMaxLength(12);
+        structSaltBox.setValue(structSaltText == null ? Integer.toString(SeedStructureLocator.DEFAULT_END_CITY_SALT) : structSaltText);
+        structSaltBox.setHint(Lang.c("autopilot.set.struct_salt_box"));
+        structSaltBox.setResponder(s -> structSaltText = s);
+        structSaltBox.setVisible(activeTab == TAB_AUTOPILOT);
+        this.addRenderableWidget(structSaltBox);
+
         doneY0 = this.height - 32;
         doneY1 = doneY0 + 22;
         int half = (panelW - 8) / 2;
@@ -161,7 +173,7 @@ public class SettingsScreen extends Screen {
             case TAB_RECORDING -> 6;
             case TAB_WORLD -> 3;
             case TAB_MINIMAP -> 6 + HUD_ITEMS.length;
-            case TAB_AUTOPILOT -> 22;
+            case TAB_AUTOPILOT -> 23;
             case TAB_HOTKEYS -> hotkeyEntries.size();
             default -> 0;
         };
@@ -211,6 +223,7 @@ public class SettingsScreen extends Screen {
             applySeed();
         } else if (activeTab == TAB_AUTOPILOT) {
             applyStructureSeed();
+            applyStructureSalt();
         }
         activeTab = tab;
         lastTab = tab;
@@ -224,6 +237,10 @@ public class SettingsScreen extends Screen {
         if (structSeedBox != null) {
             structSeedBox.setFocused(false);
             structSeedBox.setVisible(activeTab == TAB_AUTOPILOT);
+        }
+        if (structSaltBox != null) {
+            structSaltBox.setFocused(false);
+            structSaltBox.setVisible(activeTab == TAB_AUTOPILOT);
         }
     }
 
@@ -251,6 +268,22 @@ public class SettingsScreen extends Screen {
         try {
             long val = Long.parseLong(text);
             ChunkVaultSettings.get().setAutopilotStructureSeed(val);
+        } catch (NumberFormatException ignored) {
+        }
+    }
+
+    private void applyStructureSalt() {
+        if (structSaltBox != null) {
+            structSaltText = structSaltBox.getValue();
+        }
+        String text = structSaltText == null ? "" : structSaltText.trim();
+        if (text.isEmpty()) {
+            ChunkVaultSettings.get().setAutopilotEndCitySalt(SeedStructureLocator.DEFAULT_END_CITY_SALT);
+            return;
+        }
+        try {
+            int val = Integer.parseInt(text);
+            ChunkVaultSettings.get().setAutopilotEndCitySalt(val);
         } catch (NumberFormatException ignored) {
         }
     }
@@ -332,6 +365,7 @@ public class SettingsScreen extends Screen {
         listening = null;
         applySeed();
         applyStructureSeed();
+        applyStructureSalt();
         if (parent != null) {
             Minecraft.getInstance().setScreenAndShow(parent);
         } else {
@@ -383,6 +417,20 @@ public class SettingsScreen extends Screen {
             } else {
                 structSeedBox.setVisible(false);
                 structSeedBox.active = false;
+            }
+        }
+        if (structSaltBox != null) {
+            if (activeTab == TAB_AUTOPILOT) {
+                int sy = listY0 + 21 * ROW_H - scroll + 4;
+                boolean vis = sy >= listY0 && sy + 19 <= listY1;
+                int copyX0 = contentRight - 6 - STRUCT_COPY_W;
+                structSaltBox.setX(copyX0 - 4 - STRUCT_SEED_W);
+                structSaltBox.setY(sy);
+                structSaltBox.setVisible(vis);
+                structSaltBox.active = vis;
+            } else {
+                structSaltBox.setVisible(false);
+                structSaltBox.active = false;
             }
         }
 
@@ -638,7 +686,9 @@ public class SettingsScreen extends Screen {
 
         drawStructureSeedRow(g, 20, contentRight, mouseX, mouseY);
 
-        drawToggleRow(g, 21, contentRight, mouseX, mouseY, 0xFFFF55FF,
+        drawStructureSaltRow(g, 21, contentRight, mouseX, mouseY);
+
+        drawToggleRow(g, 22, contentRight, mouseX, mouseY, 0xFFFF55FF,
                 Lang.s("autopilot.set.show_structures"), Lang.s("autopilot.set.show_structures.desc"),
                 s.autopilotShowStructuresOnMap() ? Lang.s("common.on") : Lang.s("common.off"),
                 s.autopilotShowStructuresOnMap(), true);
@@ -846,6 +896,26 @@ public class SettingsScreen extends Screen {
         g.fill(copyX0, by0, copyX1, by1, hover ? 0xFFFFFFFF : 0xFF7A6028);
         g.fill(copyX0 + 1, by0 + 1, copyX1 - 1, by1 - 1, hover ? 0xFF7A5618 : 0xFF4A3614);
         g.centeredText(this.font, Lang.s("autopilot.set.struct_seed_copy"), (copyX0 + copyX1) / 2, by0 + 5, 0xFFFFE090);
+    }
+
+    private void drawStructureSaltRow(GuiGraphicsExtractor g, int idx, int contentRight, int mouseX, int mouseY) {
+        int ry0 = listY0 + idx * ROW_H - scroll;
+        int ry1 = ry0 + ROW_H;
+        if (ry1 <= listY0 || ry0 >= listY1) {
+            return;
+        }
+        int copyX1 = contentRight - 6;
+        int copyX0 = copyX1 - STRUCT_COPY_W;
+        int limitX = copyX0 - 4 - STRUCT_SEED_W;
+        drawRowBase(g, idx, contentRight, mouseX, mouseY, 0xFFFFD040,
+                Lang.s("autopilot.set.struct_salt"), Lang.s("autopilot.set.struct_salt.desc"), limitX, true);
+        int by0 = ry0 + 4;
+        int by1 = ry1 - 5;
+        boolean hover = mouseX >= copyX0 && mouseX < copyX1
+                && mouseY >= Math.max(listY0, by0) && mouseY < Math.min(listY1, by1);
+        g.fill(copyX0, by0, copyX1, by1, hover ? 0xFFFFFFFF : 0xFF7A6028);
+        g.fill(copyX0 + 1, by0 + 1, copyX1 - 1, by1 - 1, hover ? 0xFF7A5618 : 0xFF4A3614);
+        g.centeredText(this.font, Lang.s("autopilot.set.struct_salt_reset"), (copyX0 + copyX1) / 2, by0 + 5, 0xFFFFE090);
     }
 
     private void drawActionRow(GuiGraphicsExtractor g, int idx, int contentRight, int mouseX, int mouseY,
@@ -1117,7 +1187,22 @@ public class SettingsScreen extends Screen {
                             }
                             return super.mouseClicked(event, isDoubleClick);
                         }
-                        case 21 -> { UiSound.click(); s.setAutopilotShowStructuresOnMap(!s.autopilotShowStructuresOnMap()); return true; }
+                        case 21 -> {
+                            int copyX1 = contentRight - 6;
+                            int copyX0 = copyX1 - STRUCT_COPY_W;
+                            if (mx >= copyX0 && mx < copyX1) {
+                                UiSound.click();
+                                String val = Integer.toString(SeedStructureLocator.DEFAULT_END_CITY_SALT);
+                                structSaltText = val;
+                                if (structSaltBox != null) {
+                                    structSaltBox.setValue(val);
+                                }
+                                s.setAutopilotEndCitySalt(SeedStructureLocator.DEFAULT_END_CITY_SALT);
+                                return true;
+                            }
+                            return super.mouseClicked(event, isDoubleClick);
+                        }
+                        case 22 -> { UiSound.click(); s.setAutopilotShowStructuresOnMap(!s.autopilotShowStructuresOnMap()); return true; }
                         default -> {}
                     }
                 }
