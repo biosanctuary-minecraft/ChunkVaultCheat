@@ -16,6 +16,7 @@ import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.core.BlockPos;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.animal.happyghast.HappyGhast;
 
@@ -58,9 +59,40 @@ public final class AreaHudOverlay {
 
         String curDim = mc.level.dimension().identifier().toString();
         boolean sameDim = curDim.equals(AreaPlan.dimension());
+        ChunkVaultSettings settings = ChunkVaultSettings.get();
+        GhastAutopilot auto = GhastAutopilot.get();
+        GhastAutopilot.State st = auto.state();
+        RoutePlanner planner = RoutePlanner.get();
+        boolean structMode = settings.autopilotRouteMode() == RouteMode.STRUCTURES
+                && sameDim && "minecraft:the_end".equals(curDim);
+
+        if (structMode && settings.autopilotStructureSeedSet()) {
+            planner.ensureStructureRoute(mc, mc.level, mc.player.getX(), mc.player.getZ(), settings.autopilotTargetY(curDim));
+        }
+
+        boolean structHasTargets = structMode && planner.structuresTotal() > 0;
+        int sVis = structHasTargets ? planner.structuresVisited() : 0;
+        int sTot = structHasTargets ? planner.structuresTotal() : 0;
+        boolean structDone = structHasTargets && sVis >= sTot;
+
         String navLine;
         int navColor;
-        if (done) {
+        if (structHasTargets) {
+            BlockPos nextTarget = auto.currentTarget() != null ? auto.currentTarget() : planner.peekNextTarget();
+            if (structDone || nextTarget == null) {
+                navLine = Lang.s("hud.area_all_saved");
+                navColor = 0xFF70FF90;
+            } else {
+                double targetX = nextTarget.getX() + 0.5;
+                double targetZ = nextTarget.getZ() + 0.5;
+                double dx = targetX - mc.player.getX();
+                double dz = targetZ - mc.player.getZ();
+                int dist = (int) Math.round(Math.hypot(dx, dz));
+                String arrow = relativeArrow(dx, dz, mc.player.getYRot());
+                navLine = arrow + " " + Lang.s("hud.area_nearest", dist, nextTarget.getX(), nextTarget.getZ());
+                navColor = 0xFFFF88FF;
+            }
+        } else if (done) {
             navLine = Lang.s("hud.area_all_saved");
             navColor = 0xFF70FF90;
         } else if (!sameDim) {
@@ -80,32 +112,26 @@ public final class AreaHudOverlay {
             navColor = 0xFF9AA0B0;
         }
 
-        ChunkVaultSettings settings = ChunkVaultSettings.get();
-        GhastAutopilot auto = GhastAutopilot.get();
-        GhastAutopilot.State st = auto.state();
-        RoutePlanner planner = RoutePlanner.get();
-        boolean structMode = settings.autopilotRouteMode() == RouteMode.STRUCTURES
-                && sameDim && "minecraft:the_end".equals(curDim);
-
         String etaLine = "";
         int etaColor = 0xFF8C94A6;
         if (structMode && planner.isWaitingForStructures()) {
             etaLine = Lang.s("autopilot.structures.scanning");
             etaColor = 0xFFFFD070;
-        } else if (structMode && planner.structuresTotal() > 0) {
-            int sVis = planner.structuresVisited();
-            int sTot = planner.structuresTotal();
+        } else if (structHasTargets) {
             double sPct = (sVis * 100.0) / sTot;
             String sPctText = String.format(Locale.ROOT, "%.1f%%", sPct);
             double remDist = planner.remainingStructureDistance(mc.player.getX(), mc.player.getZ());
-            long remMeters = Math.round(remDist);
-            double spd = auto.smoothedSpeedBps();
-            long sEtaSec = (auto.isActive() && spd > 0.5 && remDist > 1.0) ? Math.round(remDist / spd) : -1L;
-            String sEtaText = remDist <= 1.0 ? "0s" : AreaEtaTracker.formatEta(sEtaSec);
+            String distText = formatDist(remDist);
+            double spd = AreaEtaTracker.activeSpeed();
+            if (spd < 0.3) {
+                spd = auto.smoothedSpeedBps();
+            }
+            long sEtaSec = (spd >= 0.3 && remDist > 1.0) ? Math.round(remDist / spd) : -1L;
+            String sEtaText = remDist <= 1.0 ? Lang.s("hud.eta_s", 0) : AreaEtaTracker.formatEta(sEtaSec);
             String key = settings.autopilotStructureType() == StructureTargetType.END_SHIPS
                     ? "hud.structures_eta" : "hud.structures_eta_cities";
-            etaLine = Lang.s(key, sVis, sTot, sPctText, remMeters, sEtaText);
-            etaColor = 0xFFFF88FF;
+            etaLine = Lang.s(key, sVis, sTot, sPctText, distText, sEtaText);
+            etaColor = structDone ? 0xFF70FF90 : 0xFFFF88FF;
         } else if (!done && sameDim) {
             long etaSec = AreaEtaTracker.estimateEtaSeconds(prog);
             String etaText = AreaEtaTracker.formatEta(etaSec);
@@ -181,9 +207,13 @@ public final class AreaHudOverlay {
         int barY0 = y0 + 18;
         int barY1 = barY0 + 5;
         g.fill(barX0, barY0, barX1, barY1, 0xFF0E1015);
-        int fillW = (int) Math.round((barX1 - barX0) * Math.max(0.0, Math.min(1.0, prog.percent() / 100.0)));
+        double barRatio = structHasTargets ? ((double) sVis / sTot) : (prog.percent() / 100.0);
+        int fillW = (int) Math.round((barX1 - barX0) * Math.max(0.0, Math.min(1.0, barRatio)));
         if (fillW > 0) {
-            g.fill(barX0, barY0, barX0 + fillW, barY1, done ? 0xFF70FF90 : 0xFF38D8FF);
+            int barColor = structHasTargets
+                    ? (structDone ? 0xFF70FF90 : 0xFFFF66FF)
+                    : (done ? 0xFF70FF90 : 0xFF38D8FF);
+            g.fill(barX0, barY0, barX0 + fillW, barY1, barColor);
         }
 
         g.text(font, statsLine, x0 + 8, y0 + 27, 0xFFCCCCCC, true);
@@ -209,6 +239,13 @@ public final class AreaHudOverlay {
         }
         int sector = (int) Math.round(rel / 45.0) & 7;
         return ARROWS[sector];
+    }
+
+    private static String formatDist(double meters) {
+        if (meters < 1000.0) {
+            return Lang.s("hud.dist_m", Math.round(meters));
+        }
+        return Lang.s("hud.dist_km", String.format(Locale.ROOT, "%.1f", meters / 1000.0));
     }
 
     private static String shortDim(String dim) {
