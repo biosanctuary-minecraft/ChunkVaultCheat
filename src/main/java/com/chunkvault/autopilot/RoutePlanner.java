@@ -35,6 +35,7 @@ public final class RoutePlanner {
     private int lastMinCz;
     private int lastMaxCz;
     private int lastEffR;
+    private int peakMeasuredR;
     private int lastStride = 4;
     private int lastOverlap = -1;
     private RouteMode lastMode;
@@ -115,6 +116,7 @@ public final class RoutePlanner {
         snakeExhausted = false;
         lastMode = null;
         lastEffR = 0;
+        peakMeasuredR = 0;
         lastOverlap = -1;
         lastDim = "";
         activePhase = mode;
@@ -154,9 +156,7 @@ public final class RoutePlanner {
     }
 
     private int computeReach(int effR) {
-        int byOverlap = Math.max(1, effR - overlapChunks);
-        int byDiag = Math.max(1, effR - 1);
-        return Math.min(byOverlap, byDiag);
+        return Math.max(1, effR - overlapChunks);
     }
 
     private static boolean isChunkLoaded(ClientLevel level, int cx, int cz) {
@@ -181,7 +181,7 @@ public final class RoutePlanner {
         while (e < 32 && isChunkLoaded(level, pcx + e + 1, pcz)) {
             e++;
         }
-        return Math.min(Math.min(n, s), Math.min(w, e));
+        return Math.max(Math.min(n, s), Math.min(w, e));
     }
 
     public synchronized BlockPos currentTarget(Minecraft mc, ClientLevel level, double px, double pz, int targetY) {
@@ -202,8 +202,14 @@ public final class RoutePlanner {
         lastTargetY = targetY;
         int pcxNow = (int) Math.floor(px / 16.0);
         int pczNow = (int) Math.floor(pz / 16.0);
+        if (!dim.equals(lastDim)) {
+            peakMeasuredR = 0;
+        }
         int measuredR = measureLoadedRadius(level, pcxNow, pczNow);
-        int effR = Math.max(Math.max(2, mc.options.getEffectiveRenderDistance()), measuredR);
+        if (measuredR > peakMeasuredR) {
+            peakMeasuredR = measuredR;
+        }
+        int effR = Math.max(Math.max(2, mc.options.getEffectiveRenderDistance()), peakMeasuredR);
         int stride = Math.max(2, effR * 2 - overlapChunks);
         WorldBorder wb = level.getWorldBorder();
 
@@ -523,31 +529,37 @@ public final class RoutePlanner {
             lastMissing = firstMissing;
         }
 
-        int shift = Math.max(1, effR - Math.max(1, overlapChunks));
         int start = leftToRight ? firstMissing : lastMissing;
         int end = leftToRight ? lastMissing : firstMissing;
         int dir = end >= start ? 1 : -1;
         int pos = start;
+        int emitted = 0;
+        int emptyRun = 0;
         while (true) {
             int frontierZ = findFrontierZ(cache, pos, bandZ0, bandZ1, outwardDir);
             if (frontierZ != Integer.MIN_VALUE) {
-                int targetLaneZ = clampInt(frontierZ + outwardDir * shift, flyMinCz, flyMaxCz);
+                emptyRun = 0;
+                int targetLaneZ = clampInt(frontierZ + outwardDir * reach, flyMinCz, flyMaxCz);
                 long opt = optimizeWaypointIntoUnrecorded(cache, pos, frontierZ, effR);
                 int optX = MapCache.keyX(opt);
                 int optZ = (int) opt;
-                if (Math.abs(targetLaneZ - frontierZ) <= reach) {
-                    int shiftedX = clampInt(pos, flyMinCx, flyMaxCx);
-                    if (Math.abs(shiftedX - pos) <= reach) {
-                        int optScore = countMissingInSwath(cache, optX, optZ, effR);
-                        int shiftScore = countMissingInSwath(cache, shiftedX, targetLaneZ, effR);
-                        if (shiftScore > optScore) {
-                            optX = shiftedX;
-                            optZ = targetLaneZ;
-                        }
+                int shiftedX = clampInt(pos, flyMinCx, flyMaxCx);
+                if (Math.abs(targetLaneZ - frontierZ) <= reach && Math.abs(shiftedX - pos) <= reach) {
+                    int optScore = countMissingInSwath(cache, optX, optZ, effR);
+                    int shiftScore = countMissingInSwath(cache, shiftedX, targetLaneZ, effR);
+                    if (shiftScore >= optScore) {
+                        optX = shiftedX;
+                        optZ = targetLaneZ;
                     }
                 }
                 if (!isWaypointSwathCovered(cache, optX, optZ, effR)) {
                     addClampedChunkWaypoint(wb, optX, optZ, targetY);
+                    emitted++;
+                }
+            } else if (emitted > 0) {
+                emptyRun++;
+                if (emptyRun >= 4) {
+                    break;
                 }
             }
             if (pos == end || queue.size() >= MAX_BUFFERED_POINTS) {
@@ -597,31 +609,37 @@ public final class RoutePlanner {
             lastMissing = firstMissing;
         }
 
-        int shift = Math.max(1, effR - Math.max(1, overlapChunks));
         int start = topToBottom ? firstMissing : lastMissing;
         int end = topToBottom ? lastMissing : firstMissing;
         int dir = end >= start ? 1 : -1;
         int pos = start;
+        int emitted = 0;
+        int emptyRun = 0;
         while (true) {
             int frontierX = findFrontierX(cache, pos, bandX0, bandX1, outwardDir);
             if (frontierX != Integer.MIN_VALUE) {
-                int targetLaneX = clampInt(frontierX + outwardDir * shift, flyMinCx, flyMaxCx);
+                emptyRun = 0;
+                int targetLaneX = clampInt(frontierX + outwardDir * reach, flyMinCx, flyMaxCx);
                 long opt = optimizeWaypointIntoUnrecorded(cache, frontierX, pos, effR);
                 int optX = MapCache.keyX(opt);
                 int optZ = (int) opt;
-                if (Math.abs(targetLaneX - frontierX) <= reach) {
-                    int shiftedZ = clampInt(pos, flyMinCz, flyMaxCz);
-                    if (Math.abs(shiftedZ - pos) <= reach) {
-                        int optScore = countMissingInSwath(cache, optX, optZ, effR);
-                        int shiftScore = countMissingInSwath(cache, targetLaneX, shiftedZ, effR);
-                        if (shiftScore > optScore) {
-                            optX = targetLaneX;
-                            optZ = shiftedZ;
-                        }
+                int shiftedZ = clampInt(pos, flyMinCz, flyMaxCz);
+                if (Math.abs(targetLaneX - frontierX) <= reach && Math.abs(shiftedZ - pos) <= reach) {
+                    int optScore = countMissingInSwath(cache, optX, optZ, effR);
+                    int shiftScore = countMissingInSwath(cache, targetLaneX, shiftedZ, effR);
+                    if (shiftScore >= optScore) {
+                        optX = targetLaneX;
+                        optZ = shiftedZ;
                     }
                 }
                 if (!isWaypointSwathCovered(cache, optX, optZ, effR)) {
                     addClampedChunkWaypoint(wb, optX, optZ, targetY);
+                    emitted++;
+                }
+            } else if (emitted > 0) {
+                emptyRun++;
+                if (emptyRun >= 4) {
+                    break;
                 }
             }
             if (pos == end || queue.size() >= MAX_BUFFERED_POINTS) {
