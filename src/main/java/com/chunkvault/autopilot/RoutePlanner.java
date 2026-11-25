@@ -210,7 +210,7 @@ public final class RoutePlanner {
             peakMeasuredR = measuredR;
         }
         int effR = Math.max(Math.max(2, mc.options.getEffectiveRenderDistance()), peakMeasuredR);
-        int stride = Math.max(2, effR * 2 - overlapChunks);
+        int stride = Math.max(2, effR * 2 + 1 - overlapChunks);
         WorldBorder wb = level.getWorldBorder();
 
         boolean needsRebuild = lastMode != mode
