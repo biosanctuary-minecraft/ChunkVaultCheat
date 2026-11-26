@@ -457,6 +457,8 @@
   "chunkvault.autopilot.elytra.need_elytra": "Сначала наденьте элитры в слот нагрудника.",
   "chunkvault.autopilot.elytra.low_durability": "Прочность элитр слишком низкая для запуска автопилота.",
   "chunkvault.autopilot.elytra.need_air": "Подпрыгните в воздух / взлетите на элитрах, затем нажмите AUTO.",
+  "chunkvault.autopilot.elytra.takeoff_blocked": "Над вами недостаточно свободного места для взлёта (нужно открытое небо).",
+  "chunkvault.autopilot.elytra.takeoff_failed": "Не удалось взлететь на элитрах.",
   "chunkvault.autopilot.elytra.started": "Элитработ запущен: %s (высота Y=%s)",
   "chunkvault.autopilot.elytra.stopped": "Элитработ остановлен.",
   "chunkvault.autopilot.elytra.mode.rockets": "Ракеты",
