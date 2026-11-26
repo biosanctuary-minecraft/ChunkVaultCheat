@@ -18,6 +18,7 @@ public final class RoutePlanner {
 
     public static final double BORDER_MARGIN = 8.0;
     private static final double REACH_DIST_SQ = 10.0 * 10.0;
+    private static final double ELYTRA_REACH_DIST_SQ = 28.0 * 28.0;
     private static final int MAX_BUFFERED_POINTS = 64;
     private static final int SEGMENT_STEP_CHUNKS = 8;
     private static final int MAX_SCAN_STEPS_PER_BUILD = 24000;
@@ -304,7 +305,8 @@ public final class RoutePlanner {
             BlockPos wp = queue.get(cursor);
             double dx = wp.getX() + 0.5 - px;
             double dz = wp.getZ() + 0.5 - pz;
-            if (dx * dx + dz * dz <= REACH_DIST_SQ) {
+            double reachSq = ElytraAutopilot.get().isActive() ? ELYTRA_REACH_DIST_SQ : REACH_DIST_SQ;
+            if (dx * dx + dz * dz <= reachSq) {
                 cursor++;
                 continue;
             }
@@ -451,7 +453,8 @@ public final class RoutePlanner {
             BlockPos wp = queue.get(cursor);
             double dx = wp.getX() + 0.5 - px;
             double dz = wp.getZ() + 0.5 - pz;
-            if (dx * dx + dz * dz <= REACH_DIST_SQ) {
+            double reachSq = ElytraAutopilot.get().isActive() ? ELYTRA_REACH_DIST_SQ : REACH_DIST_SQ;
+            if (dx * dx + dz * dz <= reachSq) {
                 cursor++;
                 continue;
             }
