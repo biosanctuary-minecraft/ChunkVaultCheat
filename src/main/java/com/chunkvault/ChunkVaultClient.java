@@ -4,6 +4,7 @@ import com.chunkvault.autopilot.GhastAutopilot;
 import com.chunkvault.autopilot.RouteMode;
 import com.chunkvault.autopilot.SafetyMonitor;
 import com.chunkvault.gui.AreaHudOverlay;
+import com.chunkvault.gui.CenterToastOverlay;
 import com.chunkvault.gui.AreaInputScreen;
 import com.chunkvault.gui.ContainerDatabaseScreen;
 import com.chunkvault.gui.ExplorerScreen;
@@ -197,6 +198,7 @@ public class ChunkVaultClient implements ClientModInitializer {
 
         AreaHudOverlay.register();
         MinimapOverlay.register();
+        CenterToastOverlay.register();
 
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
             Runnable cleanup = () -> {
@@ -206,6 +208,7 @@ public class ChunkVaultClient implements ClientModInitializer {
                 GhastAutopilot.get().onDisconnect();
                 SafetyMonitor.get().onDisconnect();
                 UiInputGuard.clear();
+                CenterToastOverlay.clear();
                 if (RecordingState.get().isActive()) {
                     stopRecordingSync();
                 } else {
@@ -331,7 +334,7 @@ public class ChunkVaultClient implements ClientModInitializer {
             if (tickCounter % 10 == 0 && RecordingState.get().isActive()) {
                 AreaPlan.checkAutoStop();
             }
-            if (tickCounter % 20 == 0 && RecordingState.get().isActive()) {
+            if (tickCounter % 5 == 0 && RecordingState.get().isActive()) {
                 var manager = RecordingState.get().saveManager();
                 var level = Minecraft.getInstance().level;
                 if (manager != null && level != null) {
