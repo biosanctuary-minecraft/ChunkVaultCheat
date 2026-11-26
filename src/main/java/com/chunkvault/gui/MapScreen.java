@@ -6,6 +6,7 @@ import com.chunkvault.autopilot.ElytraAutopilot;
 import com.chunkvault.autopilot.GhastAutopilot;
 import com.chunkvault.autopilot.RoutePlanner;
 import com.chunkvault.autopilot.SeedStructureLocator;
+import com.chunkvault.autopilot.StructureTargetType;
 import com.chunkvault.Lang;
 import com.chunkvault.save.ContainerDatabase;
 import com.chunkvault.save.MapPngExporter;
@@ -658,7 +659,7 @@ public class MapScreen extends Screen {
         hoveredStructureVisited = false;
         if (hasProject && ChunkVaultSettings.get().autopilotShowStructuresOnMap()
                 && ChunkVaultSettings.get().autopilotStructureSeedSet()
-                && "minecraft:the_end".equals(dimensionId)) {
+                && ChunkVaultSettings.get().autopilotStructureType().requiredDimension().equals(dimensionId)) {
             drawPredictedStructures(g, cache, dimensionId, mapCX, mapCY, minCx, maxCx, minCz, maxCz, mouseX, mouseY, inMap);
         }
         drawArrow(g, pcx, pcy, -Math.sin(yaw), Math.cos(yaw), 3.2 * dev + 5.0);
@@ -861,7 +862,9 @@ public class MapScreen extends Screen {
         } else if (hoveredPin != null) {
             drawPinTooltip(g, hoveredPin, mouseX, mouseY);
         } else if (hoveredStructure != null) {
-            String title = Lang.s(hoveredStructure.hasShip() ? "autopilot.struct.tip.ship" : "autopilot.struct.tip.city");
+            String title = Lang.s(hoveredStructure.type() == StructureTargetType.STRONGHOLDS
+                    ? "autopilot.struct.tip.stronghold"
+                    : (hoveredStructure.hasShip() ? "autopilot.struct.tip.ship" : "autopilot.struct.tip.city"));
             String stLabel = Lang.s(hoveredStructureVisited ? "autopilot.struct.visited" : "autopilot.struct.unvisited");
             String coordsLine = "X:" + hoveredStructure.blockX() + "  Z:" + hoveredStructure.blockZ() + "  •  " + stLabel;
             int titleCol = hoveredStructureVisited ? 0xFF70E090 : 0xFFFF77FF;
