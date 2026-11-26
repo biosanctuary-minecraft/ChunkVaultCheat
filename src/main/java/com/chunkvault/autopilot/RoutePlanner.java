@@ -29,6 +29,13 @@ public final class RoutePlanner {
      * 1 = старое поведение (любая дырка считается).
      */
     private static final int MIN_MISSING_PER_LINE = 3;
+    /**
+     * Snake + элитры: если до ближайшей точки полосы далеко, бот целится не прямо в неё
+     * (это диагональ поверх старых чанков), а в точку на Z полосы на LEAD_IN_BLOCKS впереди.
+     * Так он быстро выходит на полосу и летит по ней встык.
+     */
+    private static final double LEAD_IN_BLOCKS = 256.0;
+    private static final double LEAD_IN_LATERAL_TOL = 24.0;
 
     private static final RoutePlanner INSTANCE = new RoutePlanner();
 
@@ -324,7 +331,7 @@ public final class RoutePlanner {
                 cursor++;
                 continue;
             }
-            return new BlockPos(wp.getX(), targetY, wp.getZ());
+            return approachTarget(wp, px, pz, targetY);
         }
 
         queue.clear();
@@ -334,10 +341,32 @@ public final class RoutePlanner {
         if (cursor < queue.size()) {
             completed = false;
             BlockPos wp = queue.get(cursor);
-            return new BlockPos(wp.getX(), targetY, wp.getZ());
+            return approachTarget(wp, px, pz, targetY);
         }
         completed = true;
         return null;
+    }
+
+    private BlockPos approachTarget(BlockPos wp, double px, double pz, int targetY) {
+        if (mode == RouteMode.SNAKE && activePhase == RouteMode.SNAKE
+                && ElytraAutopilot.get().isActive()) {
+            double wx = wp.getX() + 0.5;
+            double wz = wp.getZ() + 0.5;
+            if (snakeAlongX) {
+                double along = wx - px;
+                if (Math.abs(along) > LEAD_IN_BLOCKS * 2.0 && Math.abs(wz - pz) > LEAD_IN_LATERAL_TOL) {
+                    int tx = (int) Math.round(px + Math.signum(along) * LEAD_IN_BLOCKS);
+                    return new BlockPos(tx, targetY, wp.getZ());
+                }
+            } else {
+                double along = wz - pz;
+                if (Math.abs(along) > LEAD_IN_BLOCKS * 2.0 && Math.abs(wx - px) > LEAD_IN_LATERAL_TOL) {
+                    int tz = (int) Math.round(pz + Math.signum(along) * LEAD_IN_BLOCKS);
+                    return new BlockPos(wp.getX(), targetY, tz);
+                }
+            }
+        }
+        return new BlockPos(wp.getX(), targetY, wp.getZ());
     }
 
     public synchronized List<BlockPos> previewWaypoints(int maxCount) {
