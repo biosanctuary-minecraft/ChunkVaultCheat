@@ -1,6 +1,7 @@
 package com.chunkvault.gui;
 
 import com.chunkvault.Lang;
+import com.chunkvault.autopilot.ElytraAutopilot;
 import com.chunkvault.autopilot.GhastAutopilot;
 import com.chunkvault.autopilot.RouteMode;
 import com.chunkvault.autopilot.RoutePlanner;
@@ -63,6 +64,8 @@ public final class AreaHudOverlay {
         ChunkVaultSettings settings = ChunkVaultSettings.get();
         GhastAutopilot auto = GhastAutopilot.get();
         GhastAutopilot.State st = auto.state();
+        ElytraAutopilot elytra = ElytraAutopilot.get();
+        ElytraAutopilot.State est = elytra.state();
         RoutePlanner planner = RoutePlanner.get();
         boolean structMode = settings.autopilotRouteMode() == RouteMode.STRUCTURES
                 && sameDim && "minecraft:the_end".equals(curDim);
@@ -79,7 +82,7 @@ public final class AreaHudOverlay {
         String navLine;
         int navColor;
         if (structHasTargets) {
-            BlockPos nextTarget = auto.currentTarget() != null ? auto.currentTarget() : planner.peekNextTarget();
+            BlockPos nextTarget = auto.currentTarget() != null ? auto.currentTarget() : (elytra.currentTarget() != null ? elytra.currentTarget() : planner.peekNextTarget());
             if (structDone || nextTarget == null) {
                 navLine = Lang.s("hud.area_all_saved");
                 navColor = 0xFF70FF90;
@@ -126,7 +129,7 @@ public final class AreaHudOverlay {
             String distText = formatDist(remDist);
             double spd = AreaEtaTracker.activeSpeed();
             if (spd < 0.3) {
-                spd = auto.smoothedSpeedBps();
+                spd = auto.isActive() ? auto.smoothedSpeedBps() : elytra.smoothedSpeedBps();
             }
             long sEtaSec = (spd >= 0.3 && remDist > 1.0) ? Math.round(remDist / spd) : -1L;
             String sEtaText = remDist <= 1.0 ? Lang.s("hud.eta_s", 0) : AreaEtaTracker.formatEta(sEtaSec);
@@ -144,7 +147,31 @@ public final class AreaHudOverlay {
 
         String autoLine = "";
         int autoColor = 0xFF70FF90;
-        if (st == GhastAutopilot.State.PAUSED_ALERT) {
+        if (est == ElytraAutopilot.State.PAUSED_ALERT) {
+            autoLine = "ELYTRA PAUSED: " + elytra.alertReason();
+            autoColor = 0xFFFF6060;
+        } else if (elytra.isActive()) {
+            StringBuilder sb = new StringBuilder();
+            if (est == ElytraAutopilot.State.EMERGENCY_LAND) {
+                sb.append("ELYTRA: LANDING…");
+                autoColor = 0xFFFF6060;
+            } else if (est == ElytraAutopilot.State.ORBIT_WAIT) {
+                sb.append(planner.isWaitingForStructures() ? "ELYTRA: SCANNING…" : "ELYTRA: ORBIT…");
+                autoColor = 0xFFFFD070;
+            } else {
+                String modeName = RoutePlanner.get().activePhase().name();
+                int targetY = ChunkVaultSettings.get().autopilotTargetY(curDim);
+                sb.append("ELYTRA: ").append(modeName).append(" • Y:").append(targetY);
+                autoColor = est == ElytraAutopilot.State.AVOIDING ? 0xFFFFD070 : 0xFF70FF90;
+            }
+            int elytraPct = ElytraAutopilot.elytraDurabilityPercent(mc.player);
+            if (elytraPct >= 0) {
+                sb.append(" • ✈ ").append(elytraPct).append("%");
+            }
+            int rockets = ElytraAutopilot.countSafeRockets(mc.player);
+            sb.append(" • 🚀 ").append(rockets);
+            autoLine = sb.toString();
+        } else if (st == GhastAutopilot.State.PAUSED_ALERT) {
             autoLine = "AUTO PAUSED: " + auto.alertReason();
             autoColor = 0xFFFF6060;
         } else if (auto.isActive()) {
