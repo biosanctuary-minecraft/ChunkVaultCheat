@@ -1,5 +1,6 @@
 package com.chunkvault.mixin;
 
+import com.chunkvault.autopilot.ElytraAutopilot;
 import com.chunkvault.autopilot.GhastAutopilot;
 import com.chunkvault.state.UiInputGuard;
 import net.minecraft.client.KeyMapping;
@@ -34,6 +35,11 @@ public abstract class InputBlockMixin extends ClientInput {
             float fVal = (fwd ? 1.0f : 0.0f) - (back ? 1.0f : 0.0f);
             float sVal = (left ? 1.0f : 0.0f) - (right ? 1.0f : 0.0f);
             this.moveVector = new Vec2(sVal, fVal);
+            return;
+        }
+        if (ElytraAutopilot.get().isFlying()) {
+            this.keyPresses = Input.EMPTY;
+            this.moveVector = Vec2.ZERO;
             return;
         }
         if (UiInputGuard.isShiftBlocked() && this.keyPresses.shift()) {
