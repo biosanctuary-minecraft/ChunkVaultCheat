@@ -453,5 +453,12 @@
   "chunkvault.settings.row.container_notify.desc": "Где показывать сообщения о сохранённых сундуках",
   "chunkvault.settings.notify.chat": "Чат",
   "chunkvault.settings.notify.screen": "На экране",
-  "chunkvault.settings.notify.off": "Выкл"
+  "chunkvault.settings.notify.off": "Выкл",
+  "chunkvault.autopilot.elytra.need_elytra": "Сначала наденьте элитры в слот нагрудника.",
+  "chunkvault.autopilot.elytra.low_durability": "Прочность элитр слишком низкая для запуска автопилота.",
+  "chunkvault.autopilot.elytra.need_air": "Подпрыгните в воздух / взлетите на элитрах, затем нажмите AUTO.",
+  "chunkvault.autopilot.elytra.started": "Элитработ запущен: %s (высота Y=%s)",
+  "chunkvault.autopilot.elytra.stopped": "Элитработ остановлен.",
+  "chunkvault.autopilot.elytra.mode.rockets": "Ракеты",
+  "chunkvault.autopilot.elytra.mode.glide_hybrid": "Эконом-планирование"
 }
