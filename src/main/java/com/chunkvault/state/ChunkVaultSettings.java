@@ -14,6 +14,41 @@ import java.util.Properties;
 
 public final class ChunkVaultSettings {
 
+    public enum ContainerNotifyMode {
+        SCREEN("screen"),
+        CHAT("chat"),
+        OFF("off");
+
+        private final String id;
+
+        ContainerNotifyMode(String id) {
+            this.id = id;
+        }
+
+        public String id() {
+            return id;
+        }
+
+        public static ContainerNotifyMode byId(String id) {
+            if (id != null) {
+                for (ContainerNotifyMode m : values()) {
+                    if (m.id.equalsIgnoreCase(id)) {
+                        return m;
+                    }
+                }
+            }
+            return CHAT;
+        }
+
+        public ContainerNotifyMode next() {
+            return switch (this) {
+                case CHAT -> SCREEN;
+                case SCREEN -> OFF;
+                case OFF -> CHAT;
+            };
+        }
+    }
+
     public enum ContainerCategory {
         CHESTS("chests"),
         SHULKERS("shulkers"),
@@ -74,6 +109,7 @@ public final class ChunkVaultSettings {
     private volatile boolean saveContainers = true;
     private volatile boolean savePlayerInventory = true;
     private volatile boolean saveEnderChest = true;
+    private volatile ContainerNotifyMode containerNotifyMode = ContainerNotifyMode.CHAT;
     private volatile boolean preventMobSpawning = true;
     private volatile boolean useSeed = false;
     private volatile long seed = 0L;
@@ -162,6 +198,15 @@ public final class ChunkVaultSettings {
 
     public void setSaveEnderChest(boolean value) {
         this.saveEnderChest = value;
+        save();
+    }
+
+    public ContainerNotifyMode containerNotifyMode() {
+        return containerNotifyMode;
+    }
+
+    public void setContainerNotifyMode(ContainerNotifyMode mode) {
+        this.containerNotifyMode = mode == null ? ContainerNotifyMode.CHAT : mode;
         save();
     }
 
@@ -625,6 +670,7 @@ public final class ChunkVaultSettings {
             saveContainers = Boolean.parseBoolean(p.getProperty("saveContainers", "true"));
             savePlayerInventory = Boolean.parseBoolean(p.getProperty("savePlayerInventory", "true"));
             saveEnderChest = Boolean.parseBoolean(p.getProperty("saveEnderChest", "true"));
+            containerNotifyMode = ContainerNotifyMode.byId(p.getProperty("containerNotifyMode", "chat"));
             preventMobSpawning = Boolean.parseBoolean(p.getProperty("preventMobSpawning", "true"));
             useSeed = Boolean.parseBoolean(p.getProperty("useSeed", "false"));
             seed = Long.parseLong(p.getProperty("seed", "0"));
@@ -701,6 +747,7 @@ public final class ChunkVaultSettings {
         p.setProperty("saveContainers", Boolean.toString(saveContainers));
         p.setProperty("savePlayerInventory", Boolean.toString(savePlayerInventory));
         p.setProperty("saveEnderChest", Boolean.toString(saveEnderChest));
+        p.setProperty("containerNotifyMode", containerNotifyMode.id());
         p.setProperty("preventMobSpawning", Boolean.toString(preventMobSpawning));
         p.setProperty("useSeed", Boolean.toString(useSeed));
         p.setProperty("seed", Long.toString(seed));
