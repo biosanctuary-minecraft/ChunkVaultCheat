@@ -1,6 +1,7 @@
 package com.chunkvault.mixin;
 
 import com.chunkvault.Lang;
+import com.chunkvault.gui.CenterToastOverlay;
 import com.chunkvault.save.WorldSaveManager;
 import com.chunkvault.state.AreaPlan;
 import com.chunkvault.state.ChunkVaultSettings;
@@ -124,9 +125,7 @@ public abstract class ContainerCaptureMixin {
                             filled++;
                         }
                     }
-                    client.player.sendSystemMessage(Component.literal("§a[ChunkVault] ").append(
-                            Lang.c("chest.saved", state.getBlock().getName(),
-                                    pos.getX(), pos.getY(), pos.getZ(), filled, 27)));
+                    chunkvault$notifySaved(client, settings, state, pos, filled, 27);
                 }
             }
             return;
@@ -203,10 +202,27 @@ public abstract class ContainerCaptureMixin {
                     filled++;
                 }
             }
-            client.player.sendSystemMessage(Component.literal("§a[ChunkVault] ").append(
-                    Lang.c("chest.saved", state.getBlock().getName(),
-                            pos.getX(), pos.getY(), pos.getZ(), filled, sourceSize)));
+            chunkvault$notifySaved(client, settings, state, pos, filled, sourceSize);
         }
+    }
+
+    private static void chunkvault$notifySaved(Minecraft client, ChunkVaultSettings settings,
+                                               BlockState state, BlockPos pos, int filled, int total) {
+        if (client.player == null) {
+            return;
+        }
+        ChunkVaultSettings.ContainerNotifyMode mode = settings.containerNotifyMode();
+        if (mode == ChunkVaultSettings.ContainerNotifyMode.OFF) {
+            return;
+        }
+        if (mode == ChunkVaultSettings.ContainerNotifyMode.SCREEN) {
+            CenterToastOverlay.show(Lang.s("chest.saved", state.getBlock().getName().getString(),
+                    pos.getX(), pos.getY(), pos.getZ(), filled, total));
+            return;
+        }
+        client.player.sendSystemMessage(Component.literal("§a[ChunkVault] ").append(
+                Lang.c("chest.saved", state.getBlock().getName(),
+                        pos.getX(), pos.getY(), pos.getZ(), filled, total)));
     }
 
     private static void copyItems(Container from, int fromStart, Container to, int toStart, int count) {
