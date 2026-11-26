@@ -460,5 +460,16 @@
   "chunkvault.autopilot.elytra.started": "Elytra autopilot started: %s (target Y=%s)",
   "chunkvault.autopilot.elytra.stopped": "Elytra autopilot stopped.",
   "chunkvault.autopilot.elytra.mode.rockets": "Rockets",
-  "chunkvault.autopilot.elytra.mode.glide_hybrid": "Eco-Glide"
+  "chunkvault.autopilot.elytra.mode.glide_hybrid": "Eco-Glide",
+  "chunkvault.autopilot.need_mount_or_elytra": "Mount a Happy Ghast or equip an Elytra first.",
+  "chunkvault.autopilot.elytra.swapped": "Swapped to spare Elytra from inventory.",
+  "chunkvault.autopilot.elytra.alert.durability": "Elytra durability low (no spare)",
+  "chunkvault.autopilot.elytra.alert.no_rockets": "Out of safe flight rockets",
+  "chunkvault.autopilot.elytra.bps": "b/s",
+  "chunkvault.autopilot.set.elytra_mode": "Elytra flight mode",
+  "chunkvault.autopilot.set.elytra_mode.desc": "Rockets (fast level cruise) or Eco-Glide (wave gliding)",
+  "chunkvault.autopilot.set.elytra_speed": "Elytra rocket speed",
+  "chunkvault.autopilot.set.elytra_speed.desc": "Target cruise speed threshold for firing rockets",
+  "chunkvault.autopilot.set.elytra_autoswap": "Auto-swap Elytra",
+  "chunkvault.autopilot.set.elytra_autoswap.desc": "Automatically equip spare Elytra mid-flight at <=20 durability"
 }
