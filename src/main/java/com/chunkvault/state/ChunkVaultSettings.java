@@ -1,760 +1,841 @@
-package com.chunkvault;
+package com.chunkvault.state;
 
-import com.chunkvault.autopilot.ElytraAutopilot;
-import com.chunkvault.autopilot.GhastAutopilot;
+import com.chunkvault.autopilot.ElytraFlightMode;
 import com.chunkvault.autopilot.RouteMode;
-import com.chunkvault.autopilot.SafetyMonitor;
-import com.chunkvault.gui.AreaHudOverlay;
-import com.chunkvault.gui.CenterToastOverlay;
-import com.chunkvault.gui.AreaInputScreen;
-import com.chunkvault.gui.ContainerDatabaseScreen;
-import com.chunkvault.gui.ExplorerScreen;
-import com.chunkvault.gui.MapCache;
-import com.chunkvault.gui.MapScreen;
-import com.chunkvault.gui.MinimapOverlay;
-import com.chunkvault.gui.ProjectMap;
-import com.chunkvault.gui.SettingsScreen;
-import com.chunkvault.save.MapPngExporter;
-import com.chunkvault.save.PlayerDataWriter;
-import com.chunkvault.save.VoidWorldGenBuilder;
-import com.chunkvault.state.AreaEtaTracker;
-import com.chunkvault.state.AreaPlan;
-import com.chunkvault.state.AutoRecord;
-import com.chunkvault.state.ChunkVaultSettings;
-import com.chunkvault.state.DirtyChunkTracker;
-import com.chunkvault.state.LastInteraction;
-import com.chunkvault.state.PreviewModeState;
-import com.chunkvault.state.RecordingState;
-import com.chunkvault.state.UiInputGuard;
-import com.mojang.blaze3d.platform.InputConstants;
-import com.mojang.brigadier.arguments.IntegerArgumentType;
-import com.mojang.brigadier.arguments.StringArgumentType;
-import net.fabricmc.api.ClientModInitializer;
-import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
-import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
-import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
-import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
-import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import com.chunkvault.autopilot.SeedStructureLocator;
+import com.chunkvault.autopilot.StructureTargetType;
 import net.fabricmc.loader.api.FabricLoader;
-import net.minecraft.client.KeyMapping;
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.input.KeyEvent;
-import net.minecraft.nbt.CompoundTag;
-import net.minecraft.network.chat.Component;
-import net.minecraft.resources.Identifier;
-import net.minecraft.world.level.Level;
-import net.minecraft.world.level.chunk.EmptyLevelChunk;
-import net.minecraft.world.level.chunk.LevelChunk;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.List;
-import java.util.UUID;
+import java.nio.file.StandardCopyOption;
+import java.util.EnumSet;
+import java.util.Properties;
 
-import static net.fabricmc.fabric.api.client.command.v2.ClientCommands.argument;
-import static net.fabricmc.fabric.api.client.command.v2.ClientCommands.literal;
+public final class ChunkVaultSettings {
 
-public class ChunkVaultClient implements ClientModInitializer {
+    public enum ContainerNotifyMode {
+        SCREEN("screen"),
+        CHAT("chat"),
+        OFF("off");
 
-    public record StopResult(int chunks, int chests, int entities, Path dir) {}
+        private final String id;
 
-    public record HotkeyEntry(KeyMapping mapping, String labelKey, String descKey, int accentColor, boolean comboDefault) {}
-
-    private static final KeyMapping.Category KEY_CATEGORY =
-            KeyMapping.Category.register(Identifier.fromNamespaceAndPath("chunkvault", "main"));
-
-    private static KeyMapping openMapKey;
-    private static KeyMapping toggleRecordKey;
-    private static KeyMapping openChestsKey;
-    private static KeyMapping openProjectsKey;
-    private static KeyMapping areaCoordsKey;
-    private static KeyMapping toggleHudKey;
-    private static KeyMapping toggleMinimapKey;
-    private static KeyMapping openSettingsKey;
-    private static KeyMapping toggleAutopilotKey;
-    private static List<HotkeyEntry> hotkeys = List.of();
-
-    private static volatile boolean openMapNextTick;
-    private static volatile boolean openSettingsNextTick;
-    private static volatile boolean openChestsNextTick;
-    private static volatile boolean openAreaInputNextTick;
-    private static int tickCounter;
-
-    public static List<HotkeyEntry> hotkeys() {
-        return hotkeys;
-    }
-
-    public static boolean matchesOpenMap(KeyEvent event) {
-        if (openMapKey == null || openMapKey.isUnbound()) {
-            return false;
+        ContainerNotifyMode(String id) {
+            this.id = id;
         }
-        if (openMapKey.isDefault()) {
-            var win = Minecraft.getInstance().getWindow();
-            return (event.key() == InputConstants.KEY_V && InputConstants.isKeyDown(win, InputConstants.KEY_C))
-                    || (event.key() == InputConstants.KEY_C && InputConstants.isKeyDown(win, InputConstants.KEY_V));
+
+        public String id() {
+            return id;
         }
-        return openMapKey.matches(event);
-    }
 
-    public static boolean matchesToggleRecord(KeyEvent event) {
-        return toggleRecordKey != null && !toggleRecordKey.isUnbound() && toggleRecordKey.matches(event);
-    }
-
-    public static boolean matchesOpenChests(KeyEvent event) {
-        return openChestsKey != null && !openChestsKey.isUnbound() && openChestsKey.matches(event);
-    }
-
-    public static boolean matchesOpenProjects(KeyEvent event) {
-        return openProjectsKey != null && !openProjectsKey.isUnbound() && openProjectsKey.matches(event);
-    }
-
-    public static boolean matchesAreaCoords(KeyEvent event) {
-        return areaCoordsKey != null && !areaCoordsKey.isUnbound() && areaCoordsKey.matches(event);
-    }
-
-    public static boolean matchesToggleHud(KeyEvent event) {
-        return toggleHudKey != null && !toggleHudKey.isUnbound() && toggleHudKey.matches(event);
-    }
-
-    public static boolean matchesToggleMinimap(KeyEvent event) {
-        return toggleMinimapKey != null && !toggleMinimapKey.isUnbound() && toggleMinimapKey.matches(event);
-    }
-
-    public static boolean matchesOpenSettings(KeyEvent event) {
-        return openSettingsKey != null && !openSettingsKey.isUnbound() && openSettingsKey.matches(event);
-    }
-
-    public static boolean matchesToggleAutopilot(KeyEvent event) {
-        return toggleAutopilotKey != null && !toggleAutopilotKey.isUnbound() && toggleAutopilotKey.matches(event);
-    }
-
-    @Override
-    public void onInitializeClient() {
-        openMapKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
-                "key.chunkvault.open_map",
-                InputConstants.Type.KEYSYM,
-                InputConstants.KEY_V,
-                KEY_CATEGORY
-        ));
-        toggleRecordKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
-                "key.chunkvault.toggle_record",
-                InputConstants.Type.KEYSYM,
-                InputConstants.UNKNOWN.getValue(),
-                KEY_CATEGORY
-        ));
-        openChestsKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
-                "key.chunkvault.open_chests",
-                InputConstants.Type.KEYSYM,
-                InputConstants.UNKNOWN.getValue(),
-                KEY_CATEGORY
-        ));
-        openProjectsKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
-                "key.chunkvault.open_projects",
-                InputConstants.Type.KEYSYM,
-                InputConstants.UNKNOWN.getValue(),
-                KEY_CATEGORY
-        ));
-        areaCoordsKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
-                "key.chunkvault.area_coords",
-                InputConstants.Type.KEYSYM,
-                InputConstants.UNKNOWN.getValue(),
-                KEY_CATEGORY
-        ));
-        toggleHudKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
-                "key.chunkvault.toggle_hud",
-                InputConstants.Type.KEYSYM,
-                InputConstants.UNKNOWN.getValue(),
-                KEY_CATEGORY
-        ));
-        toggleMinimapKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
-                "key.chunkvault.toggle_minimap",
-                InputConstants.Type.KEYSYM,
-                InputConstants.UNKNOWN.getValue(),
-                KEY_CATEGORY
-        ));
-        openSettingsKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
-                "key.chunkvault.open_settings",
-                InputConstants.Type.KEYSYM,
-                InputConstants.UNKNOWN.getValue(),
-                KEY_CATEGORY
-        ));
-        toggleAutopilotKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
-                "key.chunkvault.toggle_autopilot",
-                InputConstants.Type.KEYSYM,
-                InputConstants.UNKNOWN.getValue(),
-                KEY_CATEGORY
-        ));
-
-        hotkeys = List.of(
-                new HotkeyEntry(openMapKey, "hotkeys.open_map", "hotkeys.open_map.desc", 0xFF38D8FF, true),
-                new HotkeyEntry(toggleRecordKey, "hotkeys.toggle_record", "hotkeys.toggle_record.desc", 0xFFFF6060, false),
-                new HotkeyEntry(openChestsKey, "hotkeys.open_chests", "hotkeys.open_chests.desc", 0xFFFFB830, false),
-                new HotkeyEntry(openProjectsKey, "hotkeys.open_projects", "hotkeys.open_projects.desc", 0xFFD9AE2C, false),
-                new HotkeyEntry(areaCoordsKey, "hotkeys.area_coords", "hotkeys.area_coords.desc", 0xFF2AA8C4, false),
-                new HotkeyEntry(toggleHudKey, "hotkeys.toggle_hud", "hotkeys.toggle_hud.desc", 0xFF70FF90, false),
-                new HotkeyEntry(toggleMinimapKey, "hotkeys.toggle_minimap", "hotkeys.toggle_minimap.desc", 0xFF38D8FF, false),
-                new HotkeyEntry(openSettingsKey, "hotkeys.open_settings", "hotkeys.open_settings.desc", 0xFF7B90BD, false),
-                new HotkeyEntry(toggleAutopilotKey, "hotkeys.toggle_autopilot", "hotkeys.toggle_autopilot.desc", 0xFF70FF90, false)
-        );
-
-        AreaHudOverlay.register();
-        MinimapOverlay.register();
-        CenterToastOverlay.register();
-
-        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
-            Runnable cleanup = () -> {
-                LastInteraction.clear();
-                AreaEtaTracker.reset();
-                DirtyChunkTracker.clear();
-                GhastAutopilot.get().onDisconnect();
-                ElytraAutopilot.get().onDisconnect();
-                SafetyMonitor.get().onDisconnect();
-                UiInputGuard.clear();
-                CenterToastOverlay.clear();
-                if (RecordingState.get().isActive()) {
-                    stopRecordingSync();
-                } else {
-                    RecordingState.get().awaitFinished();
+        public static ContainerNotifyMode byId(String id) {
+            if (id != null) {
+                for (ContainerNotifyMode m : values()) {
+                    if (m.id.equalsIgnoreCase(id)) {
+                        return m;
+                    }
                 }
-                ProjectMap.close();
+            }
+            return CHAT;
+        }
+
+        public ContainerNotifyMode next() {
+            return switch (this) {
+                case CHAT -> SCREEN;
+                case SCREEN -> OFF;
+                case OFF -> CHAT;
             };
-            if (client.isSameThread()) {
-                cleanup.run();
-            } else {
-                client.execute(cleanup);
-            }
-        });
-
-        ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            AreaEtaTracker.tickSpeed();
-            AutoRecord.tick();
-            ProjectMap.tick();
-            SafetyMonitor.get().tick(client);
-            GhastAutopilot.get().tick(client);
-            ElytraAutopilot.get().tick(client);
-            while (openMapKey.consumeClick()) {
-                if (client.player != null) {
-                    if (!openMapKey.isDefault() || InputConstants.isKeyDown(client.getWindow(), InputConstants.KEY_C)) {
-                        client.setScreenAndShow(new MapScreen());
-                    }
-                }
-            }
-            while (toggleRecordKey.consumeClick()) {
-                if (client.player != null) {
-                    if (RecordingState.get().isActive()) {
-                        StopResult res = stopRecording();
-                        if (res != null) {
-                            client.player.sendSystemMessage(Component.literal("§a[ChunkVault] "
-                                    + Lang.s("toast.stopped", res.chunks(), res.chests(), res.entities())));
-                        }
-                    } else if (PreviewModeState.isInPreviewWorld()) {
-                        client.player.sendSystemMessage(Component.literal("§c[ChunkVault] " + Lang.s("preview.record_blocked")));
-                    } else if (ProjectMap.isOpen()) {
-                        int captured = startRecording(ProjectMap.name());
-                        if (captured >= 0) {
-                            AutoRecord.setWorld(AutoRecord.serverKey(), ProjectMap.name());
-                            client.player.sendSystemMessage(Component.literal("§a[ChunkVault] "
-                                    + Lang.s("toast.started", captured)));
-                        }
-                    } else {
-                        client.player.sendSystemMessage(Component.literal("§c[ChunkVault] " + Lang.s("db.no_project")));
-                    }
-                }
-            }
-            while (openChestsKey.consumeClick()) {
-                if (client.player != null) {
-                    if (ProjectMap.isOpen()) {
-                        client.setScreenAndShow(new ContainerDatabaseScreen(null));
-                    } else {
-                        client.player.sendSystemMessage(Component.literal("§c[ChunkVault] " + Lang.s("db.no_project")));
-                    }
-                }
-            }
-            while (openProjectsKey.consumeClick()) {
-                if (client.player != null) {
-                    client.setScreenAndShow(new ExplorerScreen(null));
-                }
-            }
-            while (areaCoordsKey.consumeClick()) {
-                if (client.player != null) {
-                    if (ProjectMap.isOpen()) {
-                        client.setScreenAndShow(new AreaInputScreen(null));
-                    } else {
-                        client.player.sendSystemMessage(Component.literal("§c[ChunkVault] " + Lang.s("db.no_project")));
-                    }
-                }
-            }
-            while (toggleHudKey.consumeClick()) {
-                if (client.player != null) {
-                    boolean on = AreaPlan.toggleHud();
-                    client.player.sendSystemMessage(Component.literal("§b[ChunkVault] "
-                            + Lang.s("area.btn_hud", on ? Lang.s("common.on") : Lang.s("common.off"))));
-                }
-            }
-            while (toggleMinimapKey.consumeClick()) {
-                if (client.player != null) {
-                    boolean on = !ChunkVaultSettings.get().minimapEnabled();
-                    ChunkVaultSettings.get().setMinimapEnabled(on);
-                    client.player.sendSystemMessage(Component.literal("§b[ChunkVault] "
-                            + Lang.s("minimap.toggle_msg", on ? Lang.s("common.on") : Lang.s("common.off"))));
-                }
-            }
-            while (openSettingsKey.consumeClick()) {
-                if (client.player != null) {
-                    client.setScreenAndShow(new SettingsScreen());
-                }
-            }
-            while (toggleAutopilotKey.consumeClick()) {
-                if (client.player != null) {
-                    GhastAutopilot.get().toggle();
-                }
-            }
-
-            if (openMapNextTick) {
-                openMapNextTick = false;
-                Minecraft.getInstance().setScreenAndShow(new MapScreen());
-            }
-            if (openSettingsNextTick) {
-                openSettingsNextTick = false;
-                Minecraft.getInstance().setScreenAndShow(new SettingsScreen());
-            }
-            if (openChestsNextTick) {
-                openChestsNextTick = false;
-                if (ProjectMap.isOpen()) {
-                    Minecraft.getInstance().setScreenAndShow(new ContainerDatabaseScreen(null));
-                } else {
-                    Minecraft.getInstance().setScreenAndShow(new MapScreen());
-                }
-            }
-            if (openAreaInputNextTick) {
-                openAreaInputNextTick = false;
-                if (ProjectMap.isOpen()) {
-                    Minecraft.getInstance().setScreenAndShow(new AreaInputScreen(null));
-                }
-            }
-
-            tickCounter++;
-            if (tickCounter % 10 == 0 && RecordingState.get().isActive()) {
-                AreaPlan.checkAutoStop();
-            }
-            if (tickCounter % 5 == 0 && RecordingState.get().isActive()) {
-                var manager = RecordingState.get().saveManager();
-                var level = Minecraft.getInstance().level;
-                if (manager != null && level != null) {
-                    manager.snapshotEntities(level);
-                }
-            }
-            if (tickCounter % 3600 == 0 && RecordingState.get().isActive()) {
-                var manager = RecordingState.get().saveManager();
-                var level = Minecraft.getInstance().level;
-                var player = Minecraft.getInstance().player;
-                if (manager != null && level != null) {
-                    manager.snapshotEntities(level);
-                    UUID uuid = null;
-                    CompoundTag playerTag = null;
-                    boolean inOverworld = level.dimension().equals(Level.OVERWORLD);
-                    var spawnPos = (player != null && inOverworld) ? player.blockPosition() : null;
-                    if (player != null) {
-                        uuid = Minecraft.getInstance().getUser().getProfileId();
-                        playerTag = PlayerDataWriter.buildPlayerTag(
-                                player, level, ChunkVaultSettings.get().savePlayerInventory(), ChunkVaultSettings.get().saveEnderChest());
-                    }
-                    manager.checkpointAsync(spawnPos, uuid, playerTag);
-                }
-            }
-        });
-
-        ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
-                dispatcher.register(literal("chunkvault")
-                        .then(literal("start")
-                                .then(argument("name", StringArgumentType.greedyString())
-                                        .executes(ctx -> start(ctx.getSource(), StringArgumentType.getString(ctx, "name")))))
-                        .then(literal("stop").executes(ctx -> stop(ctx.getSource())))
-                        .then(literal("status").executes(ctx -> status(ctx.getSource())))
-                        .then(literal("map").executes(ctx -> map(ctx.getSource())))
-                        .then(literal("chests").executes(ctx -> chests(ctx.getSource())))
-                        .then(literal("settings").executes(ctx -> settings(ctx.getSource())))
-                        .then(literal("exportpng").executes(ctx -> exportPng(ctx.getSource())))
-                        .then(literal("area")
-                                .then(literal("set")
-                                        .executes(ctx -> areaSetGui(ctx.getSource()))
-                                        .then(argument("x1", IntegerArgumentType.integer())
-                                                .then(argument("z1", IntegerArgumentType.integer())
-                                                        .then(argument("x2", IntegerArgumentType.integer())
-                                                                .then(argument("z2", IntegerArgumentType.integer())
-                                                                        .executes(ctx -> areaSet(ctx.getSource(),
-                                                                                IntegerArgumentType.getInteger(ctx, "x1"),
-                                                                                IntegerArgumentType.getInteger(ctx, "z1"),
-                                                                                IntegerArgumentType.getInteger(ctx, "x2"),
-                                                                                IntegerArgumentType.getInteger(ctx, "z2"))))))))
-                                .then(literal("radius")
-                                        .then(argument("blocks", IntegerArgumentType.integer(16, AreaPlan.WORLD_BORDER))
-                                                .executes(ctx -> areaRadius(ctx.getSource(),
-                                                        IntegerArgumentType.getInteger(ctx, "blocks")))))
-                                .then(literal("clear").executes(ctx -> areaClear(ctx.getSource())))
-                                .then(literal("hud").executes(ctx -> areaHud(ctx.getSource())))
-                                .then(literal("autostop").executes(ctx -> areaAutoStop(ctx.getSource())))
-                                .then(literal("clip").executes(ctx -> areaClip(ctx.getSource())))
-                                .then(literal("trim").executes(ctx -> areaTrim(ctx.getSource()))))
-                        .then(literal("fixworld")
-                                .then(argument("name", StringArgumentType.greedyString())
-                                        .executes(ctx -> fixWorld(ctx.getSource(), StringArgumentType.getString(ctx, "name")))))
-                        .then(literal("auto")
-                                .then(literal("start").executes(ctx -> autoStart(ctx.getSource())))
-                                .then(literal("stop").executes(ctx -> autoStop(ctx.getSource())))
-                                .then(literal("mode")
-                                        .then(argument("mode", StringArgumentType.word())
-                                                .executes(ctx -> autoMode(ctx.getSource(), StringArgumentType.getString(ctx, "mode")))))
-                                .then(literal("y")
-                                        .then(argument("height", IntegerArgumentType.integer(35, 318))
-                                                .executes(ctx -> autoHeight(ctx.getSource(), IntegerArgumentType.getInteger(ctx, "height"))))))
-                )
-        );
+        }
     }
 
-    public static int startRecording(String name) {
-        if (PreviewModeState.isInPreviewWorld()) {
-            return -1;
+    public enum ContainerCategory {
+        CHESTS("chests"),
+        SHULKERS("shulkers"),
+        HOPPERS("hoppers"),
+        DISPENSERS("dispensers"),
+        FURNACES("furnaces"),
+        BREWING("brewing"),
+        CRAFTERS("crafters");
+
+        private final String key;
+
+        ContainerCategory(String key) {
+            this.key = key;
         }
-        Path gameDir = FabricLoader.getInstance().getGameDir();
-        if (!RecordingState.get().start(gameDir, name)) {
-            return -1;
+
+        public String key() {
+            return key;
         }
-        DirtyChunkTracker.clear();
-        ProjectMap.ensureOpen(RecordingState.sanitize(name));
-        AreaPlan.resetAutoStopTrigger();
-        var level = Minecraft.getInstance().level;
-        if (level != null) {
-            try {
-                var worldGen = VoidWorldGenBuilder.build(level);
-                VoidWorldGenBuilder.writeToWorld(RecordingState.get().saveManager().rootDir(), worldGen);
-            } catch (Exception e) {
-                System.err.println("[ChunkVault] Failed to build world_gen_settings.dat: " + e);
-            }
-            var manager = RecordingState.get().saveManager();
-            var player = Minecraft.getInstance().player;
-            if (manager != null) {
-                boolean inOverworld = level.dimension().equals(Level.OVERWORLD);
-                var spawnPos = (player != null && inOverworld) ? player.blockPosition() : null;
-                UUID uuid = player != null ? Minecraft.getInstance().getUser().getProfileId() : null;
-                manager.writeInitialLevelDatAsync(spawnPos, uuid);
-            }
-        }
-        return snapshotAlreadyLoadedChunks();
     }
 
-    public static StopResult stopRecording() {
-        if (!RecordingState.get().isActive()) {
-            return null;
-        }
-        var manager = RecordingState.get().saveManager();
-        if (manager == null) {
-            return null;
-        }
-        var player = Minecraft.getInstance().player;
-        var level = Minecraft.getInstance().level;
-        if (level != null) {
-            snapshotAlreadyLoadedChunks();
-            manager.snapshotEntities(level);
-        }
-        int chunks = manager.chunksSaved();
-        int chests = manager.chestsSeen();
-        int entities = manager.entitiesSeen();
+    public enum MinimapHudItem {
+        STATUS("status", true),
+        CHUNKS("chunks", true),
+        COORDS("coords", true),
+        PROJECT("project", false),
+        PROJECT_SIZE("project_size", false),
+        CONTAINERS("containers", false),
+        ENTITIES("entities", false),
+        AREA("area", false),
+        DIMENSION("dimension", false),
+        BIOME("biome", false);
 
-        UUID uuid = null;
-        CompoundTag playerTag = null;
-        boolean inOverworld = level != null && level.dimension().equals(Level.OVERWORLD);
-        var spawnPos = (player != null && inOverworld) ? player.blockPosition() : null;
+        private final String key;
+        private final boolean defaultOn;
 
-        if (player != null && level != null) {
-            uuid = Minecraft.getInstance().getUser().getProfileId();
-            playerTag = PlayerDataWriter.buildPlayerTag(
-                    player, level, ChunkVaultSettings.get().savePlayerInventory(), ChunkVaultSettings.get().saveEnderChest());
+        MinimapHudItem(String key, boolean defaultOn) {
+            this.key = key;
+            this.defaultOn = defaultOn;
         }
 
-        LastInteraction.clear();
-        DirtyChunkTracker.clear();
-        Path dir = RecordingState.get().stopAsync(spawnPos, uuid, playerTag, ProjectMap::save);
-        return new StopResult(chunks, chests, entities, dir);
+        public String key() {
+            return key;
+        }
+
+        public boolean defaultOn() {
+            return defaultOn;
+        }
     }
 
-    public static StopResult stopRecordingSync() {
-        if (!RecordingState.get().isActive()) {
-            RecordingState.get().awaitFinished();
-            return null;
-        }
-        var manager = RecordingState.get().saveManager();
-        if (manager == null) {
-            return null;
-        }
-        var player = Minecraft.getInstance().player;
-        var level = Minecraft.getInstance().level;
-        if (level != null) {
-            snapshotAlreadyLoadedChunks();
-            manager.snapshotEntities(level);
-        }
-        int chunks = manager.chunksSaved();
-        int chests = manager.chestsSeen();
-        int entities = manager.entitiesSeen();
+    public static final int MINIMAP_MIN_SIZE = 64;
+    public static final int MINIMAP_MAX_SIZE = 260;
+    public static final int MINIMAP_SIZE_STEP = 8;
+    public static final double[] MINIMAP_ZOOMS = {0.25, 0.35, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0};
 
-        UUID uuid = null;
-        CompoundTag playerTag = null;
-        boolean inOverworld = level != null && level.dimension().equals(Level.OVERWORLD);
-        var spawnPos = (player != null && inOverworld) ? player.blockPosition() : null;
+    private static final ChunkVaultSettings INSTANCE = new ChunkVaultSettings();
 
-        if (player != null && level != null) {
-            uuid = Minecraft.getInstance().getUser().getProfileId();
-            playerTag = PlayerDataWriter.buildPlayerTag(
-                    player, level, ChunkVaultSettings.get().savePlayerInventory(), ChunkVaultSettings.get().saveEnderChest());
-        }
+    private volatile boolean saveEntities = true;
+    private volatile boolean saveContainers = true;
+    private volatile boolean savePlayerInventory = true;
+    private volatile boolean saveEnderChest = true;
+    private volatile ContainerNotifyMode containerNotifyMode = ContainerNotifyMode.CHAT;
+    private volatile boolean preventMobSpawning = true;
+    private volatile boolean useSeed = false;
+    private volatile long seed = 0L;
+    private volatile boolean minimapEnabled = true;
+    private volatile double minimapX = 0.0;
+    private volatile double minimapY = 0.0;
+    private volatile int minimapSize = 112;
+    private volatile double minimapZoom = 0.5;
+    private volatile boolean minimapHudEnabled = true;
+    private volatile boolean minimapHudAbove = false;
+    private volatile RouteMode autopilotRouteMode = RouteMode.SPIRAL;
+    private volatile int autopilotOverlap = 1;
+    private volatile int autopilotHeightOverworld = 300;
+    private volatile int autopilotHeightEnd = 140;
+    private volatile int autopilotHeightNether = 100;
+    private volatile int autopilotTurnSpeed = 1;
+    private volatile boolean autopilotNoPauseBg = true;
+    private volatile boolean autopilotEcoFps = true;
+    private volatile boolean autopilotShowRoute = true;
+    private volatile boolean autopilotAutoMlg = true;
+    private volatile boolean autopilotMlgPickup = true;
+    private volatile boolean autopilotAutoSwapSword = true;
+    private volatile int autopilotSwordMinDurability = 25;
+    private volatile boolean autopilotArmorCheck = true;
+    private volatile boolean autopilotLandOnWear = false;
+    private volatile boolean autopilotStopLowPlayerHp = true;
+    private volatile boolean autopilotStopLowGhastHp = true;
+    private volatile boolean autopilotStopForeignPlayer = false;
+    private volatile boolean autopilotAutoEat = true;
+    private volatile long autopilotStructureSeed = 0L;
+    private volatile boolean autopilotStructureSeedSet = false;
+    private volatile StructureTargetType autopilotStructureType = StructureTargetType.END_SHIPS;
+    private volatile int autopilotEndCitySalt = SeedStructureLocator.DEFAULT_END_CITY_SALT;
+    private volatile boolean autopilotShowStructuresOnMap = true;
+    private volatile ElytraFlightMode autopilotElytraMode = ElytraFlightMode.ROCKETS;
+    private volatile int autopilotElytraSpeed = 24;
+    private volatile boolean autopilotElytraAutoSwap = true;
+    private final EnumSet<ContainerCategory> enabledContainers = EnumSet.allOf(ContainerCategory.class);
+    private final EnumSet<MinimapHudItem> enabledHudItems = defaultHudItems();
 
-        LastInteraction.clear();
-        DirtyChunkTracker.clear();
-        Path dir = RecordingState.get().stop(spawnPos, uuid, playerTag);
-        ProjectMap.save();
-        return new StopResult(chunks, chests, entities, dir);
-    }
-
-    private static int snapshotAlreadyLoadedChunks() {
-        var level = Minecraft.getInstance().level;
-        var player = Minecraft.getInstance().player;
-        var manager = RecordingState.get().saveManager();
-        if (level == null || player == null || manager == null) {
-            return 0;
-        }
-        int centerX = player.blockPosition().getX() >> 4;
-        int centerZ = player.blockPosition().getZ() >> 4;
-        int radius = Minecraft.getInstance().options.getEffectiveRenderDistance() + 2;
-        int count = 0;
-        String dimensionId = level.dimension().identifier().toString();
-        for (int dx = -radius; dx <= radius; dx++) {
-            for (int dz = -radius; dz <= radius; dz++) {
-                int cx = centerX + dx;
-                int cz = centerZ + dz;
-                var chunk = level.getChunk(cx, cz);
-                if (chunk instanceof LevelChunk levelChunk && !(chunk instanceof EmptyLevelChunk)) {
-                    if (manager.saveChunk(level, levelChunk)) {
-                        MapCache.update(level, levelChunk);
-                        ProjectMap.onChunkRecorded(dimensionId, cx, cz);
-                        count++;
-                    }
-                }
+    private static EnumSet<MinimapHudItem> defaultHudItems() {
+        EnumSet<MinimapHudItem> set = EnumSet.noneOf(MinimapHudItem.class);
+        for (MinimapHudItem item : MinimapHudItem.values()) {
+            if (item.defaultOn()) {
+                set.add(item);
             }
         }
-        return count;
+        return set;
     }
 
-    private int areaSetGui(FabricClientCommandSource source) {
-        if (!ProjectMap.isOpen()) {
-            source.sendFeedback(Component.literal("§c[ChunkVault] " + Lang.s("db.no_project")));
-            return 0;
-        }
-        openAreaInputNextTick = true;
-        return 1;
+    private ChunkVaultSettings() {
+        load();
     }
 
-    private int areaSet(FabricClientCommandSource source, int x1, int z1, int x2, int z2) {
-        if (!ProjectMap.isOpen()) {
-            source.sendFeedback(Component.literal("§c[ChunkVault] " + Lang.s("db.no_project")));
-            return 0;
-        }
-        var level = Minecraft.getInstance().level;
-        if (level == null) {
-            return 0;
-        }
-        AreaPlan.setFromBlocks(level.dimension().identifier().toString(), x1, z1, x2, z2);
-        source.sendFeedback(Component.literal("§a[ChunkVault] " + Lang.s("area.set_toast", AreaPlan.totalChunks())));
-        return 1;
+    public static ChunkVaultSettings get() {
+        return INSTANCE;
     }
 
-    private int areaRadius(FabricClientCommandSource source, int radiusBlocks) {
-        if (!ProjectMap.isOpen()) {
-            source.sendFeedback(Component.literal("§c[ChunkVault] " + Lang.s("db.no_project")));
-            return 0;
-        }
-        var mc = Minecraft.getInstance();
-        if (mc.level == null || mc.player == null) {
-            return 0;
-        }
-        AreaPlan.setRadiusBlocks(mc.level.dimension().identifier().toString(),
-                mc.player.blockPosition().getX(), mc.player.blockPosition().getZ(), radiusBlocks);
-        source.sendFeedback(Component.literal("§a[ChunkVault] " + Lang.s("area.set_toast", AreaPlan.totalChunks())));
-        return 1;
+    public boolean saveEntities() {
+        return saveEntities;
     }
 
-    private int areaClear(FabricClientCommandSource source) {
-        AreaPlan.clearPlan();
-        source.sendFeedback(Component.literal("§e[ChunkVault] " + Lang.s("area.cleared")));
-        return 1;
+    public void setSaveEntities(boolean value) {
+        this.saveEntities = value;
+        save();
     }
 
-    private int areaHud(FabricClientCommandSource source) {
-        boolean on = AreaPlan.toggleHud();
-        source.sendFeedback(Component.literal("§b[ChunkVault] "
-                + Lang.s("area.btn_hud", on ? Lang.s("common.on") : Lang.s("common.off"))));
-        return 1;
+    public boolean saveContainers() {
+        return saveContainers;
     }
 
-    private int areaAutoStop(FabricClientCommandSource source) {
-        boolean on = AreaPlan.toggleAutoStop();
-        source.sendFeedback(Component.literal("§b[ChunkVault] "
-                + Lang.s("area.btn_autostop", on ? Lang.s("common.on") : Lang.s("common.off"))));
-        return 1;
+    public void setSaveContainers(boolean value) {
+        this.saveContainers = value;
+        save();
     }
 
-    private int areaClip(FabricClientCommandSource source) {
-        boolean on = AreaPlan.toggleClipToArea();
-        source.sendFeedback(Component.literal("§b[ChunkVault] "
-                + Lang.s("area.btn_clip", on ? Lang.s("common.on") : Lang.s("common.off"))));
-        return 1;
+    public boolean savePlayerInventory() {
+        return savePlayerInventory;
     }
 
-    private int areaTrim(FabricClientCommandSource source) {
-        if (RecordingState.get().isActive()) {
-            source.sendFeedback(Component.literal("§c[ChunkVault] " + Lang.s("toast.stop_first")));
-            return 0;
-        }
-        if (!AreaPlan.isActive()) {
-            source.sendFeedback(Component.literal("§e[ChunkVault] " + Lang.s("area.trim_empty")));
-            return 0;
-        }
-        var res = AreaPlan.trimProjectToArea();
-        if (res.removedChunks() == 0 && res.removedContainers() == 0) {
-            source.sendFeedback(Component.literal("§e[ChunkVault] " + Lang.s("area.trim_empty")));
+    public void setSavePlayerInventory(boolean value) {
+        this.savePlayerInventory = value;
+        save();
+    }
+
+    public boolean saveEnderChest() {
+        return saveEnderChest;
+    }
+
+    public void setSaveEnderChest(boolean value) {
+        this.saveEnderChest = value;
+        save();
+    }
+
+    public ContainerNotifyMode containerNotifyMode() {
+        return containerNotifyMode;
+    }
+
+    public void setContainerNotifyMode(ContainerNotifyMode mode) {
+        this.containerNotifyMode = mode == null ? ContainerNotifyMode.CHAT : mode;
+        save();
+    }
+
+    public synchronized boolean isContainerEnabled(ContainerCategory category) {
+        return enabledContainers.contains(category);
+    }
+
+    public synchronized void setContainerEnabled(ContainerCategory category, boolean enabled) {
+        if (enabled) {
+            enabledContainers.add(category);
         } else {
-            source.sendFeedback(Component.literal("§a[ChunkVault] "
-                    + Lang.s("area.trimmed", res.removedChunks(), res.removedContainers())));
+            enabledContainers.remove(category);
         }
-        return 1;
+        save();
     }
 
-    private int fixWorld(FabricClientCommandSource source, String name) {
-        var level = Minecraft.getInstance().level;
-        if (level == null) {
-            source.sendFeedback(Component.literal("§c[ChunkVault] " + Lang.s("cmd.need_world")));
-            return 0;
+    public synchronized void setAllContainers(boolean enabled) {
+        if (enabled) {
+            enabledContainers.addAll(EnumSet.allOf(ContainerCategory.class));
+        } else {
+            enabledContainers.clear();
         }
-        Path gameDir = FabricLoader.getInstance().getGameDir();
-        Path[] targets = {
-                gameDir.resolve("saves").resolve(name),
-                gameDir.resolve("chunkvault").resolve(name)
-        };
+        save();
+    }
 
-        int fixed = 0;
-        try {
-            var settings = VoidWorldGenBuilder.build(level);
-            for (Path target : targets) {
-                if (Files.isDirectory(target)) {
-                    VoidWorldGenBuilder.writeToWorld(target, settings);
-                    fixed++;
-                    source.sendFeedback(Component.literal("§a[ChunkVault] " + Lang.s("cmd.fixed", target.toString())));
+    public boolean preventMobSpawning() {
+        return preventMobSpawning;
+    }
+
+    public void setPreventMobSpawning(boolean value) {
+        this.preventMobSpawning = value;
+        save();
+    }
+
+    public boolean useSeed() {
+        return useSeed;
+    }
+
+    public void setUseSeed(boolean value) {
+        this.useSeed = value;
+        save();
+    }
+
+    public long seed() {
+        return seed;
+    }
+
+    public void setSeed(long value) {
+        this.seed = value;
+        save();
+    }
+
+    public boolean minimapEnabled() {
+        return minimapEnabled;
+    }
+
+    public void setMinimapEnabled(boolean value) {
+        this.minimapEnabled = value;
+        save();
+    }
+
+    public double minimapX() {
+        return minimapX;
+    }
+
+    public double minimapY() {
+        return minimapY;
+    }
+
+    public void setMinimapPosition(double rx, double ry) {
+        this.minimapX = clamp01(rx);
+        this.minimapY = clamp01(ry);
+        save();
+    }
+
+    public int minimapSize() {
+        return minimapSize;
+    }
+
+    public void setMinimapSize(int size) {
+        this.minimapSize = clampSize(size);
+        save();
+    }
+
+    public void stepMinimapSize(int dir) {
+        setMinimapSize(minimapSize + dir * MINIMAP_SIZE_STEP);
+    }
+
+    public double minimapZoom() {
+        return minimapZoom;
+    }
+
+    public void stepMinimapZoom(int dir) {
+        int idx = 2;
+        for (int i = 0; i < MINIMAP_ZOOMS.length; i++) {
+            if (Math.abs(MINIMAP_ZOOMS[i] - minimapZoom) < 0.001) {
+                idx = i;
+                break;
+            }
+        }
+        int next = Math.max(0, Math.min(MINIMAP_ZOOMS.length - 1, idx + dir));
+        minimapZoom = MINIMAP_ZOOMS[next];
+        save();
+    }
+
+    public boolean minimapHudEnabled() {
+        return minimapHudEnabled;
+    }
+
+    public void setMinimapHudEnabled(boolean value) {
+        this.minimapHudEnabled = value;
+        save();
+    }
+
+    public boolean minimapHudAbove() {
+        return minimapHudAbove;
+    }
+
+    public void setMinimapHudAbove(boolean value) {
+        this.minimapHudAbove = value;
+        save();
+    }
+
+    public synchronized boolean isMinimapHudItemEnabled(MinimapHudItem item) {
+        return enabledHudItems.contains(item);
+    }
+
+    public synchronized void setMinimapHudItemEnabled(MinimapHudItem item, boolean enabled) {
+        if (enabled) {
+            enabledHudItems.add(item);
+        } else {
+            enabledHudItems.remove(item);
+        }
+        save();
+    }
+
+    public RouteMode autopilotRouteMode() {
+        return autopilotRouteMode;
+    }
+
+    public void setAutopilotRouteMode(RouteMode mode) {
+        this.autopilotRouteMode = mode == null ? RouteMode.SPIRAL : mode;
+        save();
+    }
+
+    public int autopilotOverlap() {
+        return autopilotOverlap;
+    }
+
+    public void setAutopilotOverlap(int overlap) {
+        this.autopilotOverlap = Math.max(0, Math.min(4, overlap));
+        save();
+    }
+
+    public int autopilotHeightOverworld() {
+        return autopilotHeightOverworld;
+    }
+
+    public void setAutopilotHeightOverworld(int y) {
+        this.autopilotHeightOverworld = Math.max(64, Math.min(318, y));
+        save();
+    }
+
+    public int autopilotHeightEnd() {
+        return autopilotHeightEnd;
+    }
+
+    public void setAutopilotHeightEnd(int y) {
+        this.autopilotHeightEnd = Math.max(64, Math.min(250, y));
+        save();
+    }
+
+    public int autopilotHeightNether() {
+        return autopilotHeightNether;
+    }
+
+    public void setAutopilotHeightNether(int y) {
+        this.autopilotHeightNether = Math.max(35, Math.min(120, y));
+        save();
+    }
+
+    public int autopilotTargetY(String dimensionId) {
+        if ("minecraft:the_end".equals(dimensionId)) {
+            return autopilotHeightEnd;
+        }
+        if ("minecraft:the_nether".equals(dimensionId)) {
+            return autopilotHeightNether;
+        }
+        return autopilotHeightOverworld;
+    }
+
+    public void setAutopilotTargetY(String dimensionId, int y) {
+        if ("minecraft:the_end".equals(dimensionId)) {
+            setAutopilotHeightEnd(y);
+        } else if ("minecraft:the_nether".equals(dimensionId)) {
+            setAutopilotHeightNether(y);
+        } else {
+            setAutopilotHeightOverworld(y);
+        }
+    }
+
+    public int autopilotTurnSpeed() {
+        return autopilotTurnSpeed;
+    }
+
+    public void setAutopilotTurnSpeed(int speed) {
+        this.autopilotTurnSpeed = Math.max(0, Math.min(2, speed));
+        save();
+    }
+
+    public float autopilotMaxTurnDeg() {
+        return switch (autopilotTurnSpeed) {
+            case 0 -> 5.0f;
+            case 2 -> 14.0f;
+            default -> 9.0f;
+        };
+    }
+
+    public boolean autopilotNoPauseBg() {
+        return autopilotNoPauseBg;
+    }
+
+    public void setAutopilotNoPauseBg(boolean value) {
+        this.autopilotNoPauseBg = value;
+        save();
+    }
+
+    public boolean autopilotEcoFps() {
+        return autopilotEcoFps;
+    }
+
+    public void setAutopilotEcoFps(boolean value) {
+        this.autopilotEcoFps = value;
+        save();
+    }
+
+    public boolean autopilotShowRoute() {
+        return autopilotShowRoute;
+    }
+
+    public void setAutopilotShowRoute(boolean value) {
+        this.autopilotShowRoute = value;
+        save();
+    }
+
+    public boolean autopilotAutoMlg() {
+        return autopilotAutoMlg;
+    }
+
+    public void setAutopilotAutoMlg(boolean value) {
+        this.autopilotAutoMlg = value;
+        save();
+    }
+
+    public boolean autopilotMlgPickup() {
+        return autopilotMlgPickup;
+    }
+
+    public void setAutopilotMlgPickup(boolean value) {
+        this.autopilotMlgPickup = value;
+        save();
+    }
+
+    public boolean autopilotAutoSwapSword() {
+        return autopilotAutoSwapSword;
+    }
+
+    public void setAutopilotAutoSwapSword(boolean value) {
+        this.autopilotAutoSwapSword = value;
+        save();
+    }
+
+    public int autopilotSwordMinDurability() {
+        return autopilotSwordMinDurability;
+    }
+
+    public void setAutopilotSwordMinDurability(int value) {
+        this.autopilotSwordMinDurability = value <= 15 ? 15 : (value >= 50 ? 50 : 25);
+        save();
+    }
+
+    public void cycleAutopilotSwordMinDurability() {
+        int next = autopilotSwordMinDurability <= 15 ? 25 : (autopilotSwordMinDurability <= 25 ? 50 : 15);
+        setAutopilotSwordMinDurability(next);
+    }
+
+    public boolean autopilotArmorCheck() {
+        return autopilotArmorCheck;
+    }
+
+    public void setAutopilotArmorCheck(boolean value) {
+        this.autopilotArmorCheck = value;
+        save();
+    }
+
+    public boolean autopilotLandOnWear() {
+        return autopilotLandOnWear;
+    }
+
+    public void setAutopilotLandOnWear(boolean value) {
+        this.autopilotLandOnWear = value;
+        save();
+    }
+
+    public boolean autopilotStopLowPlayerHp() {
+        return autopilotStopLowPlayerHp;
+    }
+
+    public void setAutopilotStopLowPlayerHp(boolean value) {
+        this.autopilotStopLowPlayerHp = value;
+        save();
+    }
+
+    public boolean autopilotStopLowGhastHp() {
+        return autopilotStopLowGhastHp;
+    }
+
+    public void setAutopilotStopLowGhastHp(boolean value) {
+        this.autopilotStopLowGhastHp = value;
+        save();
+    }
+
+    public boolean autopilotStopForeignPlayer() {
+        return autopilotStopForeignPlayer;
+    }
+
+    public void setAutopilotStopForeignPlayer(boolean value) {
+        this.autopilotStopForeignPlayer = value;
+        save();
+    }
+
+    public boolean autopilotAutoEat() {
+        return autopilotAutoEat;
+    }
+
+    public void setAutopilotAutoEat(boolean value) {
+        this.autopilotAutoEat = value;
+        save();
+    }
+
+    public long autopilotStructureSeed() {
+        return autopilotStructureSeed;
+    }
+
+    public void setAutopilotStructureSeed(long value) {
+        boolean changed = this.autopilotStructureSeed != value || !this.autopilotStructureSeedSet;
+        this.autopilotStructureSeed = value;
+        this.autopilotStructureSeedSet = true;
+        if (changed) {
+            SeedStructureLocator.get().invalidate();
+        }
+        save();
+    }
+
+    public boolean autopilotStructureSeedSet() {
+        return autopilotStructureSeedSet;
+    }
+
+    public void setAutopilotStructureSeedSet(boolean value) {
+        boolean changed = this.autopilotStructureSeedSet != value;
+        this.autopilotStructureSeedSet = value;
+        if (changed) {
+            SeedStructureLocator.get().invalidate();
+        }
+        save();
+    }
+
+    public void clearAutopilotStructureSeed() {
+        boolean changed = this.autopilotStructureSeedSet || this.autopilotStructureSeed != 0L;
+        this.autopilotStructureSeed = 0L;
+        this.autopilotStructureSeedSet = false;
+        if (changed) {
+            SeedStructureLocator.get().invalidate();
+        }
+        save();
+    }
+
+    public StructureTargetType autopilotStructureType() {
+        return autopilotStructureType;
+    }
+
+    public void setAutopilotStructureType(StructureTargetType type) {
+        StructureTargetType next = type == null ? StructureTargetType.END_SHIPS : type;
+        boolean changed = this.autopilotStructureType != next;
+        this.autopilotStructureType = next;
+        if (changed) {
+            SeedStructureLocator.get().invalidate();
+        }
+        save();
+    }
+
+    public int autopilotEndCitySalt() {
+        return autopilotEndCitySalt;
+    }
+
+    public void setAutopilotEndCitySalt(int salt) {
+        boolean changed = this.autopilotEndCitySalt != salt;
+        this.autopilotEndCitySalt = salt;
+        if (changed) {
+            SeedStructureLocator.get().invalidate();
+        }
+        save();
+    }
+
+    public boolean autopilotShowStructuresOnMap() {
+        return autopilotShowStructuresOnMap;
+    }
+
+    public void setAutopilotShowStructuresOnMap(boolean value) {
+        this.autopilotShowStructuresOnMap = value;
+        save();
+    }
+
+    public ElytraFlightMode autopilotElytraMode() {
+        return autopilotElytraMode;
+    }
+
+    public void setAutopilotElytraMode(ElytraFlightMode mode) {
+        this.autopilotElytraMode = mode == null ? ElytraFlightMode.ROCKETS : mode;
+        save();
+    }
+
+    public int autopilotElytraSpeed() {
+        return autopilotElytraSpeed;
+    }
+
+    public void setAutopilotElytraSpeed(int speed) {
+        this.autopilotElytraSpeed = speed <= 18 ? 18 : (speed >= 29 ? 29 : 24);
+        save();
+    }
+
+    public boolean autopilotElytraAutoSwap() {
+        return autopilotElytraAutoSwap;
+    }
+
+    public void setAutopilotElytraAutoSwap(boolean value) {
+        this.autopilotElytraAutoSwap = value;
+        save();
+    }
+
+    public void resetMinimapLayout() {
+        this.minimapX = 0.0;
+        this.minimapY = 0.0;
+        this.minimapSize = 112;
+        this.minimapZoom = 0.5;
+        save();
+    }
+
+    private static double clamp01(double v) {
+        if (Double.isNaN(v) || Double.isInfinite(v)) {
+            return 0.0;
+        }
+        return Math.max(0.0, Math.min(1.0, v));
+    }
+
+    private static int clampSize(int v) {
+        int clamped = Math.max(MINIMAP_MIN_SIZE, Math.min(MINIMAP_MAX_SIZE, v));
+        int offset = clamped - MINIMAP_MIN_SIZE;
+        return MINIMAP_MIN_SIZE + Math.round((float) offset / MINIMAP_SIZE_STEP) * MINIMAP_SIZE_STEP;
+    }
+
+    private static double snapZoom(double v) {
+        double best = MINIMAP_ZOOMS[2];
+        double bestDiff = Double.MAX_VALUE;
+        for (double z : MINIMAP_ZOOMS) {
+            double d = Math.abs(z - v);
+            if (d < bestDiff) {
+                bestDiff = d;
+                best = z;
+            }
+        }
+        return best;
+    }
+
+    private Path file() {
+        return FabricLoader.getInstance().getConfigDir().resolve("chunkvault.properties");
+    }
+
+    private synchronized void load() {
+        Path file = file();
+        if (!Files.isRegularFile(file)) {
+            return;
+        }
+        Properties p = new Properties();
+        try (var in = Files.newInputStream(file)) {
+            p.load(in);
+            saveEntities = Boolean.parseBoolean(p.getProperty("saveEntities", "true"));
+            saveContainers = Boolean.parseBoolean(p.getProperty("saveContainers", "true"));
+            savePlayerInventory = Boolean.parseBoolean(p.getProperty("savePlayerInventory", "true"));
+            saveEnderChest = Boolean.parseBoolean(p.getProperty("saveEnderChest", "true"));
+            containerNotifyMode = ContainerNotifyMode.byId(p.getProperty("containerNotifyMode", "chat"));
+            preventMobSpawning = Boolean.parseBoolean(p.getProperty("preventMobSpawning", "true"));
+            useSeed = Boolean.parseBoolean(p.getProperty("useSeed", "false"));
+            seed = Long.parseLong(p.getProperty("seed", "0"));
+            minimapEnabled = Boolean.parseBoolean(p.getProperty("minimapEnabled", "true"));
+            if (p.containsKey("minimapX") && p.containsKey("minimapY")) {
+                minimapX = clamp01(Double.parseDouble(p.getProperty("minimapX", "0.0")));
+                minimapY = clamp01(Double.parseDouble(p.getProperty("minimapY", "0.0")));
+            } else {
+                String legacy = p.getProperty("minimapPosition", "top_left");
+                if ("top_right".equals(legacy)) {
+                    minimapX = 1.0;
+                    minimapY = 0.0;
+                } else if ("bottom_left".equals(legacy)) {
+                    minimapX = 0.0;
+                    minimapY = 1.0;
+                } else if ("bottom_right".equals(legacy)) {
+                    minimapX = 1.0;
+                    minimapY = 1.0;
+                } else {
+                    minimapX = 0.0;
+                    minimapY = 0.0;
+                }
+            }
+            minimapSize = clampSize(Integer.parseInt(p.getProperty("minimapSize", "112")));
+            minimapZoom = snapZoom(Double.parseDouble(p.getProperty("minimapZoom", "0.5")));
+            minimapHudEnabled = Boolean.parseBoolean(p.getProperty("minimapHudEnabled", "true"));
+            minimapHudAbove = Boolean.parseBoolean(p.getProperty("minimapHudAbove", "false"));
+            autopilotRouteMode = RouteMode.byId(p.getProperty("autopilotRouteMode", "spiral"));
+            autopilotOverlap = Math.max(0, Math.min(4, Integer.parseInt(p.getProperty("autopilotOverlap", "1"))));
+            autopilotHeightOverworld = Math.max(64, Math.min(318, Integer.parseInt(p.getProperty("autopilotHeightOverworld", "300"))));
+            autopilotHeightEnd = Math.max(64, Math.min(250, Integer.parseInt(p.getProperty("autopilotHeightEnd", "140"))));
+            autopilotHeightNether = Math.max(35, Math.min(120, Integer.parseInt(p.getProperty("autopilotHeightNether", "100"))));
+            autopilotTurnSpeed = Math.max(0, Math.min(2, Integer.parseInt(p.getProperty("autopilotTurnSpeed", "1"))));
+            autopilotNoPauseBg = Boolean.parseBoolean(p.getProperty("autopilotNoPauseBg", "true"));
+            autopilotEcoFps = Boolean.parseBoolean(p.getProperty("autopilotEcoFps", "true"));
+            autopilotShowRoute = Boolean.parseBoolean(p.getProperty("autopilotShowRoute", "true"));
+            autopilotAutoMlg = Boolean.parseBoolean(p.getProperty("autopilotAutoMlg", "true"));
+            autopilotMlgPickup = Boolean.parseBoolean(p.getProperty("autopilotMlgPickup", "true"));
+            autopilotAutoSwapSword = Boolean.parseBoolean(p.getProperty("autopilotAutoSwapSword", "true"));
+            int rawSword = Integer.parseInt(p.getProperty("autopilotSwordMinDurability", "25"));
+            autopilotSwordMinDurability = rawSword <= 15 ? 15 : (rawSword >= 50 ? 50 : 25);
+            autopilotArmorCheck = Boolean.parseBoolean(p.getProperty("autopilotArmorCheck", "true"));
+            autopilotLandOnWear = Boolean.parseBoolean(p.getProperty("autopilotLandOnWear", "false"));
+            autopilotStopLowPlayerHp = Boolean.parseBoolean(p.getProperty("autopilotStopLowPlayerHp", "true"));
+            autopilotStopLowGhastHp = Boolean.parseBoolean(p.getProperty("autopilotStopLowGhastHp", "true"));
+            autopilotStopForeignPlayer = Boolean.parseBoolean(p.getProperty("autopilotStopForeignPlayer", "false"));
+            autopilotAutoEat = Boolean.parseBoolean(p.getProperty("autopilotAutoEat", "true"));
+            autopilotStructureSeed = Long.parseLong(p.getProperty("autopilotStructureSeed", "0"));
+            autopilotStructureSeedSet = Boolean.parseBoolean(p.getProperty("autopilotStructureSeedSet", "false"));
+            autopilotStructureType = StructureTargetType.byId(p.getProperty("autopilotStructureType", "end_ships"));
+            autopilotEndCitySalt = Integer.parseInt(p.getProperty("autopilotEndCitySalt", Integer.toString(SeedStructureLocator.DEFAULT_END_CITY_SALT)));
+            autopilotShowStructuresOnMap = Boolean.parseBoolean(p.getProperty("autopilotShowStructuresOnMap", "true"));
+            autopilotElytraMode = ElytraFlightMode.byId(p.getProperty("autopilotElytraMode", "rockets"));
+            int rawElytraSpd = Integer.parseInt(p.getProperty("autopilotElytraSpeed", "24"));
+            autopilotElytraSpeed = rawElytraSpd <= 18 ? 18 : (rawElytraSpd >= 29 ? 29 : 24);
+            autopilotElytraAutoSwap = Boolean.parseBoolean(p.getProperty("autopilotElytraAutoSwap", "true"));
+            enabledContainers.clear();
+            for (ContainerCategory c : ContainerCategory.values()) {
+                if (Boolean.parseBoolean(p.getProperty("container." + c.key(), "true"))) {
+                    enabledContainers.add(c);
+                }
+            }
+            enabledHudItems.clear();
+            for (MinimapHudItem item : MinimapHudItem.values()) {
+                String def = Boolean.toString(item.defaultOn());
+                if (Boolean.parseBoolean(p.getProperty("minimapHud." + item.key(), def))) {
+                    enabledHudItems.add(item);
                 }
             }
         } catch (Exception e) {
-            source.sendFeedback(Component.literal("§c[ChunkVault] " + Lang.s("cmd.fix_failed", String.valueOf(e))));
-            return 0;
+            System.err.println("[ChunkVault] Failed to read settings, using defaults: " + e);
         }
-        if (fixed == 0) {
-            source.sendFeedback(Component.literal("§c[ChunkVault] " + Lang.s("cmd.world_not_found", name)));
-            return 0;
+    }
+
+    private synchronized void save() {
+        Properties p = new Properties();
+        p.setProperty("saveEntities", Boolean.toString(saveEntities));
+        p.setProperty("saveContainers", Boolean.toString(saveContainers));
+        p.setProperty("savePlayerInventory", Boolean.toString(savePlayerInventory));
+        p.setProperty("saveEnderChest", Boolean.toString(saveEnderChest));
+        p.setProperty("containerNotifyMode", containerNotifyMode.id());
+        p.setProperty("preventMobSpawning", Boolean.toString(preventMobSpawning));
+        p.setProperty("useSeed", Boolean.toString(useSeed));
+        p.setProperty("seed", Long.toString(seed));
+        p.setProperty("minimapEnabled", Boolean.toString(minimapEnabled));
+        p.setProperty("minimapX", Double.toString(minimapX));
+        p.setProperty("minimapY", Double.toString(minimapY));
+        p.setProperty("minimapSize", Integer.toString(minimapSize));
+        p.setProperty("minimapZoom", Double.toString(minimapZoom));
+        p.setProperty("minimapHudEnabled", Boolean.toString(minimapHudEnabled));
+        p.setProperty("minimapHudAbove", Boolean.toString(minimapHudAbove));
+        p.setProperty("autopilotRouteMode", autopilotRouteMode.id());
+        p.setProperty("autopilotOverlap", Integer.toString(autopilotOverlap));
+        p.setProperty("autopilotHeightOverworld", Integer.toString(autopilotHeightOverworld));
+        p.setProperty("autopilotHeightEnd", Integer.toString(autopilotHeightEnd));
+        p.setProperty("autopilotHeightNether", Integer.toString(autopilotHeightNether));
+        p.setProperty("autopilotTurnSpeed", Integer.toString(autopilotTurnSpeed));
+        p.setProperty("autopilotNoPauseBg", Boolean.toString(autopilotNoPauseBg));
+        p.setProperty("autopilotEcoFps", Boolean.toString(autopilotEcoFps));
+        p.setProperty("autopilotShowRoute", Boolean.toString(autopilotShowRoute));
+        p.setProperty("autopilotAutoMlg", Boolean.toString(autopilotAutoMlg));
+        p.setProperty("autopilotMlgPickup", Boolean.toString(autopilotMlgPickup));
+        p.setProperty("autopilotAutoSwapSword", Boolean.toString(autopilotAutoSwapSword));
+        p.setProperty("autopilotSwordMinDurability", Integer.toString(autopilotSwordMinDurability));
+        p.setProperty("autopilotArmorCheck", Boolean.toString(autopilotArmorCheck));
+        p.setProperty("autopilotLandOnWear", Boolean.toString(autopilotLandOnWear));
+        p.setProperty("autopilotStopLowPlayerHp", Boolean.toString(autopilotStopLowPlayerHp));
+        p.setProperty("autopilotStopLowGhastHp", Boolean.toString(autopilotStopLowGhastHp));
+        p.setProperty("autopilotStopForeignPlayer", Boolean.toString(autopilotStopForeignPlayer));
+        p.setProperty("autopilotAutoEat", Boolean.toString(autopilotAutoEat));
+        p.setProperty("autopilotStructureSeed", Long.toString(autopilotStructureSeed));
+        p.setProperty("autopilotStructureSeedSet", Boolean.toString(autopilotStructureSeedSet));
+        p.setProperty("autopilotStructureType", autopilotStructureType.id());
+        p.setProperty("autopilotEndCitySalt", Integer.toString(autopilotEndCitySalt));
+        p.setProperty("autopilotShowStructuresOnMap", Boolean.toString(autopilotShowStructuresOnMap));
+        p.setProperty("autopilotElytraMode", autopilotElytraMode.id());
+        p.setProperty("autopilotElytraSpeed", Integer.toString(autopilotElytraSpeed));
+        p.setProperty("autopilotElytraAutoSwap", Boolean.toString(autopilotElytraAutoSwap));
+        for (ContainerCategory c : ContainerCategory.values()) {
+            p.setProperty("container." + c.key(), Boolean.toString(enabledContainers.contains(c)));
         }
-        return 1;
-    }
-
-    private int map(FabricClientCommandSource source) {
-        openMapNextTick = true;
-        return 1;
-    }
-
-    private int chests(FabricClientCommandSource source) {
-        if (!ProjectMap.isOpen()) {
-            source.sendFeedback(Component.literal("§c[ChunkVault] " + Lang.s("db.no_project")));
-            return 0;
+        for (MinimapHudItem item : MinimapHudItem.values()) {
+            p.setProperty("minimapHud." + item.key(), Boolean.toString(enabledHudItems.contains(item)));
         }
-        openChestsNextTick = true;
-        return 1;
-    }
-
-    private int exportPng(FabricClientCommandSource source) {
-        var level = Minecraft.getInstance().level;
-        if (level == null) {
-            return 0;
+        try {
+            Path f = file();
+            Files.createDirectories(f.getParent());
+            Path tmp = f.resolveSibling(f.getFileName() + ".tmp");
+            try (var out = Files.newOutputStream(tmp)) {
+                p.store(out, "ChunkVault settings");
+            }
+            Files.move(tmp, f, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException e) {
+            System.err.println("[ChunkVault] Failed to save settings: " + e);
         }
-        String dim = level.dimension().identifier().toString();
-        return MapPngExporter.exportCurrentDimensionAsync(dim, null) ? 1 : 0;
-    }
-
-    private int settings(FabricClientCommandSource source) {
-        openSettingsNextTick = true;
-        return 1;
-    }
-
-    private int autoStart(FabricClientCommandSource source) {
-        return GhastAutopilot.get().start() ? 1 : 0;
-    }
-
-    private int autoStop(FabricClientCommandSource source) {
-        GhastAutopilot.get().stop();
-        return 1;
-    }
-
-    private int autoMode(FabricClientCommandSource source, String raw) {
-        RouteMode mode = RouteMode.byId(raw);
-        ChunkVaultSettings.get().setAutopilotRouteMode(mode);
-        source.sendFeedback(Component.literal("§a[ChunkVault] "
-                + Lang.s("autopilot.mode_set", Lang.s("autopilot.mode." + mode.id()))));
-        return 1;
-    }
-
-    private int autoHeight(FabricClientCommandSource source, int y) {
-        var level = Minecraft.getInstance().level;
-        String dim = level != null ? level.dimension().identifier().toString() : "minecraft:overworld";
-        ChunkVaultSettings.get().setAutopilotTargetY(dim, y);
-        source.sendFeedback(Component.literal("§a[ChunkVault] "
-                + Lang.s("autopilot.height_set", ChunkVaultSettings.get().autopilotTargetY(dim))));
-        return 1;
-    }
-
-    private int start(FabricClientCommandSource source, String name) {
-        if (PreviewModeState.isInPreviewWorld()) {
-            source.sendFeedback(Component.literal("§c[ChunkVault] " + Lang.s("preview.record_blocked")));
-            return 0;
-        }
-        int snapshotted = startRecording(name);
-        if (snapshotted >= 0) {
-            source.sendFeedback(Component.literal(
-                    "§a[ChunkVault] " + Lang.s("cmd.started", name, snapshotted)));
-        } else {
-            source.sendFeedback(Component.literal(
-                    "§c[ChunkVault] " + Lang.s("cmd.already", RecordingState.get().sessionName())));
-        }
-        return 1;
-    }
-
-    private int stop(FabricClientCommandSource source) {
-        StopResult result = stopRecording();
-        if (result == null) {
-            source.sendFeedback(Component.literal("§c[ChunkVault] " + Lang.s("cmd.not_active")));
-            return 0;
-        }
-        source.sendFeedback(Component.literal(
-                "§a[ChunkVault] " + Lang.s("cmd.done", result.chunks(), result.chests(), result.entities(), result.dir().toString())));
-        source.sendFeedback(Component.literal("§b[ChunkVault] " + Lang.s("cmd.hint_spawn")));
-        return 1;
-    }
-
-    private int status(FabricClientCommandSource source) {
-        if (!RecordingState.get().isActive()) {
-            source.sendFeedback(Component.literal("§7[ChunkVault] " + Lang.s("cmd.inactive")));
-            return 0;
-        }
-        var manager = RecordingState.get().saveManager();
-        source.sendFeedback(Component.literal(
-                "§b[ChunkVault] " + Lang.s("cmd.status",
-                        RecordingState.get().sessionName(),
-                        manager.chunksSaved(),
-                        manager.chestsSeen(),
-                        manager.entitiesSeen())));
-        return 1;
     }
 }
