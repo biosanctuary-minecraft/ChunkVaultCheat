@@ -139,18 +139,20 @@ public final class SafetyMonitor {
         ChunkVaultSettings s = ChunkVaultSettings.get();
 
         GhastAutopilot auto = GhastAutopilot.get();
-        if (auto.isActive()) {
+        ElytraAutopilot elytra = ElytraAutopilot.get();
+        boolean anyActive = auto.isActive() || elytra.isActive();
+        if (anyActive) {
             mlgArmedTicks = 120;
         } else if (mlgArmedTicks > 0) {
             mlgArmedTicks--;
         }
 
-        if (s.autopilotAutoMlg() && (auto.isActive() || mlgArmedTicks > 0 || mlgActive || mlgPlacedWater)) {
+        if (s.autopilotAutoMlg() && (anyActive || mlgArmedTicks > 0 || mlgActive || mlgPlacedWater)) {
             tickAutoMlg(mc, level, player, s);
         } else if (mlgActive || mlgPlacedWater) {
             resetMlg();
         }
-        if (!auto.isActive()) {
+        if (!anyActive) {
             landingTarget = null;
             landingReason = "";
             if (eatingNow) {
@@ -162,6 +164,10 @@ public final class SafetyMonitor {
             tickAutoEat(mc, player);
         } else if (eatingNow) {
             stopEating(mc);
+        }
+        if (elytra.isActive()) {
+            tickElytraSafety(mc, level, player, s, elytra);
+            return;
         }
 
         if (auto.state() == GhastAutopilot.State.LANDING && landingTarget != null) {
@@ -192,6 +198,134 @@ public final class SafetyMonitor {
         if (tickCounter % 10 == 0) {
             checkEquipment(mc, level, player, s);
         }
+    }
+
+    private void tickElytraSafety(Minecraft mc, ClientLevel level, LocalPlayer player,
+                                  ChunkVaultSettings s, ElytraAutopilot elytra) {
+        if (elytra.state() == ElytraAutopilot.State.EMERGENCY_LAND) {
+            return;
+        }
+        if (s.autopilotStopLowPlayerHp() && player.getHealth() <= 10.0f) {
+            handleElytraEmergency(mc, level, player, Lang.s("autopilot.alert.low_hp"));
+            return;
+        }
+        if (s.autopilotStopForeignPlayer() && tickCounter % 10 == 0) {
+            for (Player other : level.players()) {
+                if (other != player && !other.isSpectator()) {
+                    handleElytraEmergency(mc, level, player,
+                            Lang.s("autopilot.alert.player_near", other.getName().getString()));
+                    return;
+                }
+            }
+        }
+        if (tickCounter % 5 == 0) {
+            int rem = ElytraAutopilot.elytraRemainingDurability(player);
+            if (rem <= ElytraAutopilot.MIN_DURABILITY_START) {
+                if (s.autopilotElytraAutoSwap() && trySwapSpareElytra(mc, player, 25)) {
+                    player.sendSystemMessage(Component.literal("§e[ChunkVault] " + Lang.s("autopilot.elytra.swapped")));
+                } else {
+                    handleElytraEmergency(mc, level, player, Lang.s("autopilot.elytra.alert.durability"));
+                    return;
+                }
+            }
+        }
+        if (tickCounter % 10 == 0 && ElytraAutopilot.countSafeRockets(player) == 0) {
+            handleElytraEmergency(mc, level, player, Lang.s("autopilot.elytra.alert.no_rockets"));
+        }
+    }
+
+    private void handleElytraEmergency(Minecraft mc, ClientLevel level, LocalPlayer player, String reason) {
+        BlockPos spot = findElytraLandingSpot(level, player);
+        if (spot != null) {
+            ElytraAutopilot.get().beginEmergencyLanding(spot, reason);
+        } else {
+            ElytraAutopilot.get().beginOrbitAlert(reason);
+        }
+    }
+
+    private static boolean trySwapSpareElytra(Minecraft mc, LocalPlayer player, int minDurability) {
+        if (mc.gameMode == null) {
+            return false;
+        }
+        for (int invSlot = 0; invSlot < 36; invSlot++) {
+            ItemStack st = player.getInventory().getItem(invSlot);
+            if (!st.isEmpty() && st.is(Items.ELYTRA) && st.isDamageableItem()) {
+                int rem = st.getMaxDamage() - st.getDamageValue();
+                if (rem > minDurability) {
+                    int menuSlot = invSlot < 9 ? (36 + invSlot) : invSlot;
+                    int cid = player.inventoryMenu.containerId;
+                    mc.gameMode.handleContainerInput(cid, menuSlot, 0, ContainerInput.PICKUP, player);
+                    mc.gameMode.handleContainerInput(cid, 6, 0, ContainerInput.PICKUP, player);
+                    mc.gameMode.handleContainerInput(cid, menuSlot, 0, ContainerInput.PICKUP, player);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static BlockPos findElytraLandingSpot(ClientLevel level, LocalPlayer player) {
+        if (Level.NETHER.equals(level.dimension())) {
+            return null;
+        }
+        boolean allowWater = Level.OVERWORLD.equals(level.dimension());
+        int cx = player.blockPosition().getX();
+        int cz = player.blockPosition().getZ();
+        BlockPos best = null;
+        double bestDistSq = Double.MAX_VALUE;
+
+        for (int r = 0; r <= 96; r += 8) {
+            for (int ox = -r; ox <= r; ox += 8) {
+                for (int oz = -r; oz <= r; oz += 8) {
+                    if (r > 0 && Math.abs(ox) != r && Math.abs(oz) != r) {
+                        continue;
+                    }
+                    int x = cx + ox;
+                    int z = cz + oz;
+                    if (!RoutePlanner.isInsideSafeBorder(level, x, z, ElytraAutopilot.BORDER_MARGIN_ELYTRA)) {
+                        continue;
+                    }
+                    int surfY = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z) - 1;
+                    if (surfY < level.getMinY() + 2) {
+                        continue;
+                    }
+                    BlockPos candidate = new BlockPos(x, surfY, z);
+                    boolean ok = isFlatDrySafePad(level, candidate)
+                            || (allowWater && isCalmWaterPad(level, candidate));
+                    if (ok && !hasHostilesNear(level, candidate, 24.0)) {
+                        double dSq = (double) ox * ox + (double) oz * oz;
+                        if (dSq < bestDistSq) {
+                            bestDistSq = dSq;
+                            best = candidate;
+                        }
+                    }
+                }
+            }
+            if (best != null) {
+                return best;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isCalmWaterPad(ClientLevel level, BlockPos center) {
+        int baseY = center.getY();
+        BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
+        for (int dx = -2; dx <= 2; dx++) {
+            for (int dz = -2; dz <= 2; dz++) {
+                mpos.set(center.getX() + dx, baseY, center.getZ() + dz);
+                if (!level.getBlockState(mpos).is(Blocks.WATER)) {
+                    return false;
+                }
+                for (int above = 1; above <= 5; above++) {
+                    mpos.set(center.getX() + dx, baseY + above, center.getZ() + dz);
+                    if (!level.getBlockState(mpos).isAir()) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
     }
 
     private void triggerAlert(Minecraft mc, String reason) {
@@ -458,6 +592,9 @@ public final class SafetyMonitor {
             mlgSwappedThisFall = false;
             if (GhastAutopilot.get().isActive()) {
                 GhastAutopilot.get().stopWithAlert(Lang.s("autopilot.alert.fell"));
+            }
+            if (ElytraAutopilot.get().isActive()) {
+                ElytraAutopilot.get().stopWithAlert(Lang.s("autopilot.alert.fell"));
             }
             flashWindow(mc);
         }
