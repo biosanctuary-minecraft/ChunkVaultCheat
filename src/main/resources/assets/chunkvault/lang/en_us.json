@@ -457,6 +457,8 @@
   "chunkvault.autopilot.elytra.need_elytra": "Equip an Elytra in your chest slot first.",
   "chunkvault.autopilot.elytra.low_durability": "Elytra durability is too low to start autopilot.",
   "chunkvault.autopilot.elytra.need_air": "Jump into the air / take off with Elytra, then press AUTO.",
+  "chunkvault.autopilot.elytra.takeoff_blocked": "Not enough free space above you to take off (need open sky).",
+  "chunkvault.autopilot.elytra.takeoff_failed": "Elytra takeoff failed.",
   "chunkvault.autopilot.elytra.started": "Elytra autopilot started: %s (target Y=%s)",
   "chunkvault.autopilot.elytra.stopped": "Elytra autopilot stopped.",
   "chunkvault.autopilot.elytra.mode.rockets": "Rockets",
