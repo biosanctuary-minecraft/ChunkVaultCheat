@@ -156,8 +156,10 @@ public final class GhastAutopilot {
 
         ChunkVaultSettings s = ChunkVaultSettings.get();
         if (s.autopilotRouteMode() == RouteMode.STRUCTURES) {
-            if (!"minecraft:the_end".equals(dim)) {
-                player.sendSystemMessage(Component.literal("§c[ChunkVault] " + Lang.s("autopilot.structures.need_end")));
+            if (!s.autopilotStructureType().requiredDimension().equals(dim)) {
+                String msgKey = s.autopilotStructureType() == StructureTargetType.STRONGHOLDS
+                        ? "autopilot.structures.need_overworld" : "autopilot.structures.need_end";
+                player.sendSystemMessage(Component.literal("§c[ChunkVault] " + Lang.s(msgKey)));
                 return false;
             }
             if (!s.autopilotStructureSeedSet()) {
