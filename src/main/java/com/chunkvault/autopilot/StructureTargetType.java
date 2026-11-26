@@ -2,7 +2,8 @@ package com.chunkvault.autopilot;
 
 public enum StructureTargetType {
     END_SHIPS("end_ships"),
-    END_CITIES("end_cities");
+    END_CITIES("end_cities"),
+    STRONGHOLDS("strongholds");
 
     private final String id;
 
@@ -14,6 +15,10 @@ public enum StructureTargetType {
         return id;
     }
 
+    public String requiredDimension() {
+        return this == STRONGHOLDS ? "minecraft:overworld" : "minecraft:the_end";
+    }
+
     public StructureTargetType next() {
         StructureTargetType[] all = values();
         return all[(ordinal() + 1) % all.length];
@@ -22,7 +27,7 @@ public enum StructureTargetType {
     public static StructureTargetType byId(String id) {
         if (id != null) {
             for (StructureTargetType t : values()) {
-                if (t.id.equals(id)) {
+                if (t.id.equalsIgnoreCase(id)) {
                     return t;
                 }
             }
