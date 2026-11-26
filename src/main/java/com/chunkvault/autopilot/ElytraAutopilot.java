@@ -74,6 +74,8 @@ public final class ElytraAutopilot {
     private double lastSpeedX;
     private double lastSpeedZ;
     private boolean hasLastSpeedPos;
+    private volatile long flightStartMs;
+    private volatile int rocketsFired;
 
     private ElytraAutopilot() {}
 
@@ -95,6 +97,25 @@ public final class ElytraAutopilot {
 
     public double smoothedSpeedBps() {
         return smoothedSpeedBps;
+    }
+
+    public double estimatedRocketsPerSecond() {
+        long start = flightStartMs;
+        int fired = rocketsFired;
+        if (start > 0L && fired >= 3) {
+            double elapsedSec = (System.currentTimeMillis() - start) / 1000.0;
+            if (elapsedSec >= 15.0) {
+                return Math.max(0.005, Math.min(1.0, fired / elapsedSec));
+            }
+        }
+        return ChunkVaultSettings.get().autopilotElytraMode() == ElytraFlightMode.GLIDE_HYBRID ? 0.04 : 0.25;
+    }
+
+    public static String formatRocketEstimate(long count) {
+        if (count < 1000L) {
+            return "~" + count;
+        }
+        return String.format(java.util.Locale.ROOT, "~%.1fk", count / 1000.0);
     }
 
     public boolean isActive() {
@@ -221,6 +242,8 @@ public final class ElytraAutopilot {
         glideClimbing = false;
         hasLastSpeedPos = false;
         smoothedSpeedBps = 0.0;
+        flightStartMs = System.currentTimeMillis();
+        rocketsFired = 0;
 
         if (!player.isFallFlying() && !player.onGround() && player.getDeltaMovement().y < -0.15) {
             sendStartFallFlying(mc, player);
@@ -611,6 +634,7 @@ public final class ElytraAutopilot {
         if (isSafeFlightRocket(player.getOffhandItem())) {
             mc.gameMode.useItem(player, InteractionHand.OFF_HAND);
             rocketCooldown = ROCKET_COOLDOWN_TICKS;
+            rocketsFired++;
             return true;
         }
 
@@ -629,6 +653,7 @@ public final class ElytraAutopilot {
         }
         mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
         rocketCooldown = ROCKET_COOLDOWN_TICKS;
+            rocketsFired++;
         return true;
     }
 
