@@ -1,5 +1,6 @@
 package com.chunkvault.state;
 
+import com.chunkvault.autopilot.ElytraFlightMode;
 import com.chunkvault.autopilot.RouteMode;
 import com.chunkvault.autopilot.SeedStructureLocator;
 import com.chunkvault.autopilot.StructureTargetType;
@@ -144,6 +145,9 @@ public final class ChunkVaultSettings {
     private volatile StructureTargetType autopilotStructureType = StructureTargetType.END_SHIPS;
     private volatile int autopilotEndCitySalt = SeedStructureLocator.DEFAULT_END_CITY_SALT;
     private volatile boolean autopilotShowStructuresOnMap = true;
+    private volatile ElytraFlightMode autopilotElytraMode = ElytraFlightMode.ROCKETS;
+    private volatile int autopilotElytraSpeed = 24;
+    private volatile boolean autopilotElytraAutoSwap = true;
     private final EnumSet<ContainerCategory> enabledContainers = EnumSet.allOf(ContainerCategory.class);
     private final EnumSet<MinimapHudItem> enabledHudItems = defaultHudItems();
 
@@ -620,6 +624,33 @@ public final class ChunkVaultSettings {
         save();
     }
 
+    public ElytraFlightMode autopilotElytraMode() {
+        return autopilotElytraMode;
+    }
+
+    public void setAutopilotElytraMode(ElytraFlightMode mode) {
+        this.autopilotElytraMode = mode == null ? ElytraFlightMode.ROCKETS : mode;
+        save();
+    }
+
+    public int autopilotElytraSpeed() {
+        return autopilotElytraSpeed;
+    }
+
+    public void setAutopilotElytraSpeed(int speed) {
+        this.autopilotElytraSpeed = speed <= 18 ? 18 : (speed >= 29 ? 29 : 24);
+        save();
+    }
+
+    public boolean autopilotElytraAutoSwap() {
+        return autopilotElytraAutoSwap;
+    }
+
+    public void setAutopilotElytraAutoSwap(boolean value) {
+        this.autopilotElytraAutoSwap = value;
+        save();
+    }
+
     public void resetMinimapLayout() {
         this.minimapX = 0.0;
         this.minimapY = 0.0;
@@ -723,6 +754,10 @@ public final class ChunkVaultSettings {
             autopilotStructureType = StructureTargetType.byId(p.getProperty("autopilotStructureType", "end_ships"));
             autopilotEndCitySalt = Integer.parseInt(p.getProperty("autopilotEndCitySalt", Integer.toString(SeedStructureLocator.DEFAULT_END_CITY_SALT)));
             autopilotShowStructuresOnMap = Boolean.parseBoolean(p.getProperty("autopilotShowStructuresOnMap", "true"));
+            autopilotElytraMode = ElytraFlightMode.byId(p.getProperty("autopilotElytraMode", "rockets"));
+            int rawElytraSpd = Integer.parseInt(p.getProperty("autopilotElytraSpeed", "24"));
+            autopilotElytraSpeed = rawElytraSpd <= 18 ? 18 : (rawElytraSpd >= 29 ? 29 : 24);
+            autopilotElytraAutoSwap = Boolean.parseBoolean(p.getProperty("autopilotElytraAutoSwap", "true"));
             enabledContainers.clear();
             for (ContainerCategory c : ContainerCategory.values()) {
                 if (Boolean.parseBoolean(p.getProperty("container." + c.key(), "true"))) {
@@ -782,6 +817,9 @@ public final class ChunkVaultSettings {
         p.setProperty("autopilotStructureType", autopilotStructureType.id());
         p.setProperty("autopilotEndCitySalt", Integer.toString(autopilotEndCitySalt));
         p.setProperty("autopilotShowStructuresOnMap", Boolean.toString(autopilotShowStructuresOnMap));
+        p.setProperty("autopilotElytraMode", autopilotElytraMode.id());
+        p.setProperty("autopilotElytraSpeed", Integer.toString(autopilotElytraSpeed));
+        p.setProperty("autopilotElytraAutoSwap", Boolean.toString(autopilotElytraAutoSwap));
         for (ContainerCategory c : ContainerCategory.values()) {
             p.setProperty("container." + c.key(), Boolean.toString(enabledContainers.contains(c)));
         }
