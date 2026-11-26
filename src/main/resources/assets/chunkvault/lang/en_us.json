@@ -473,5 +473,9 @@
   "chunkvault.autopilot.set.elytra_speed": "Elytra rocket speed",
   "chunkvault.autopilot.set.elytra_speed.desc": "Target cruise speed threshold for firing rockets",
   "chunkvault.autopilot.set.elytra_autoswap": "Auto-swap Elytra",
-  "chunkvault.autopilot.set.elytra_autoswap.desc": "Automatically equip spare Elytra mid-flight at <=20 durability"
+  "chunkvault.autopilot.set.elytra_autoswap.desc": "Automatically equip spare Elytra mid-flight at <=20 durability",
+  "chunkvault.autopilot.struct.strongholds": "Strongholds",
+  "chunkvault.autopilot.struct.tip.stronghold": "Stronghold (predicted)",
+  "chunkvault.autopilot.structures.need_overworld": "Strongholds autopilot only works in the Overworld.",
+  "chunkvault.hud.structures_eta_strongholds": "Strongholds: %s / %s (%s) • %s • ETA: %s"
 }
