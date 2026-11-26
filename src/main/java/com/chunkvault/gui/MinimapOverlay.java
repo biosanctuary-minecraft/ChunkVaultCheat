@@ -1,6 +1,7 @@
 package com.chunkvault.gui;
 
 import com.chunkvault.Lang;
+import com.chunkvault.autopilot.ElytraAutopilot;
 import com.chunkvault.autopilot.GhastAutopilot;
 import com.chunkvault.autopilot.RoutePlanner;
 import com.chunkvault.autopilot.SeedStructureLocator;
@@ -793,7 +794,7 @@ public final class MinimapOverlay {
         int lineW = Math.max(1, (int) Math.round(dev));
         double prevX = pcx;
         double prevY = pcy;
-        boolean startFromPlayer = GhastAutopilot.get().isActive();
+        boolean startFromPlayer = GhastAutopilot.get().isActive() || ElytraAutopilot.get().isActive();
         for (int i = 0; i < wps.size(); i++) {
             BlockPos wp = wps.get(i);
             double wx = (mapCX + (wp.getX() + 0.5 - centerX) * scale) * dev;
@@ -804,7 +805,7 @@ public final class MinimapOverlay {
             prevX = wx;
             prevY = wy;
         }
-        BlockPos cur = GhastAutopilot.get().currentTarget();
+        BlockPos cur = GhastAutopilot.get().isActive() ? GhastAutopilot.get().currentTarget() : (ElytraAutopilot.get().isActive() ? ElytraAutopilot.get().currentTarget() : null);
         if (cur == null) {
             cur = wps.get(0);
         }
