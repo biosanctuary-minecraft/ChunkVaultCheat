@@ -2,6 +2,7 @@ package com.chunkvault.mixin;
 
 import com.chunkvault.gui.MapCache;
 import com.chunkvault.gui.ProjectMap;
+import com.chunkvault.state.ChunkVaultSettings;
 import com.chunkvault.state.DirtyChunkTracker;
 import com.chunkvault.state.RecordingState;
 import net.minecraft.client.Minecraft;
@@ -12,6 +13,8 @@ import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundForgetLevelChunkPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
 import net.minecraft.network.protocol.game.ClientboundSectionBlocksUpdatePacket;
+import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.chunk.EmptyLevelChunk;
 import net.minecraft.world.level.chunk.LevelChunk;
 import org.spongepowered.asm.mixin.Mixin;
@@ -94,6 +97,28 @@ public abstract class ChunkCaptureMixin {
             if (manager.saveChunk(level, levelChunk)) {
                 MapCache.update(level, levelChunk);
                 ProjectMap.onChunkRecorded(dim, cx, cz);
+            }
+        }
+    }
+
+    @Inject(method = "handleRemoveEntities", at = @At("HEAD"))
+    private void chunkvault$onEntitiesRemoving(ClientboundRemoveEntitiesPacket packet, CallbackInfo ci) {
+        Minecraft mc = Minecraft.getInstance();
+        if (!mc.isSameThread()) {
+            return;
+        }
+        ClientLevel level = mc.level;
+        if (level == null || !RecordingState.get().isActive() || !ChunkVaultSettings.get().saveEntities()) {
+            return;
+        }
+        var manager = RecordingState.get().saveManager();
+        if (manager == null) {
+            return;
+        }
+        for (int id : packet.getEntityIds()) {
+            Entity e = level.getEntity(id);
+            if (e != null) {
+                manager.captureSingleEntity(level, e);
             }
         }
     }
