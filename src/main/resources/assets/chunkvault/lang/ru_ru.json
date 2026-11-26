@@ -448,5 +448,10 @@
   "chunkvault.hud.structures_eta": "Корабли: %s / %s (%s) • %s • ETA: %s",
   "chunkvault.hud.structures_eta_cities": "Города: %s / %s (%s) • %s • ETA: %s",
   "chunkvault.hud.dist_m": "%sм",
-  "chunkvault.hud.dist_km": "%sкм"
+  "chunkvault.hud.dist_km": "%sкм",
+  "chunkvault.settings.row.container_notify": "Уведомления о хранилищах",
+  "chunkvault.settings.row.container_notify.desc": "Где показывать сообщения о сохранённых сундуках",
+  "chunkvault.settings.notify.chat": "Чат",
+  "chunkvault.settings.notify.screen": "На экране",
+  "chunkvault.settings.notify.off": "Выкл"
 }
