@@ -68,7 +68,7 @@ public final class AreaHudOverlay {
         ElytraAutopilot.State est = elytra.state();
         RoutePlanner planner = RoutePlanner.get();
         boolean structMode = settings.autopilotRouteMode() == RouteMode.STRUCTURES
-                && sameDim && "minecraft:the_end".equals(curDim);
+                && sameDim && settings.autopilotStructureType().requiredDimension().equals(curDim);
 
         if (structMode && settings.autopilotStructureSeedSet()) {
             planner.ensureStructureRoute(mc, mc.level, mc.player.getX(), mc.player.getZ(), settings.autopilotTargetY(curDim));
@@ -133,8 +133,10 @@ public final class AreaHudOverlay {
             }
             long sEtaSec = (spd >= 0.3 && remDist > 1.0) ? Math.round(remDist / spd) : -1L;
             String sEtaText = remDist <= 1.0 ? Lang.s("hud.eta_s", 0) : AreaEtaTracker.formatEta(sEtaSec);
-            String key = settings.autopilotStructureType() == StructureTargetType.END_SHIPS
-                    ? "hud.structures_eta" : "hud.structures_eta_cities";
+            StructureTargetType stType = settings.autopilotStructureType();
+            String key = stType == StructureTargetType.STRONGHOLDS
+                    ? "hud.structures_eta_strongholds"
+                    : (stType == StructureTargetType.END_SHIPS ? "hud.structures_eta" : "hud.structures_eta_cities");
             etaLine = Lang.s(key, sVis, sTot, sPctText, distText, sEtaText);
             if (elytra.isActive() && sEtaSec > 0L) {
                 long estRockets = Math.max(1L, Math.round(sEtaSec * elytra.estimatedRocketsPerSecond()));
