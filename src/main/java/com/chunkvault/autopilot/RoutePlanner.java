@@ -74,6 +74,8 @@ public final class RoutePlanner {
     private int segmentResumePos;
     private boolean segmentForward = true;
     private boolean lastSegmentFinished = true;
+    private boolean segmentPartial;
+    private int segmentPartialEnd;
 
     private boolean completed;
     private boolean waitingForStructures;
@@ -186,6 +188,7 @@ public final class RoutePlanner {
         segmentResumePos = 0;
         segmentForward = true;
         lastSegmentFinished = true;
+        segmentPartial = false;
         lastMode = null;
         lastEffR = 0;
         lastOverlap = -1;
@@ -408,6 +411,7 @@ public final class RoutePlanner {
         segmentResumePos = 0;
         segmentForward = true;
         lastSegmentFinished = true;
+        segmentPartial = false;
 
         int pcx = (int) Math.floor(px / 16.0);
         int pcz = (int) Math.floor(pz / 16.0);
@@ -719,6 +723,9 @@ public final class RoutePlanner {
                 if (!lastSegmentFinished) {
                     return;
                 }
+                if (segmentPartial && queue.size() > beforeSize) {
+                    return;
+                }
                 snakeLaneIndex++;
                 if (finalLane) {
                     snakeExhausted = true;
@@ -743,6 +750,9 @@ public final class RoutePlanner {
                 if (!lastSegmentFinished) {
                     return;
                 }
+                if (segmentPartial && queue.size() > beforeSize) {
+                    return;
+                }
                 snakeLaneIndex++;
                 if (finalLane) {
                     snakeExhausted = true;
@@ -760,6 +770,9 @@ public final class RoutePlanner {
                                       boolean pickNearest, int playerCx, int outwardDir,
                                       int effR, int lineReach, int targetY) {
         lastSegmentFinished = true;
+        if (!segmentResumeActive) {
+            segmentPartial = false;
+        }
         int clampedLaneZ = clampInt(laneZ, flyMinCz, flyMaxCz);
         int bandZ0 = Math.max(effMinCz, clampedLaneZ - lineReach);
         int bandZ1 = Math.min(effMaxCz, clampedLaneZ + lineReach);
@@ -797,19 +810,35 @@ public final class RoutePlanner {
         int end;
         if (segmentResumeActive) {
             forward = segmentForward;
-            end = forward ? lastMissing : firstMissing;
+            end = segmentPartial
+                    ? clampInt(segmentPartialEnd, firstMissing, lastMissing)
+                    : (forward ? lastMissing : firstMissing);
             if ((forward && segmentResumePos > end) || (!forward && segmentResumePos < end)) {
                 segmentResumeActive = false;
                 return steps;
             }
             start = clampInt(segmentResumePos, firstMissing, lastMissing);
         } else {
-            forward = pickNearest
-                    ? Math.abs(playerCx - firstMissing) <= Math.abs(playerCx - lastMissing)
-                    : defaultForward;
+            int lead = SEGMENT_STEP_CHUNKS * 2;
+            boolean inside = pickNearest
+                    && playerCx - firstMissing > lead
+                    && lastMissing - playerCx > lead;
+            if (inside) {
+                // Игрок посреди незаписанного участка: сначала идём от него к ближайшему
+                // концу прямо по полосе (и записываем), остаток доберём следующим проходом.
+                forward = Math.abs(playerCx - firstMissing) > Math.abs(playerCx - lastMissing);
+                start = clampInt(playerCx + (forward ? lead : -lead), firstMissing, lastMissing);
+                end = forward ? lastMissing : firstMissing;
+                segmentPartial = true;
+                segmentPartialEnd = end;
+            } else {
+                forward = pickNearest
+                        ? Math.abs(playerCx - firstMissing) <= Math.abs(playerCx - lastMissing)
+                        : defaultForward;
+                start = forward ? firstMissing : lastMissing;
+                end = forward ? lastMissing : firstMissing;
+            }
             segmentForward = forward;
-            start = forward ? firstMissing : lastMissing;
-            end = forward ? lastMissing : firstMissing;
         }
 
         int dir = forward ? 1 : -1;
@@ -863,6 +892,9 @@ public final class RoutePlanner {
                                     boolean pickNearest, int playerCz, int outwardDir,
                                     int effR, int lineReach, int targetY) {
         lastSegmentFinished = true;
+        if (!segmentResumeActive) {
+            segmentPartial = false;
+        }
         int clampedLaneX = clampInt(laneX, flyMinCx, flyMaxCx);
         int bandX0 = Math.max(effMinCx, clampedLaneX - lineReach);
         int bandX1 = Math.min(effMaxCx, clampedLaneX + lineReach);
@@ -900,19 +932,35 @@ public final class RoutePlanner {
         int end;
         if (segmentResumeActive) {
             forward = segmentForward;
-            end = forward ? lastMissing : firstMissing;
+            end = segmentPartial
+                    ? clampInt(segmentPartialEnd, firstMissing, lastMissing)
+                    : (forward ? lastMissing : firstMissing);
             if ((forward && segmentResumePos > end) || (!forward && segmentResumePos < end)) {
                 segmentResumeActive = false;
                 return steps;
             }
             start = clampInt(segmentResumePos, firstMissing, lastMissing);
         } else {
-            forward = pickNearest
-                    ? Math.abs(playerCz - firstMissing) <= Math.abs(playerCz - lastMissing)
-                    : defaultForward;
+            int lead = SEGMENT_STEP_CHUNKS * 2;
+            boolean inside = pickNearest
+                    && playerCz - firstMissing > lead
+                    && lastMissing - playerCz > lead;
+            if (inside) {
+                // Игрок посреди незаписанного участка: сначала идём от него к ближайшему
+                // концу прямо по полосе (и записываем), остаток доберём следующим проходом.
+                forward = Math.abs(playerCz - firstMissing) > Math.abs(playerCz - lastMissing);
+                start = clampInt(playerCz + (forward ? lead : -lead), firstMissing, lastMissing);
+                end = forward ? lastMissing : firstMissing;
+                segmentPartial = true;
+                segmentPartialEnd = end;
+            } else {
+                forward = pickNearest
+                        ? Math.abs(playerCz - firstMissing) <= Math.abs(playerCz - lastMissing)
+                        : defaultForward;
+                start = forward ? firstMissing : lastMissing;
+                end = forward ? lastMissing : firstMissing;
+            }
             segmentForward = forward;
-            start = forward ? firstMissing : lastMissing;
-            end = forward ? lastMissing : firstMissing;
         }
 
         int dir = forward ? 1 : -1;
