@@ -58,6 +58,7 @@ public final class WorldSaveManager {
     private final Map<String, SimpleRegionFile> openRegions = new HashMap<>();
     private final Set<String> recordedChunks = ConcurrentHashMap.newKeySet();
     private final Map<UUID, EntityRecord> entityRecords = new ConcurrentHashMap<>();
+    private final Map<UUID, Long> lastEntitySnapshotMs = new ConcurrentHashMap<>();
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "chunkvault-io");
         t.setDaemon(true);
@@ -184,9 +185,56 @@ public final class WorldSaveManager {
         }
     }
 
+    public void captureSingleEntity(ClientLevel level, Entity entity) {
+        if (closed || level == null || entity == null || !ChunkVaultSettings.get().saveEntities()) {
+            return;
+        }
+        try {
+            if (entity instanceof Player || entity.isPassenger() || entity.isRemoved()
+                    || !entity.getType().canSerialize()) {
+                return;
+            }
+            String dimensionId = level.dimension().identifier().toString();
+            int chunkX = (int) Math.floor(entity.getX() / 16.0);
+            int chunkZ = (int) Math.floor(entity.getZ() / 16.0);
+            if (!AreaPlan.allowsChunk(dimensionId, chunkX, chunkZ)) {
+                return;
+            }
+            Map<Long, MapCache.ChunkColors> projectChunks = ProjectMap.forDimension(dimensionId);
+            boolean chunkRecorded = recordedChunks.contains(dimensionId + ":" + chunkX + "," + chunkZ)
+                    || projectChunks.containsKey(MapCache.key(chunkX, chunkZ));
+            if (!chunkRecorded) {
+                return;
+            }
+            String entitiesFolder = regionFolderFor(level).replaceAll("region$", "entities");
+            String entityId = EntityType.getKey(entity.getType()).toString();
+            if (entity instanceof ItemFrame frame) {
+                ItemStack held = frame.getItem();
+                if (!held.isEmpty() && held.is(Items.ELYTRA)) {
+                    ContainerDatabase.putItemFrame(level, frame.getPos(), entityId, held);
+                }
+            } else if (entity instanceof ItemEntity itemEntity) {
+                ItemStack dropped = itemEntity.getItem();
+                if (!dropped.isEmpty() && dropped.is(Items.ELYTRA)) {
+                    ContainerDatabase.putItemFrame(level, itemEntity.blockPosition(), "minecraft:elytra", dropped);
+                }
+            }
+            TagValueOutput output = TagValueOutput.createWithContext(ProblemReporter.DISCARDING, level.registryAccess());
+            output.putString("id", entityId);
+            entity.saveWithoutId(output);
+            entityRecords.put(entity.getUUID(), new EntityRecord(entitiesFolder, chunkX, chunkZ, output.buildResult()));
+            lastEntitySnapshotMs.put(entity.getUUID(), System.currentTimeMillis());
+        } catch (Throwable ignored) {
+        }
+    }
+
     public void snapshotEntities(ClientLevel level) {
         if (closed || !ChunkVaultSettings.get().saveEntities()) {
             return;
+        }
+        long nowMs = System.currentTimeMillis();
+        if (lastEntitySnapshotMs.size() > 16384) {
+            lastEntitySnapshotMs.clear();
         }
         String dimensionId = level.dimension().identifier().toString();
         String entitiesFolder = regionFolderFor(level).replaceAll("region$", "entities");
@@ -209,9 +257,11 @@ public final class WorldSaveManager {
                     continue;
                 }
                 String entityId = EntityType.getKey(entity.getType()).toString();
+                boolean isElytraEntity = false;
                 if (entity instanceof ItemFrame frame) {
                     ItemStack held = frame.getItem();
                     if (!held.isEmpty() && held.is(Items.ELYTRA)) {
+                        isElytraEntity = true;
                         String k = ContainerDatabase.putItemFrame(level, frame.getPos(), entityId, held);
                         if (k != null) {
                             liveElytraKeys.add(k);
@@ -220,22 +270,30 @@ public final class WorldSaveManager {
                 } else if (entity instanceof ItemEntity itemEntity) {
                     ItemStack dropped = itemEntity.getItem();
                     if (!dropped.isEmpty() && dropped.is(Items.ELYTRA)) {
+                        isElytraEntity = true;
                         String k = ContainerDatabase.putItemFrame(level, itemEntity.blockPosition(), "minecraft:elytra", dropped);
                         if (k != null) {
                             liveElytraKeys.add(k);
                         }
                     }
                 }
+                UUID uuid = entity.getUUID();
+                Long prevMs = lastEntitySnapshotMs.get(uuid);
+                if (!isElytraEntity && prevMs != null && nowMs - prevMs < 1000L) {
+                    continue;
+                }
                 TagValueOutput output = TagValueOutput.createWithContext(ProblemReporter.DISCARDING, level.registryAccess());
                 output.putString("id", entityId);
                 entity.saveWithoutId(output);
-                entityRecords.put(entity.getUUID(), new EntityRecord(entitiesFolder, chunkX, chunkZ, output.buildResult()));
+                entityRecords.put(uuid, new EntityRecord(entitiesFolder, chunkX, chunkZ, output.buildResult()));
+                lastEntitySnapshotMs.put(uuid, nowMs);
             } catch (Throwable ignored) {
             }
         }
         net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
         if (mc.player != null) {
-            ContainerDatabase.syncNearbyElytraEntities(level, mc.player.getX(), mc.player.getZ(), 24.0, liveElytraKeys);
+            ContainerDatabase.syncNearbyElytraEntities(
+                    level, mc.player.getX(), mc.player.getY(), mc.player.getZ(), 24.0, liveElytraKeys);
         }
     }
 
