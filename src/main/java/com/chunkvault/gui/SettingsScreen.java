@@ -173,7 +173,7 @@ public class SettingsScreen extends Screen {
             case TAB_RECORDING -> 7;
             case TAB_WORLD -> 3;
             case TAB_MINIMAP -> 6 + HUD_ITEMS.length;
-            case TAB_AUTOPILOT -> 23;
+            case TAB_AUTOPILOT -> 26;
             case TAB_HOTKEYS -> hotkeyEntries.size();
             default -> 0;
         };
@@ -701,6 +701,19 @@ public class SettingsScreen extends Screen {
                 Lang.s("autopilot.set.show_structures"), Lang.s("autopilot.set.show_structures.desc"),
                 s.autopilotShowStructuresOnMap() ? Lang.s("common.on") : Lang.s("common.off"),
                 s.autopilotShowStructuresOnMap(), true);
+
+        drawToggleRow(g, 23, contentRight, mouseX, mouseY, 0xFF55DDFF,
+                Lang.s("autopilot.set.elytra_mode"), Lang.s("autopilot.set.elytra_mode.desc"),
+                Lang.s("autopilot.elytra.mode." + s.autopilotElytraMode().id()), true, true);
+
+        drawToggleRow(g, 24, contentRight, mouseX, mouseY, 0xFF55DDFF,
+                Lang.s("autopilot.set.elytra_speed"), Lang.s("autopilot.set.elytra_speed.desc"),
+                s.autopilotElytraSpeed() + " " + Lang.s("autopilot.elytra.bps"), true, true);
+
+        drawToggleRow(g, 25, contentRight, mouseX, mouseY, 0xFFFFB830,
+                Lang.s("autopilot.set.elytra_autoswap"), Lang.s("autopilot.set.elytra_autoswap.desc"),
+                s.autopilotElytraAutoSwap() ? Lang.s("common.on") : Lang.s("common.off"),
+                s.autopilotElytraAutoSwap(), true);
     }
 
     private void drawHotkeysTab(GuiGraphicsExtractor g, int contentRight, int mouseX, int mouseY) {
@@ -1216,6 +1229,9 @@ public class SettingsScreen extends Screen {
                             return super.mouseClicked(event, isDoubleClick);
                         }
                         case 22 -> { UiSound.click(); s.setAutopilotShowStructuresOnMap(!s.autopilotShowStructuresOnMap()); return true; }
+                        case 23 -> { UiSound.click(); s.setAutopilotElytraMode(s.autopilotElytraMode().next()); return true; }
+                        case 24 -> { UiSound.click(); s.cycleAutopilotElytraSpeed(); return true; }
+                        case 25 -> { UiSound.click(); s.setAutopilotElytraAutoSwap(!s.autopilotElytraAutoSwap()); return true; }
                         default -> {}
                     }
                 }
