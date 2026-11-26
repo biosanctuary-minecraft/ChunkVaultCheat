@@ -460,5 +460,16 @@
   "chunkvault.autopilot.elytra.started": "Элитработ запущен: %s (высота Y=%s)",
   "chunkvault.autopilot.elytra.stopped": "Элитработ остановлен.",
   "chunkvault.autopilot.elytra.mode.rockets": "Ракеты",
-  "chunkvault.autopilot.elytra.mode.glide_hybrid": "Эконом-планирование"
+  "chunkvault.autopilot.elytra.mode.glide_hybrid": "Эконом-планирование",
+  "chunkvault.autopilot.need_mount_or_elytra": "Сядьте на счастливого гаста или наденьте элитры.",
+  "chunkvault.autopilot.elytra.swapped": "Надеты запасные элитры из инвентаря.",
+  "chunkvault.autopilot.elytra.alert.durability": "Низкая прочность элитр (нет запасных)",
+  "chunkvault.autopilot.elytra.alert.no_rockets": "Закончились безопасные ракеты",
+  "chunkvault.autopilot.elytra.bps": "бл/с",
+  "chunkvault.autopilot.set.elytra_mode": "Режим элитр",
+  "chunkvault.autopilot.set.elytra_mode.desc": "Ракеты (ровный быстрый полёт) или Эконом-планирование",
+  "chunkvault.autopilot.set.elytra_speed": "Скорость элитр",
+  "chunkvault.autopilot.set.elytra_speed.desc": "Целевая скорость для автоматического пуска ракет",
+  "chunkvault.autopilot.set.elytra_autoswap": "Авто-замена элитр",
+  "chunkvault.autopilot.set.elytra_autoswap.desc": "Автоматически менять изношенные элитры в полёте (<=20)"
 }
