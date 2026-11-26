@@ -428,7 +428,7 @@ public final class RoutePlanner {
                                             double px, double pz, int targetY) {
         activePhase = RouteMode.STRUCTURES;
         if (!structuresBuilt) {
-            if (!settings.autopilotStructureSeedSet() || !"minecraft:the_end".equals(dim)) {
+            if (!settings.autopilotStructureSeedSet() || !settings.autopilotStructureType().requiredDimension().equals(dim)) {
                 waitingForStructures = false;
                 completed = true;
                 return null;
