@@ -448,5 +448,10 @@
   "chunkvault.hud.structures_eta": "Ships: %s / %s (%s) • %s • ETA: %s",
   "chunkvault.hud.structures_eta_cities": "Cities: %s / %s (%s) • %s • ETA: %s",
   "chunkvault.hud.dist_m": "%sm",
-  "chunkvault.hud.dist_km": "%skm"
+  "chunkvault.hud.dist_km": "%skm",
+  "chunkvault.settings.row.container_notify": "Container notifications",
+  "chunkvault.settings.row.container_notify.desc": "Where to show saved container messages",
+  "chunkvault.settings.notify.chat": "Chat",
+  "chunkvault.settings.notify.screen": "On screen",
+  "chunkvault.settings.notify.off": "Off"
 }
