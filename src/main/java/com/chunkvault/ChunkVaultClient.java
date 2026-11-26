@@ -1,5 +1,6 @@
 package com.chunkvault;
 
+import com.chunkvault.autopilot.ElytraAutopilot;
 import com.chunkvault.autopilot.GhastAutopilot;
 import com.chunkvault.autopilot.RouteMode;
 import com.chunkvault.autopilot.SafetyMonitor;
@@ -206,6 +207,7 @@ public class ChunkVaultClient implements ClientModInitializer {
                 AreaEtaTracker.reset();
                 DirtyChunkTracker.clear();
                 GhastAutopilot.get().onDisconnect();
+                ElytraAutopilot.get().onDisconnect();
                 SafetyMonitor.get().onDisconnect();
                 UiInputGuard.clear();
                 CenterToastOverlay.clear();
@@ -229,6 +231,7 @@ public class ChunkVaultClient implements ClientModInitializer {
             ProjectMap.tick();
             SafetyMonitor.get().tick(client);
             GhastAutopilot.get().tick(client);
+            ElytraAutopilot.get().tick(client);
             while (openMapKey.consumeClick()) {
                 if (client.player != null) {
                     if (!openMapKey.isDefault() || InputConstants.isKeyDown(client.getWindow(), InputConstants.KEY_C)) {
