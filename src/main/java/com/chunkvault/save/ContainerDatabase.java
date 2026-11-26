@@ -344,7 +344,7 @@ public final class ContainerDatabase {
                 || "minecraft:elytra".equals(blockId);
     }
 
-    public static void syncNearbyElytraEntities(ClientLevel level, double px, double pz, double maxDist,
+    public static void syncNearbyElytraEntities(ClientLevel level, double px, double py, double pz, double maxDist,
                                                 java.util.Set<String> liveKeys) {
         if (level == null || liveKeys == null) {
             return;
@@ -361,8 +361,9 @@ public final class ContainerDatabase {
                     continue;
                 }
                 double dx = e.x() + 0.5 - px;
+                double dy = e.y() + 0.5 - py;
                 double dz = e.z() + 0.5 - pz;
-                if (dx * dx + dz * dz <= maxDistSq) {
+                if (dx * dx + dy * dy + dz * dz <= maxDistSq) {
                     if (stale == null) {
                         stale = new ArrayList<>();
                     }
