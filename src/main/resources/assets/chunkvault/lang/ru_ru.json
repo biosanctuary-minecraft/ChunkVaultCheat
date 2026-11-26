@@ -473,5 +473,9 @@
   "chunkvault.autopilot.set.elytra_speed": "Скорость элитр",
   "chunkvault.autopilot.set.elytra_speed.desc": "Целевая скорость для автоматического пуска ракет",
   "chunkvault.autopilot.set.elytra_autoswap": "Авто-замена элитр",
-  "chunkvault.autopilot.set.elytra_autoswap.desc": "Автоматически менять изношенные элитры в полёте (<=20)"
+  "chunkvault.autopilot.set.elytra_autoswap.desc": "Автоматически менять изношенные элитры в полёте (<=20)",
+  "chunkvault.autopilot.struct.strongholds": "Крепости",
+  "chunkvault.autopilot.struct.tip.stronghold": "Крепость (предсказано)",
+  "chunkvault.autopilot.structures.need_overworld": "Автопилот по крепостям работает только в Оверворлде.",
+  "chunkvault.hud.structures_eta_strongholds": "Крепости: %s / %s (%s) • %s • ETA: %s"
 }
