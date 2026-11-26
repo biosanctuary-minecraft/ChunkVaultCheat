@@ -124,7 +124,7 @@ public final class ChunkVaultSettings {
     private volatile RouteMode autopilotRouteMode = RouteMode.SPIRAL;
     private volatile int autopilotOverlap = 1;
     private volatile int autopilotHeightOverworld = 300;
-    private volatile int autopilotHeightEnd = 140;
+    private volatile int autopilotHeightEnd = 220;
     private volatile int autopilotHeightNether = 100;
     private volatile int autopilotTurnSpeed = 1;
     private volatile boolean autopilotNoPauseBg = true;
@@ -642,6 +642,11 @@ public final class ChunkVaultSettings {
         save();
     }
 
+    public void cycleAutopilotElytraSpeed() {
+        int next = autopilotElytraSpeed <= 18 ? 24 : (autopilotElytraSpeed <= 24 ? 29 : 18);
+        setAutopilotElytraSpeed(next);
+    }
+
     public boolean autopilotElytraAutoSwap() {
         return autopilotElytraAutoSwap;
     }
@@ -732,7 +737,7 @@ public final class ChunkVaultSettings {
             autopilotRouteMode = RouteMode.byId(p.getProperty("autopilotRouteMode", "spiral"));
             autopilotOverlap = Math.max(0, Math.min(4, Integer.parseInt(p.getProperty("autopilotOverlap", "1"))));
             autopilotHeightOverworld = Math.max(64, Math.min(318, Integer.parseInt(p.getProperty("autopilotHeightOverworld", "300"))));
-            autopilotHeightEnd = Math.max(64, Math.min(250, Integer.parseInt(p.getProperty("autopilotHeightEnd", "140"))));
+            autopilotHeightEnd = Math.max(64, Math.min(250, Integer.parseInt(p.getProperty("autopilotHeightEnd", "220"))));
             autopilotHeightNether = Math.max(35, Math.min(120, Integer.parseInt(p.getProperty("autopilotHeightNether", "100"))));
             autopilotTurnSpeed = Math.max(0, Math.min(2, Integer.parseInt(p.getProperty("autopilotTurnSpeed", "1"))));
             autopilotNoPauseBg = Boolean.parseBoolean(p.getProperty("autopilotNoPauseBg", "true"));
