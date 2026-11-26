@@ -2,6 +2,7 @@ package com.chunkvault.gui;
 
 import com.chunkvault.ChunkVaultClient;
 import com.chunkvault.autopilot.BaseFinder;
+import com.chunkvault.autopilot.ElytraAutopilot;
 import com.chunkvault.autopilot.GhastAutopilot;
 import com.chunkvault.autopilot.RoutePlanner;
 import com.chunkvault.autopilot.SeedStructureLocator;
@@ -1439,8 +1440,10 @@ public class MapScreen extends Screen {
         rx = abRedrawX0 - 4;
 
         GhastAutopilot pilot = GhastAutopilot.get();
-        boolean pilotOn = pilot.isActive();
-        boolean pilotAlert = pilot.state() == GhastAutopilot.State.PAUSED_ALERT;
+        ElytraAutopilot elytra = ElytraAutopilot.get();
+        boolean pilotOn = pilot.isActive() || elytra.isActive();
+        boolean pilotAlert = pilot.state() == GhastAutopilot.State.PAUSED_ALERT
+                || elytra.state() == ElytraAutopilot.State.PAUSED_ALERT;
         String pilotTxt = Lang.s("area.btn_pilot");
         abPilotX1 = rx;
         abPilotX0 = abPilotX1 - this.font.width(pilotTxt) - 10;
@@ -1864,7 +1867,7 @@ public class MapScreen extends Screen {
         int lineW = Math.max(1, (int) Math.round(dev));
         double prevX = pcx;
         double prevY = pcy;
-        boolean startFromPlayer = GhastAutopilot.get().isActive();
+        boolean startFromPlayer = GhastAutopilot.get().isActive() || ElytraAutopilot.get().isActive();
         for (int i = 0; i < wps.size(); i++) {
             BlockPos wp = wps.get(i);
             double wx = (mapCX + (wp.getX() + 0.5 - centerX) * scale) * dev;
@@ -1875,7 +1878,7 @@ public class MapScreen extends Screen {
             prevX = wx;
             prevY = wy;
         }
-        BlockPos cur = GhastAutopilot.get().currentTarget();
+        BlockPos cur = GhastAutopilot.get().isActive() ? GhastAutopilot.get().currentTarget() : (ElytraAutopilot.get().isActive() ? ElytraAutopilot.get().currentTarget() : null);
         if (cur == null) {
             cur = wps.get(0);
         }
@@ -2031,7 +2034,7 @@ public class MapScreen extends Screen {
                     return true;
                 }
                 if (ChunkVaultClient.matchesToggleAutopilot(event)) {
-                    GhastAutopilot.get().toggle();
+                    ChunkVaultClient.toggleAutopilot();
                     return true;
                 }
             }
@@ -2190,7 +2193,7 @@ public class MapScreen extends Screen {
             if (abPilotX1 > abPilotX0 && mx >= abPilotX0 && mx < abPilotX1) {
                 UiSound.click();
                 trimConfirmUntil = 0;
-                GhastAutopilot.get().toggle();
+                ChunkVaultClient.toggleAutopilot();
                 return true;
             }
             if (abHeatX1 > abHeatX0 && mx >= abHeatX0 && mx < abHeatX1) {
