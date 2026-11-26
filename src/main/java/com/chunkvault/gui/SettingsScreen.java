@@ -170,7 +170,7 @@ public class SettingsScreen extends Screen {
 
     private int currentRowCount() {
         return switch (activeTab) {
-            case TAB_RECORDING -> 6;
+            case TAB_RECORDING -> 7;
             case TAB_WORLD -> 3;
             case TAB_MINIMAP -> 6 + HUD_ITEMS.length;
             case TAB_AUTOPILOT -> 23;
@@ -518,6 +518,15 @@ public class SettingsScreen extends Screen {
         drawToggleRow(g, 5, contentRight, mouseX, mouseY, 0xFF28B8A8,
                 Lang.s("settings.row.ender_chest"), Lang.s("settings.row.ender_chest.desc"),
                 s.saveEnderChest() ? Lang.s("common.on") : Lang.s("common.off"), s.saveEnderChest(), true);
+
+        ChunkVaultSettings.ContainerNotifyMode notifyMode = s.containerNotifyMode();
+        String notifyLabel = Lang.s("settings.notify." + notifyMode.id());
+        boolean notifyOn = notifyMode != ChunkVaultSettings.ContainerNotifyMode.OFF;
+        int notifyAccent = notifyMode == ChunkVaultSettings.ContainerNotifyMode.SCREEN ? 0xFF70FF90
+                : (notifyMode == ChunkVaultSettings.ContainerNotifyMode.CHAT ? 0xFFFFB830 : 0xFF6E768A);
+        drawToggleRow(g, 6, contentRight, mouseX, mouseY, notifyAccent,
+                Lang.s("settings.row.container_notify"), Lang.s("settings.row.container_notify.desc"),
+                notifyLabel, notifyOn, true);
     }
 
     private void drawWorldTab(GuiGraphicsExtractor g, int contentRight, int mouseX, int mouseY, ChunkVaultSettings s) {
@@ -1052,6 +1061,10 @@ public class SettingsScreen extends Screen {
                         }
                         case 5 -> {
                             s.setSaveEnderChest(!s.saveEnderChest());
+                            return true;
+                        }
+                        case 6 -> {
+                            s.setContainerNotifyMode(s.containerNotifyMode().next());
                             return true;
                         }
                         default -> {}
