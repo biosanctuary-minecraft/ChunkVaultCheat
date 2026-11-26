@@ -38,7 +38,8 @@ public abstract class InputBlockMixin extends ClientInput {
             return;
         }
         if (ElytraAutopilot.get().isFlying()) {
-            this.keyPresses = Input.EMPTY;
+            boolean elytraJump = ElytraAutopilot.get().jumpInput();
+            this.keyPresses = new Input(false, false, false, false, elytraJump, false, false);
             this.moveVector = Vec2.ZERO;
             return;
         }
