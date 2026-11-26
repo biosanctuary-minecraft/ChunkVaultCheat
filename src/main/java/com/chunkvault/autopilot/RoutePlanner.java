@@ -22,6 +22,13 @@ public final class RoutePlanner {
     private static final int MAX_BUFFERED_POINTS = 64;
     private static final int SEGMENT_STEP_CHUNKS = 8;
     private static final int MAX_SCAN_STEPS_PER_BUILD = 24000;
+    /**
+     * Минимум незаписанных чанков в столбце/строке зоны полосы, чтобы считать её
+     * "рабочей" (Snake). Одиночные дырки и ступеньки по краю после ручной
+     * остановки игнорируются, их добирает фаза GAPS в конце.
+     * 1 = старое поведение (любая дырка считается).
+     */
+    private static final int MIN_MISSING_PER_LINE = 3;
 
     private static final RoutePlanner INSTANCE = new RoutePlanner();
 
@@ -1117,18 +1124,26 @@ public final class RoutePlanner {
     }
 
     private boolean hasMissingInColumn(Map<Long, MapCache.ChunkColors> cache, int cx, int z0, int z1) {
+        int need = Math.max(1, Math.min(MIN_MISSING_PER_LINE, z1 - z0 + 1));
+        int missing = 0;
         for (int cz = z0; cz <= z1; cz++) {
             if (!cache.containsKey(MapCache.key(cx, cz))) {
-                return true;
+                if (++missing >= need) {
+                    return true;
+                }
             }
         }
         return false;
     }
 
     private boolean hasMissingInRow(Map<Long, MapCache.ChunkColors> cache, int cz, int x0, int x1) {
+        int need = Math.max(1, Math.min(MIN_MISSING_PER_LINE, x1 - x0 + 1));
+        int missing = 0;
         for (int cx = x0; cx <= x1; cx++) {
             if (!cache.containsKey(MapCache.key(cx, cz))) {
-                return true;
+                if (++missing >= need) {
+                    return true;
+                }
             }
         }
         return false;
