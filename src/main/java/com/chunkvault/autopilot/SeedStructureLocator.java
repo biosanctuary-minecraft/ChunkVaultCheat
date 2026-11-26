@@ -49,6 +49,9 @@ public final class SeedStructureLocator {
     private static final int END_CITY_SPACING = 20;
     private static final int END_CITY_SEPARATION = 11;
     private static final long MIN_RING_DIST_SQ = 63L * 63L;
+    private static final int STRONGHOLD_DISTANCE = 32;
+    private static final int STRONGHOLD_SPREAD = 3;
+    private static final int STRONGHOLD_COUNT = 128;
     private static final LevelHeightAccessor END_HEIGHT = LevelHeightAccessor.create(56, 72);
     private static final int MAX_CACHE_ENTRIES = 16;
 
@@ -178,19 +181,25 @@ public final class SeedStructureLocator {
     public List<PredictedStructure> query(long seed, int salt, String dim,
                                           int minCx, int maxCx, int minCz, int maxCz,
                                           StructureTargetType targetType) {
-        if (dim == null || !"minecraft:the_end".equals(dim) || initFailed) {
+        StructureTargetType type = targetType == null ? StructureTargetType.END_SHIPS : targetType;
+        if (dim == null || !type.requiredDimension().equals(dim)) {
             return List.of();
         }
         int aMinX = Math.min(minCx, maxCx);
         int aMaxX = Math.max(minCx, maxCx);
         int aMinZ = Math.min(minCz, maxCz);
         int aMaxZ = Math.max(minCz, maxCz);
-        StructureTargetType type = targetType == null ? StructureTargetType.END_SHIPS : targetType;
-        CacheKey key = new CacheKey(seed, salt, dim, aMinX, aMaxX, aMinZ, aMaxZ, type);
+        CacheKey key = new CacheKey(seed, type == StructureTargetType.STRONGHOLDS ? 0 : salt, dim, aMinX, aMaxX, aMinZ, aMaxZ, type);
 
         List<PredictedStructure> hit = cache.get(key);
         if (hit != null) {
             return hit;
+        }
+        if (type == StructureTargetType.STRONGHOLDS) {
+            return computeStrongholdsCached(key);
+        }
+        if (initFailed) {
+            return List.of();
         }
         for (var entry : cache.entrySet()) {
             CacheKey k = entry.getKey();
@@ -217,19 +226,25 @@ public final class SeedStructureLocator {
     public List<PredictedStructure> queryExact(long seed, int salt, String dim,
                                                int minCx, int maxCx, int minCz, int maxCz,
                                                StructureTargetType targetType) {
-        if (dim == null || !"minecraft:the_end".equals(dim) || initFailed) {
+        StructureTargetType type = targetType == null ? StructureTargetType.END_SHIPS : targetType;
+        if (dim == null || !type.requiredDimension().equals(dim)) {
             return List.of();
         }
         int aMinX = Math.min(minCx, maxCx);
         int aMaxX = Math.max(minCx, maxCx);
         int aMinZ = Math.min(minCz, maxCz);
         int aMaxZ = Math.max(minCz, maxCz);
-        StructureTargetType type = targetType == null ? StructureTargetType.END_SHIPS : targetType;
-        CacheKey key = new CacheKey(seed, salt, dim, aMinX, aMaxX, aMinZ, aMaxZ, type);
+        CacheKey key = new CacheKey(seed, type == StructureTargetType.STRONGHOLDS ? 0 : salt, dim, aMinX, aMaxX, aMinZ, aMaxZ, type);
 
         List<PredictedStructure> hit = cache.get(key);
         if (hit != null) {
             return hit;
+        }
+        if (type == StructureTargetType.STRONGHOLDS) {
+            return computeStrongholdsCached(key);
+        }
+        if (initFailed) {
+            return List.of();
         }
         if (key.equals(failedKey)) {
             return List.of();
@@ -248,6 +263,41 @@ public final class SeedStructureLocator {
             executor.submit(() -> runScan(key, gen));
         }
         return null;
+    }
+
+    private List<PredictedStructure> computeStrongholdsCached(CacheKey key) {
+        List<PredictedStructure> out = new ArrayList<>();
+        LegacyRandomSource rand = new LegacyRandomSource(key.seed());
+        double angle = rand.nextDouble() * Math.PI * 2.0;
+        int ring = 0;
+        int placedInRing = 0;
+        int spread = STRONGHOLD_SPREAD;
+        for (int i = 0; i < STRONGHOLD_COUNT; i++) {
+            double distChunks = (double) (4 * STRONGHOLD_DISTANCE + STRONGHOLD_DISTANCE * ring * 6)
+                    + (rand.nextDouble() - 0.5) * ((double) STRONGHOLD_DISTANCE * 2.5);
+            int cx = (int) Math.round(Math.cos(angle) * distChunks);
+            int cz = (int) Math.round(Math.sin(angle) * distChunks);
+            if (cx >= key.minCx() && cx <= key.maxCx() && cz >= key.minCz() && cz <= key.maxCz()) {
+                int bx = (cx << 4) + 8;
+                int bz = (cz << 4) + 8;
+                out.add(new PredictedStructure(cx, cz, bx, bz, false, StructureTargetType.STRONGHOLDS));
+            }
+            angle += (Math.PI * 2.0) / (double) spread;
+            placedInRing++;
+            if (placedInRing == spread) {
+                ring++;
+                placedInRing = 0;
+                spread += 2 * spread / (ring + 1);
+                spread = Math.min(spread, STRONGHOLD_COUNT - i);
+                angle += rand.nextDouble() * Math.PI * 2.0;
+            }
+        }
+        List<PredictedStructure> immutable = Collections.unmodifiableList(out);
+        if (cache.size() >= MAX_CACHE_ENTRIES) {
+            cache.clear();
+        }
+        cache.put(key, immutable);
+        return immutable;
     }
 
     private void runScan(CacheKey key, long gen) {
