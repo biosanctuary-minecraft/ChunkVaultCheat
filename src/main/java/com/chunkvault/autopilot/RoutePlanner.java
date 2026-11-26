@@ -36,6 +36,18 @@ public final class RoutePlanner {
      */
     private static final double LEAD_IN_BLOCKS = 256.0;
     private static final double LEAD_IN_LATERAL_TOL = 24.0;
+    /**
+     * Короткий (<= DEFER_SHORT_CHUNKS по длине) остаток полосы дальше DEFER_FAR_CHUNKS от бота
+     * не догоняем сразу: полоса считается законченной, а щель бот залатает, когда пролетит рядом
+     * (см. nearbyGapDetour), либо в фазе GAPS в конце.
+     */
+    private static final int DEFER_SHORT_CHUNKS = 24;
+    private static final int DEFER_FAR_CHUNKS = 64;
+    /** Заделывание щелей "по пути": радиус поиска вокруг бота, глубина вверх от полосы, минимум чанков. */
+    private static final int NEAR_GAP_RADIUS_CHUNKS = 24;
+    private static final int NEAR_GAP_DEPTH_CHUNKS = 24;
+    private static final int NEAR_GAP_MIN_MISSING = 6;
+    private static final long NEAR_GAP_SCAN_INTERVAL_NS = 1_000_000_000L;
 
     private static final RoutePlanner INSTANCE = new RoutePlanner();
 
@@ -82,6 +94,8 @@ public final class RoutePlanner {
     private boolean segmentForward = true;
     private boolean lastSegmentFinished = true;
     private boolean segmentPartial;
+    private long lastNearGapScanNs;
+    private final java.util.Set<Long> triedGapAnchors = new java.util.HashSet<>();
     private int segmentPartialEnd;
 
     private boolean completed;
@@ -196,6 +210,7 @@ public final class RoutePlanner {
         segmentForward = true;
         lastSegmentFinished = true;
         segmentPartial = false;
+        triedGapAnchors.clear();
         lastMode = null;
         lastEffR = 0;
         lastOverlap = -1;
@@ -331,6 +346,14 @@ public final class RoutePlanner {
                 cursor++;
                 continue;
             }
+            if (mode == RouteMode.SNAKE && activePhase == RouteMode.SNAKE
+                    && ElytraAutopilot.get().isActive()) {
+                BlockPos detour = nearbyGapDetour(cache, wb, effR, px, pz, wp, targetY);
+                if (detour != null) {
+                    queue.add(cursor, detour);
+                    continue;
+                }
+            }
             return approachTarget(wp, px, pz, targetY);
         }
 
@@ -345,6 +368,94 @@ public final class RoutePlanner {
         }
         completed = true;
         return null;
+    }
+
+    private BlockPos nearbyGapDetour(Map<Long, MapCache.ChunkColors> cache, WorldBorder wb, int effR,
+                                     double px, double pz, BlockPos lanePoint, int targetY) {
+        long now = System.nanoTime();
+        if (now - lastNearGapScanNs < NEAR_GAP_SCAN_INTERVAL_NS) {
+            return null;
+        }
+        lastNearGapScanNs = now;
+
+        int lineReach = computeLineReach(effR);
+        int pcx = (int) Math.floor(px / 16.0);
+        int pcz = (int) Math.floor(pz / 16.0);
+        int x0;
+        int x1;
+        int z0;
+        int z1;
+        if (snakeAlongX) {
+            int laneTop = (lanePoint.getZ() >> 4) - lineReach;
+            x0 = Math.max(effMinCx, pcx - NEAR_GAP_RADIUS_CHUNKS);
+            x1 = Math.min(effMaxCx, pcx + NEAR_GAP_RADIUS_CHUNKS);
+            z1 = Math.min(effMaxCz, laneTop - 1);
+            z0 = Math.max(effMinCz, laneTop - NEAR_GAP_DEPTH_CHUNKS);
+        } else {
+            int laneTop = (lanePoint.getX() >> 4) - lineReach;
+            z0 = Math.max(effMinCz, pcz - NEAR_GAP_RADIUS_CHUNKS);
+            z1 = Math.min(effMaxCz, pcz + NEAR_GAP_RADIUS_CHUNKS);
+            x1 = Math.min(effMaxCx, laneTop - 1);
+            x0 = Math.max(effMinCx, laneTop - NEAR_GAP_DEPTH_CHUNKS);
+        }
+        if (x0 > x1 || z0 > z1) {
+            return null;
+        }
+
+        long bestD = Long.MAX_VALUE;
+        int bx = 0;
+        int bz = 0;
+        for (int z = z0; z <= z1; z++) {
+            for (int x = x0; x <= x1; x++) {
+                long key = MapCache.key(x, z);
+                if (cache.containsKey(key) || triedGapAnchors.contains(key)) {
+                    continue;
+                }
+                long dx = x - pcx;
+                long dz = z - pcz;
+                long d = dx * dx + dz * dz;
+                if (d < bestD) {
+                    bestD = d;
+                    bx = x;
+                    bz = z;
+                }
+            }
+        }
+        if (bestD == Long.MAX_VALUE) {
+            return null;
+        }
+
+        long opt = optimizeWaypointIntoUnrecorded(cache, bx, bz, effR);
+        int ox = MapCache.keyX(opt);
+        int oz = (int) opt;
+
+        int r = effR + 1;
+        int missing = 0;
+        for (int dz = -r; dz <= r; dz++) {
+            for (int dx = -r; dx <= r; dx++) {
+                if (!isInServerOctagon(dx, dz, effR)) {
+                    continue;
+                }
+                int cx = ox + dx;
+                int cz = oz + dz;
+                if (cx < effMinCx || cx > effMaxCx || cz < effMinCz || cz > effMaxCz) {
+                    continue;
+                }
+                long key = MapCache.key(cx, cz);
+                if (!cache.containsKey(key)) {
+                    missing++;
+                    triedGapAnchors.add(key);
+                }
+            }
+        }
+        triedGapAnchors.add(MapCache.key(bx, bz));
+        if (missing < NEAR_GAP_MIN_MISSING) {
+            return null;
+        }
+
+        int wx = (int) Math.round(clampXToBorder(wb, ox * 16.0 + 8.0, BORDER_MARGIN));
+        int wz = (int) Math.round(clampZToBorder(wb, oz * 16.0 + 8.0, BORDER_MARGIN));
+        return new BlockPos(wx, targetY, wz);
     }
 
     private BlockPos approachTarget(BlockPos wp, double px, double pz, int targetY) {
@@ -441,6 +552,7 @@ public final class RoutePlanner {
         segmentForward = true;
         lastSegmentFinished = true;
         segmentPartial = false;
+        triedGapAnchors.clear();
 
         int pcx = (int) Math.floor(px / 16.0);
         int pcz = (int) Math.floor(pz / 16.0);
@@ -833,6 +945,14 @@ public final class RoutePlanner {
         if (lastMissing < firstMissing) {
             lastMissing = firstMissing;
         }
+        if (pickNearest && !segmentResumeActive
+                && lastMissing - firstMissing <= DEFER_SHORT_CHUNKS) {
+            int nearest = playerCx < firstMissing ? firstMissing - playerCx
+                    : (playerCx > lastMissing ? playerCx - lastMissing : 0);
+            if (nearest > DEFER_FAR_CHUNKS) {
+                return steps;
+            }
+        }
 
         boolean forward;
         int start;
@@ -954,6 +1074,14 @@ public final class RoutePlanner {
         }
         if (lastMissing < firstMissing) {
             lastMissing = firstMissing;
+        }
+        if (pickNearest && !segmentResumeActive
+                && lastMissing - firstMissing <= DEFER_SHORT_CHUNKS) {
+            int nearest = playerCz < firstMissing ? firstMissing - playerCz
+                    : (playerCz > lastMissing ? playerCz - lastMissing : 0);
+            if (nearest > DEFER_FAR_CHUNKS) {
+                return steps;
+            }
         }
 
         boolean forward;
