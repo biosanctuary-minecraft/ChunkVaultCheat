@@ -136,12 +136,20 @@ public final class AreaHudOverlay {
             String key = settings.autopilotStructureType() == StructureTargetType.END_SHIPS
                     ? "hud.structures_eta" : "hud.structures_eta_cities";
             etaLine = Lang.s(key, sVis, sTot, sPctText, distText, sEtaText);
+            if (elytra.isActive() && sEtaSec > 0L) {
+                long estRockets = Math.max(1L, Math.round(sEtaSec * elytra.estimatedRocketsPerSecond()));
+                etaLine += " • 🚀 " + ElytraAutopilot.formatRocketEstimate(estRockets);
+            }
             etaColor = structDone ? 0xFF70FF90 : 0xFFFF88FF;
         } else if (!done && sameDim) {
             long etaSec = AreaEtaTracker.estimateEtaSeconds(prog);
             String etaText = AreaEtaTracker.formatEta(etaSec);
             String speedText = String.format(Locale.ROOT, "%.1f", AreaEtaTracker.smoothedSpeed());
             etaLine = Lang.s("hud.area_eta", etaText, speedText);
+            if (elytra.isActive() && etaSec > 0L) {
+                long estRockets = Math.max(1L, Math.round(etaSec * elytra.estimatedRocketsPerSecond()));
+                etaLine += " • 🚀 " + ElytraAutopilot.formatRocketEstimate(estRockets);
+            }
             etaColor = etaSec >= 0L ? 0xFFB8C4D8 : 0xFF8C94A6;
         }
 
