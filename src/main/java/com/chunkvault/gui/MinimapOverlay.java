@@ -294,7 +294,7 @@ public final class MinimapOverlay {
 
             drawPins(g, dimensionId, mapCX, mapCY, centerX, centerZ, scale, dev, minCx, maxCx, minCz, maxCz);
             if (settings.autopilotShowStructuresOnMap() && settings.autopilotStructureSeedSet()
-                    && "minecraft:the_end".equals(dimensionId)) {
+                    && settings.autopilotStructureType().requiredDimension().equals(dimensionId)) {
                 drawPredictedStructures(g, cache, dimensionId, mapCX, mapCY, centerX, centerZ, scale, dev, minCx, maxCx, minCz, maxCz);
             }
 
