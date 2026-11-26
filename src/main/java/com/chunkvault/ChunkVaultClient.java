@@ -42,6 +42,8 @@ import net.minecraft.client.input.KeyEvent;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.EmptyLevelChunk;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -306,7 +308,7 @@ public class ChunkVaultClient implements ClientModInitializer {
             }
             while (toggleAutopilotKey.consumeClick()) {
                 if (client.player != null) {
-                    GhastAutopilot.get().toggle();
+                    toggleAutopilot();
                 }
             }
 
@@ -689,12 +691,48 @@ public class ChunkVaultClient implements ClientModInitializer {
         return 1;
     }
 
+    public static boolean toggleAutopilot() {
+        if (GhastAutopilot.get().isActive()) {
+            GhastAutopilot.get().stop();
+            return true;
+        }
+        if (ElytraAutopilot.get().isActive()) {
+            ElytraAutopilot.get().stop();
+            return true;
+        }
+        return startAutopilot();
+    }
+
+    public static boolean startAutopilot() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null) {
+            return false;
+        }
+        if (GhastAutopilot.activeGhast(mc.player) != null) {
+            return GhastAutopilot.get().start();
+        }
+        if (mc.player.getItemBySlot(EquipmentSlot.CHEST).is(Items.ELYTRA)) {
+            return ElytraAutopilot.get().start();
+        }
+        mc.player.sendSystemMessage(Component.literal("§c[ChunkVault] " + Lang.s("autopilot.need_mount_or_elytra")));
+        return false;
+    }
+
+    public static void stopAutopilot() {
+        if (GhastAutopilot.get().isActive()) {
+            GhastAutopilot.get().stop();
+        }
+        if (ElytraAutopilot.get().isActive()) {
+            ElytraAutopilot.get().stop();
+        }
+    }
+
     private int autoStart(FabricClientCommandSource source) {
-        return GhastAutopilot.get().start() ? 1 : 0;
+        return startAutopilot() ? 1 : 0;
     }
 
     private int autoStop(FabricClientCommandSource source) {
-        GhastAutopilot.get().stop();
+        stopAutopilot();
         return 1;
     }
 
