@@ -491,5 +491,9 @@
   "chunkvault.autopilot.elytra.repair.timeout": "Elytra repair timed out",
   "chunkvault.autopilot.elytra.repair.surface_failed": "Could not reach open sky for takeoff",
   "chunkvault.autopilot.elytra.repair.baritone_error": "Failed to start Baritone mining command",
-  "chunkvault.autopilot.elytra.repair.searching_land": "Elytra durability low over water — flying further to find dry land for repair…"
+  "chunkvault.autopilot.elytra.repair.searching_land": "Elytra durability low over water — flying further to find dry land for repair…",
+  "chunkvault.explorer.copy_scanning": "Scanning files for “%s”…",
+  "chunkvault.explorer.copy_progress": "%s: %s / %s (%s%%) • %s/%s",
+  "chunkvault.explorer.copy_progress_skip": "%s: %s / %s (%s%%) • %s/%s (unchanged: %s)",
+  "chunkvault.explorer.copied_sync": "Synced to saves/%s (copied: %s, unchanged: %s)"
 }
