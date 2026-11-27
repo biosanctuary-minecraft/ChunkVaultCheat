@@ -48,6 +48,19 @@ public final class RoutePlanner {
     private static final int NEAR_GAP_DEPTH_CHUNKS = 24;
     private static final int NEAR_GAP_MIN_MISSING = 6;
     private static final long NEAR_GAP_SCAN_INTERVAL_NS = 1_000_000_000L;
+    /**
+     * Заделывание щелей "по пути" смотрит в основном ВПЕРЁД по ходу полёта и почти не смотрит назад,
+     * иначе бот разворачивается ради дырки у себя за спиной.
+     */
+    private static final int NEAR_GAP_AHEAD_CHUNKS = 32;
+    private static final int NEAR_GAP_BEHIND_CHUNKS = 6;
+    /**
+     * Snake: незаписанные столбцы полосы склеиваются в один участок, если между ними не больше
+     * RUN_MERGE_GAP_CHUNKS чанков. Бот летит только вперёд по ходу полосы; участки позади него
+     * не догоняются разворотом, их заделывают соседняя полоса (nearbyGapDetour) или фаза GAPS.
+     */
+    private static final int RUN_MERGE_GAP_CHUNKS = 12;
+    private static final int BEHIND_TOLERANCE_CHUNKS = 3;
 
     private static final RoutePlanner INSTANCE = new RoutePlanner();
 
@@ -88,6 +101,9 @@ public final class RoutePlanner {
     private boolean snakeAlongX;
     private int snakeLaneIndex;
     private boolean snakeExhausted;
+    /** Направление полёта по текущей полосе: +1 / -1, 0 = ещё не выбрано. После каждой полосы меняется на обратное. */
+    private int snakeDir;
+    private boolean laneHasWork;
 
     private boolean segmentResumeActive;
     private int segmentResumePos;
@@ -205,6 +221,8 @@ public final class RoutePlanner {
         spiralExhausted = false;
         snakeLaneIndex = 0;
         snakeExhausted = false;
+        snakeDir = 0;
+        laneHasWork = false;
         segmentResumeActive = false;
         segmentResumePos = 0;
         segmentForward = true;
@@ -385,16 +403,20 @@ public final class RoutePlanner {
         int x1;
         int z0;
         int z1;
+        int behindR = snakeDir == 0 ? NEAR_GAP_RADIUS_CHUNKS : NEAR_GAP_BEHIND_CHUNKS;
+        int aheadR = snakeDir == 0 ? NEAR_GAP_RADIUS_CHUNKS : NEAR_GAP_AHEAD_CHUNKS;
+        int minReach = snakeDir < 0 ? aheadR : behindR;
+        int maxReach = snakeDir < 0 ? behindR : aheadR;
         if (snakeAlongX) {
             int laneTop = (lanePoint.getZ() >> 4) - lineReach;
-            x0 = Math.max(effMinCx, pcx - NEAR_GAP_RADIUS_CHUNKS);
-            x1 = Math.min(effMaxCx, pcx + NEAR_GAP_RADIUS_CHUNKS);
+            x0 = Math.max(effMinCx, pcx - minReach);
+            x1 = Math.min(effMaxCx, pcx + maxReach);
             z1 = Math.min(effMaxCz, laneTop - 1);
             z0 = Math.max(effMinCz, laneTop - NEAR_GAP_DEPTH_CHUNKS);
         } else {
             int laneTop = (lanePoint.getX() >> 4) - lineReach;
-            z0 = Math.max(effMinCz, pcz - NEAR_GAP_RADIUS_CHUNKS);
-            z1 = Math.min(effMaxCz, pcz + NEAR_GAP_RADIUS_CHUNKS);
+            z0 = Math.max(effMinCz, pcz - minReach);
+            z1 = Math.min(effMaxCz, pcz + maxReach);
             x1 = Math.min(effMaxCx, laneTop - 1);
             x0 = Math.max(effMinCx, laneTop - NEAR_GAP_DEPTH_CHUNKS);
         }
@@ -572,6 +594,8 @@ public final class RoutePlanner {
         snakeAlongX = spanX >= spanZ;
         snakeLaneIndex = 0;
         snakeExhausted = false;
+        snakeDir = 0;
+        laneHasWork = false;
     }
 
     private BlockPos currentStructureTarget(ClientLevel level, WorldBorder wb,
@@ -861,12 +885,16 @@ public final class RoutePlanner {
                     }
                 }
                 budget -= emitHorizontalSegment(cache, wb, effMinCx, effMaxCx, (int) lanePos, true, true, pcx, 1, effR, lineReach, targetY);
+                if (queue.size() > beforeSize) {
+                    laneHasWork = true;
+                }
                 if (!lastSegmentFinished) {
                     return;
                 }
                 if (segmentPartial && queue.size() > beforeSize) {
                     return;
                 }
+                finishSnakeLane();
                 snakeLaneIndex++;
                 if (finalLane) {
                     snakeExhausted = true;
@@ -888,12 +916,16 @@ public final class RoutePlanner {
                     }
                 }
                 budget -= emitVerticalSegment(cache, wb, effMinCz, effMaxCz, (int) lanePos, true, true, pcz, 1, effR, lineReach, targetY);
+                if (queue.size() > beforeSize) {
+                    laneHasWork = true;
+                }
                 if (!lastSegmentFinished) {
                     return;
                 }
                 if (segmentPartial && queue.size() > beforeSize) {
                     return;
                 }
+                finishSnakeLane();
                 snakeLaneIndex++;
                 if (finalLane) {
                     snakeExhausted = true;
@@ -945,14 +977,6 @@ public final class RoutePlanner {
         if (lastMissing < firstMissing) {
             lastMissing = firstMissing;
         }
-        if (pickNearest && !segmentResumeActive
-                && lastMissing - firstMissing <= DEFER_SHORT_CHUNKS) {
-            int nearest = playerCx < firstMissing ? firstMissing - playerCx
-                    : (playerCx > lastMissing ? playerCx - lastMissing : 0);
-            if (nearest > DEFER_FAR_CHUNKS) {
-                return steps;
-            }
-        }
 
         boolean forward;
         int start;
@@ -968,22 +992,21 @@ public final class RoutePlanner {
             }
             start = clampInt(segmentResumePos, firstMissing, lastMissing);
         } else {
-            int lead = SEGMENT_STEP_CHUNKS * 2;
-            boolean inside = pickNearest
-                    && playerCx - firstMissing > lead
-                    && lastMissing - playerCx > lead;
-            if (inside) {
-                // Игрок посреди незаписанного участка: сначала идём от него к ближайшему
-                // концу прямо по полосе (и записываем), остаток доберём следующим проходом.
-                forward = Math.abs(playerCx - firstMissing) > Math.abs(playerCx - lastMissing);
-                start = clampInt(playerCx + (forward ? lead : -lead), firstMissing, lastMissing);
-                end = forward ? lastMissing : firstMissing;
-                segmentPartial = true;
-                segmentPartialEnd = end;
+            if (pickNearest) {
+                steps += (lastMissing - firstMissing) / Math.max(1, step) + 1;
+                final int fBandZ0 = bandZ0;
+                final int fBandZ1 = bandZ1;
+                int[] chosen = chooseSnakeSpan(c -> hasMissingInColumn(cache, c, fBandZ0, fBandZ1),
+                        firstMissing, lastMissing, playerCx, step);
+                if (chosen == null) {
+                    segmentResumeActive = false;
+                    return steps;
+                }
+                start = chosen[0];
+                end = chosen[1];
+                forward = chosen[2] > 0;
             } else {
-                forward = pickNearest
-                        ? Math.abs(playerCx - firstMissing) <= Math.abs(playerCx - lastMissing)
-                        : defaultForward;
+                forward = defaultForward;
                 start = forward ? firstMissing : lastMissing;
                 end = forward ? lastMissing : firstMissing;
             }
@@ -1075,14 +1098,6 @@ public final class RoutePlanner {
         if (lastMissing < firstMissing) {
             lastMissing = firstMissing;
         }
-        if (pickNearest && !segmentResumeActive
-                && lastMissing - firstMissing <= DEFER_SHORT_CHUNKS) {
-            int nearest = playerCz < firstMissing ? firstMissing - playerCz
-                    : (playerCz > lastMissing ? playerCz - lastMissing : 0);
-            if (nearest > DEFER_FAR_CHUNKS) {
-                return steps;
-            }
-        }
 
         boolean forward;
         int start;
@@ -1098,22 +1113,21 @@ public final class RoutePlanner {
             }
             start = clampInt(segmentResumePos, firstMissing, lastMissing);
         } else {
-            int lead = SEGMENT_STEP_CHUNKS * 2;
-            boolean inside = pickNearest
-                    && playerCz - firstMissing > lead
-                    && lastMissing - playerCz > lead;
-            if (inside) {
-                // Игрок посреди незаписанного участка: сначала идём от него к ближайшему
-                // концу прямо по полосе (и записываем), остаток доберём следующим проходом.
-                forward = Math.abs(playerCz - firstMissing) > Math.abs(playerCz - lastMissing);
-                start = clampInt(playerCz + (forward ? lead : -lead), firstMissing, lastMissing);
-                end = forward ? lastMissing : firstMissing;
-                segmentPartial = true;
-                segmentPartialEnd = end;
+            if (pickNearest) {
+                steps += (lastMissing - firstMissing) / Math.max(1, step) + 1;
+                final int fBandX0 = bandX0;
+                final int fBandX1 = bandX1;
+                int[] chosen = chooseSnakeSpan(c -> hasMissingInRow(cache, c, fBandX0, fBandX1),
+                        firstMissing, lastMissing, playerCz, step);
+                if (chosen == null) {
+                    segmentResumeActive = false;
+                    return steps;
+                }
+                start = chosen[0];
+                end = chosen[1];
+                forward = chosen[2] > 0;
             } else {
-                forward = pickNearest
-                        ? Math.abs(playerCz - firstMissing) <= Math.abs(playerCz - lastMissing)
-                        : defaultForward;
+                forward = defaultForward;
                 start = forward ? firstMissing : lastMissing;
                 end = forward ? lastMissing : firstMissing;
             }
@@ -1164,6 +1178,138 @@ public final class RoutePlanner {
             pos = next;
         }
         return steps;
+    }
+
+    private void finishSnakeLane() {
+        if (laneHasWork) {
+            snakeDir = -snakeDir;
+            laneHasWork = false;
+        }
+    }
+
+    /**
+     * Snake: выбирает, какой кусок текущей полосы лететь. Возвращает {start, end, dir} (dir = +1/-1)
+     * или null, если по ходу полёта на полосе делать нечего (остаток позади откладывается).
+     * Бот не разворачивается назад на дырки позади: направление держится до конца полосы,
+     * а на следующей полосе меняется на противоположное (классическая змейка).
+     */
+    private int[] chooseSnakeSpan(java.util.function.IntPredicate missing, int first, int last,
+                                  int p, int step) {
+        int stepSafe = Math.max(1, step);
+        List<int[]> runs = new ArrayList<>();
+        int runStart = Integer.MIN_VALUE;
+        int runLast = Integer.MIN_VALUE;
+        for (int c = first; c <= last; c += stepSafe) {
+            if (!missing.test(c)) {
+                continue;
+            }
+            if (runStart != Integer.MIN_VALUE && c - runLast <= RUN_MERGE_GAP_CHUNKS + stepSafe) {
+                runLast = c;
+            } else {
+                if (runStart != Integer.MIN_VALUE) {
+                    runs.add(new int[] {runStart, runLast});
+                }
+                runStart = c;
+                runLast = c;
+            }
+        }
+        if (runStart != Integer.MIN_VALUE) {
+            runs.add(new int[] {runStart, runLast});
+        }
+        if (runs.isEmpty()) {
+            return null;
+        }
+
+        int[] fwd = spanAhead(runs, 1, p);
+        int[] bwd = spanAhead(runs, -1, p);
+        int[] pick;
+        if (snakeDir > 0) {
+            pick = fwd != null ? fwd : bwd;
+        } else if (snakeDir < 0) {
+            pick = bwd != null ? bwd : fwd;
+        } else {
+            pick = pickInitialSpan(runs, p, fwd, bwd);
+        }
+        if (pick == null) {
+            return null;
+        }
+        snakeDir = pick[2];
+        return pick;
+    }
+
+    private static boolean worthChasing(int lo, int hi, int distToNearest) {
+        return !(hi - lo <= DEFER_SHORT_CHUNKS && distToNearest > DEFER_FAR_CHUNKS);
+    }
+
+    private int[] spanAhead(List<int[]> runs, int dir, int p) {
+        int n = runs.size();
+        int lead = SEGMENT_STEP_CHUNKS;
+        if (dir > 0) {
+            int i = 0;
+            while (i < n && runs.get(i)[1] < p - BEHIND_TOLERANCE_CHUNKS) {
+                i++;
+            }
+            if (i >= n) {
+                return null;
+            }
+            int startRaw = runs.get(i)[0];
+            int endV = runs.get(n - 1)[1];
+            if (!worthChasing(startRaw, endV, startRaw - p)) {
+                return null;
+            }
+            int start = Math.min(Math.max(startRaw, p + lead), endV);
+            return new int[] {start, endV, 1};
+        }
+        int j = n - 1;
+        while (j >= 0 && runs.get(j)[0] > p + BEHIND_TOLERANCE_CHUNKS) {
+            j--;
+        }
+        if (j < 0) {
+            return null;
+        }
+        int startRaw = runs.get(j)[1];
+        int endV = runs.get(0)[0];
+        if (!worthChasing(endV, startRaw, p - startRaw)) {
+            return null;
+        }
+        int start = Math.max(Math.min(startRaw, p - lead), endV);
+        return new int[] {start, endV, -1};
+    }
+
+    /**
+     * Первый заход на полосу (после старта или рестарта): если игрок посреди незаписанного участка,
+     * летим в сторону, где осталось больше работы, а меньший остаток позади заделает соседняя полоса.
+     * Если игрок вне участков, летим к ближайшему.
+     */
+    private int[] pickInitialSpan(List<int[]> runs, int p, int[] fwd, int[] bwd) {
+        if (fwd == null) {
+            return bwd;
+        }
+        if (bwd == null) {
+            return fwd;
+        }
+        long ahead = 0;
+        long behind = 0;
+        boolean inside = false;
+        int distF = Integer.MAX_VALUE;
+        int distB = Integer.MAX_VALUE;
+        for (int[] r : runs) {
+            if (r[0] <= p && p <= r[1]) {
+                inside = true;
+            }
+            ahead += Math.max(0, r[1] - Math.max(r[0], p) + 1);
+            behind += Math.max(0, Math.min(r[1], p) - r[0] + 1);
+            if (r[0] > p) {
+                distF = Math.min(distF, r[0] - p);
+            }
+            if (r[1] < p) {
+                distB = Math.min(distB, p - r[1]);
+            }
+        }
+        if (inside) {
+            return ahead >= behind ? fwd : bwd;
+        }
+        return distF <= distB ? fwd : bwd;
     }
 
     private int findFrontierZ(Map<Long, MapCache.ChunkColors> cache, int cx, int z0, int z1, int outwardDir) {
