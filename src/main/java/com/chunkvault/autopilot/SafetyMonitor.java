@@ -30,7 +30,7 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
-import org.lwjgl.glfw.GLFW;
+import org.lwjgl.sdl.SDLVideo;
 
 import java.util.List;
 
@@ -72,7 +72,7 @@ public final class SafetyMonitor {
     public static void flashWindow(Minecraft mc) {
         try {
             if (mc != null && !mc.isWindowActive()) {
-                GLFW.glfwRequestWindowAttention(mc.getWindow().handle());
+                SDLVideo.SDL_FlashWindow(mc.getWindow().handle(), SDLVideo.SDL_FLASH_BRIEFLY);
             }
         } catch (Throwable ignored) {
         }
@@ -397,7 +397,8 @@ public final class SafetyMonitor {
                 }
                 mpos.set(x, y, z);
                 BlockState st = level.getBlockState(mpos);
-                if (st.is(Blocks.WATER) || st.is(Blocks.LAVA) || !st.getFluidState().isEmpty()) {
+                if (st.is(Blocks.WATER) || st.is(Blocks.LAVA) || !st.getFluidState().isEmpty()
+                        || isIceBlock(st.getBlock())) {
                     return false;
                 }
                 mpos.set(x, y + 1, z);
@@ -622,6 +623,13 @@ public final class SafetyMonitor {
         return true;
     }
 
+    private static boolean isIceBlock(Block b) {
+        return b == Blocks.ICE
+                || b == Blocks.PACKED_ICE
+                || b == Blocks.BLUE_ICE
+                || b == Blocks.FROSTED_ICE;
+    }
+
     private static boolean isHazardBlock(Block b) {
         return b == Blocks.LAVA
                 || b == Blocks.WATER
@@ -632,6 +640,8 @@ public final class SafetyMonitor {
                 || b == Blocks.CAMPFIRE
                 || b == Blocks.SOUL_CAMPFIRE
                 || b == Blocks.POWDER_SNOW
+                || b == Blocks.SNOW_BLOCK
+                || isIceBlock(b)
                 || b == Blocks.SWEET_BERRY_BUSH
                 || b == Blocks.WITHER_ROSE;
     }
