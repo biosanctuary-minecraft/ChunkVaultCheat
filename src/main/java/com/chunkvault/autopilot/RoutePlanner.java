@@ -22,43 +22,11 @@ public final class RoutePlanner {
     private static final int MAX_BUFFERED_POINTS = 64;
     private static final int SEGMENT_STEP_CHUNKS = 8;
     private static final int MAX_SCAN_STEPS_PER_BUILD = 24000;
-    /**
-     * Минимум незаписанных чанков в столбце/строке зоны полосы, чтобы считать её
-     * "рабочей" (Snake). Одиночные дырки и ступеньки по краю после ручной
-     * остановки игнорируются, их добирает фаза GAPS в конце.
-     * 1 = старое поведение (любая дырка считается).
-     */
     private static final int MIN_MISSING_PER_LINE = 3;
-    /**
-     * Snake + элитры: если до ближайшей точки полосы далеко, бот целится не прямо в неё
-     * (это диагональ поверх старых чанков), а в точку на Z полосы на LEAD_IN_BLOCKS впереди.
-     * Так он быстро выходит на полосу и летит по ней встык.
-     */
     private static final double LEAD_IN_BLOCKS = 256.0;
     private static final double LEAD_IN_LATERAL_TOL = 24.0;
-    /**
-     * Короткий (<= DEFER_SHORT_CHUNKS по длине) остаток полосы дальше DEFER_FAR_CHUNKS от бота
-     * не догоняем сразу: полоса считается законченной, а щель бот залатает, когда пролетит рядом
-     * (см. nearbyGapDetour), либо в фазе GAPS в конце.
-     */
     private static final int DEFER_SHORT_CHUNKS = 24;
     private static final int DEFER_FAR_CHUNKS = 64;
-    /** Заделывание щелей "по пути": радиус поиска вокруг бота, глубина вверх от полосы, минимум чанков. */
-    private static final int NEAR_GAP_RADIUS_CHUNKS = 24;
-    private static final int NEAR_GAP_DEPTH_CHUNKS = 24;
-    private static final int NEAR_GAP_MIN_MISSING = 6;
-    private static final long NEAR_GAP_SCAN_INTERVAL_NS = 1_000_000_000L;
-    /**
-     * Заделывание щелей "по пути" смотрит в основном ВПЕРЁД по ходу полёта и почти не смотрит назад,
-     * иначе бот разворачивается ради дырки у себя за спиной.
-     */
-    private static final int NEAR_GAP_AHEAD_CHUNKS = 32;
-    private static final int NEAR_GAP_BEHIND_CHUNKS = 6;
-    /**
-     * Snake: незаписанные столбцы полосы склеиваются в один участок, если между ними не больше
-     * RUN_MERGE_GAP_CHUNKS чанков. Бот летит только вперёд по ходу полосы; участки позади него
-     * не догоняются разворотом, их заделывают соседняя полоса (nearbyGapDetour) или фаза GAPS.
-     */
     private static final int RUN_MERGE_GAP_CHUNKS = 12;
     private static final int BEHIND_TOLERANCE_CHUNKS = 3;
 
@@ -101,7 +69,6 @@ public final class RoutePlanner {
     private boolean snakeAlongX;
     private int snakeLaneIndex;
     private boolean snakeExhausted;
-    /** Направление полёта по текущей полосе: +1 / -1, 0 = ещё не выбрано. После каждой полосы меняется на обратное. */
     private int snakeDir;
     private boolean laneHasWork;
 
@@ -110,8 +77,6 @@ public final class RoutePlanner {
     private boolean segmentForward = true;
     private boolean lastSegmentFinished = true;
     private boolean segmentPartial;
-    private long lastNearGapScanNs;
-    private final java.util.Set<Long> triedGapAnchors = new java.util.HashSet<>();
     private int segmentPartialEnd;
 
     private boolean completed;
@@ -228,7 +193,6 @@ public final class RoutePlanner {
         segmentForward = true;
         lastSegmentFinished = true;
         segmentPartial = false;
-        triedGapAnchors.clear();
         lastMode = null;
         lastEffR = 0;
         lastOverlap = -1;
@@ -364,14 +328,6 @@ public final class RoutePlanner {
                 cursor++;
                 continue;
             }
-            if (mode == RouteMode.SNAKE && activePhase == RouteMode.SNAKE
-                    && ElytraAutopilot.get().isActive()) {
-                BlockPos detour = nearbyGapDetour(cache, wb, effR, px, pz, wp, targetY);
-                if (detour != null) {
-                    queue.add(cursor, detour);
-                    continue;
-                }
-            }
             return approachTarget(wp, px, pz, targetY);
         }
 
@@ -388,98 +344,6 @@ public final class RoutePlanner {
         return null;
     }
 
-    private BlockPos nearbyGapDetour(Map<Long, MapCache.ChunkColors> cache, WorldBorder wb, int effR,
-                                     double px, double pz, BlockPos lanePoint, int targetY) {
-        long now = System.nanoTime();
-        if (now - lastNearGapScanNs < NEAR_GAP_SCAN_INTERVAL_NS) {
-            return null;
-        }
-        lastNearGapScanNs = now;
-
-        int lineReach = computeLineReach(effR);
-        int pcx = (int) Math.floor(px / 16.0);
-        int pcz = (int) Math.floor(pz / 16.0);
-        int x0;
-        int x1;
-        int z0;
-        int z1;
-        int behindR = snakeDir == 0 ? NEAR_GAP_RADIUS_CHUNKS : NEAR_GAP_BEHIND_CHUNKS;
-        int aheadR = snakeDir == 0 ? NEAR_GAP_RADIUS_CHUNKS : NEAR_GAP_AHEAD_CHUNKS;
-        int minReach = snakeDir < 0 ? aheadR : behindR;
-        int maxReach = snakeDir < 0 ? behindR : aheadR;
-        if (snakeAlongX) {
-            int laneTop = (lanePoint.getZ() >> 4) - lineReach;
-            x0 = Math.max(effMinCx, pcx - minReach);
-            x1 = Math.min(effMaxCx, pcx + maxReach);
-            z1 = Math.min(effMaxCz, laneTop - 1);
-            z0 = Math.max(effMinCz, laneTop - NEAR_GAP_DEPTH_CHUNKS);
-        } else {
-            int laneTop = (lanePoint.getX() >> 4) - lineReach;
-            z0 = Math.max(effMinCz, pcz - minReach);
-            z1 = Math.min(effMaxCz, pcz + maxReach);
-            x1 = Math.min(effMaxCx, laneTop - 1);
-            x0 = Math.max(effMinCx, laneTop - NEAR_GAP_DEPTH_CHUNKS);
-        }
-        if (x0 > x1 || z0 > z1) {
-            return null;
-        }
-
-        long bestD = Long.MAX_VALUE;
-        int bx = 0;
-        int bz = 0;
-        for (int z = z0; z <= z1; z++) {
-            for (int x = x0; x <= x1; x++) {
-                long key = MapCache.key(x, z);
-                if (cache.containsKey(key) || triedGapAnchors.contains(key)) {
-                    continue;
-                }
-                long dx = x - pcx;
-                long dz = z - pcz;
-                long d = dx * dx + dz * dz;
-                if (d < bestD) {
-                    bestD = d;
-                    bx = x;
-                    bz = z;
-                }
-            }
-        }
-        if (bestD == Long.MAX_VALUE) {
-            return null;
-        }
-
-        long opt = optimizeWaypointIntoUnrecorded(cache, bx, bz, effR);
-        int ox = MapCache.keyX(opt);
-        int oz = (int) opt;
-
-        int r = effR + 1;
-        int missing = 0;
-        for (int dz = -r; dz <= r; dz++) {
-            for (int dx = -r; dx <= r; dx++) {
-                if (!isInServerOctagon(dx, dz, effR)) {
-                    continue;
-                }
-                int cx = ox + dx;
-                int cz = oz + dz;
-                if (cx < effMinCx || cx > effMaxCx || cz < effMinCz || cz > effMaxCz) {
-                    continue;
-                }
-                long key = MapCache.key(cx, cz);
-                if (!cache.containsKey(key)) {
-                    missing++;
-                    triedGapAnchors.add(key);
-                }
-            }
-        }
-        triedGapAnchors.add(MapCache.key(bx, bz));
-        if (missing < NEAR_GAP_MIN_MISSING) {
-            return null;
-        }
-
-        int wx = (int) Math.round(clampXToBorder(wb, ox * 16.0 + 8.0, BORDER_MARGIN));
-        int wz = (int) Math.round(clampZToBorder(wb, oz * 16.0 + 8.0, BORDER_MARGIN));
-        return new BlockPos(wx, targetY, wz);
-    }
-
     private BlockPos approachTarget(BlockPos wp, double px, double pz, int targetY) {
         if (mode == RouteMode.SNAKE && activePhase == RouteMode.SNAKE
                 && ElytraAutopilot.get().isActive()) {
@@ -489,13 +353,17 @@ public final class RoutePlanner {
                 double along = wx - px;
                 if (Math.abs(along) > LEAD_IN_BLOCKS * 2.0 && Math.abs(wz - pz) > LEAD_IN_LATERAL_TOL) {
                     int tx = (int) Math.round(px + Math.signum(along) * LEAD_IN_BLOCKS);
-                    return new BlockPos(tx, targetY, wp.getZ());
+                    if ((tx - px) * along > 0.0) {
+                        return new BlockPos(tx, targetY, wp.getZ());
+                    }
                 }
             } else {
                 double along = wz - pz;
                 if (Math.abs(along) > LEAD_IN_BLOCKS * 2.0 && Math.abs(wx - px) > LEAD_IN_LATERAL_TOL) {
                     int tz = (int) Math.round(pz + Math.signum(along) * LEAD_IN_BLOCKS);
-                    return new BlockPos(wp.getX(), targetY, tz);
+                    if ((tz - pz) * along > 0.0) {
+                        return new BlockPos(wp.getX(), targetY, tz);
+                    }
                 }
             }
         }
@@ -516,6 +384,14 @@ public final class RoutePlanner {
     }
 
     private void rebuildState(String dim, int effR, int stride, WorldBorder wb, double px, double pz) {
+        RouteMode prevMode = lastMode;
+        String prevDim = lastDim;
+        int prevMinCx = lastMinCx;
+        int prevMaxCx = lastMaxCx;
+        int prevMinCz = lastMinCz;
+        int prevMaxCz = lastMaxCz;
+        int prevSnakeDir = snakeDir;
+
         lastDim = dim;
         lastMode = mode;
         lastEffR = effR;
@@ -574,7 +450,6 @@ public final class RoutePlanner {
         segmentForward = true;
         lastSegmentFinished = true;
         segmentPartial = false;
-        triedGapAnchors.clear();
 
         int pcx = (int) Math.floor(px / 16.0);
         int pcz = (int) Math.floor(pz / 16.0);
@@ -594,7 +469,11 @@ public final class RoutePlanner {
         snakeAlongX = spanX >= spanZ;
         snakeLaneIndex = 0;
         snakeExhausted = false;
-        snakeDir = 0;
+        boolean keepSnakeDir = prevMode == RouteMode.SNAKE && mode == RouteMode.SNAKE
+                && dim.equals(prevDim)
+                && prevMinCx == AreaPlan.minCx() && prevMaxCx == AreaPlan.maxCx()
+                && prevMinCz == AreaPlan.minCz() && prevMaxCz == AreaPlan.maxCz();
+        snakeDir = keepSnakeDir ? prevSnakeDir : 0;
         laneHasWork = false;
     }
 
@@ -1015,28 +894,19 @@ public final class RoutePlanner {
 
         int dir = forward ? 1 : -1;
         int pos = start;
+        int segStartQueueSize = queue.size();
         while (true) {
-            int frontierZ = findFrontierZ(cache, pos, bandZ0, bandZ1, outwardDir);
+            int frontierZ = findSmoothedFrontierZ(cache, pos, x0, x1, bandZ0, bandZ1, outwardDir);
             if (frontierZ != Integer.MIN_VALUE) {
-                int targetLaneZ = clampInt(frontierZ + outwardDir * lineReach, flyMinCz, flyMaxCz);
-                long opt = optimizeWaypointIntoUnrecorded(cache, pos, frontierZ, effR);
-                int optX = MapCache.keyX(opt);
-                int optZ = (int) opt;
-                int shiftedX = clampInt(pos, flyMinCx, flyMaxCx);
-                if (Math.abs(targetLaneZ - frontierZ) <= lineReach
-                        && Math.abs(shiftedX - pos) <= lineReach
-                        && isInServerOctagon(pos - shiftedX, frontierZ - targetLaneZ, effR)) {
-                    int optScore = scoreWaypoint(cache, optX, optZ, effR);
-                    int shiftScore = scoreWaypoint(cache, shiftedX, targetLaneZ, effR);
-                    if (shiftScore > optScore
-                            || (shiftScore == optScore && countRecordedInOctagon(cache, shiftedX, targetLaneZ, effR)
-                            <= countRecordedInOctagon(cache, optX, optZ, effR))) {
-                        optX = shiftedX;
-                        optZ = targetLaneZ;
-                    }
+                int wx = clampInt(pos, flyMinCx, flyMaxCx);
+                int wz;
+                if (mode == RouteMode.SNAKE && !hasMissingInColumn(cache, pos, bandZ0, bandZ1)) {
+                    wz = clampedLaneZ;
+                } else {
+                    wz = optimizeLateralZ(cache, wx, frontierZ, outwardDir, lineReach, effR, clampedLaneZ);
                 }
-                if (!isWaypointSwathCovered(cache, optX, optZ, effR)) {
-                    addClampedChunkWaypoint(wb, optX, optZ, targetY);
+                if (!isWaypointSwathCovered(cache, wx, wz, effR)) {
+                    addMonotonicHorizontalWaypoint(wb, wx, wz, targetY, dir, segStartQueueSize);
                 }
             }
             if (pos == end) {
@@ -1136,28 +1006,19 @@ public final class RoutePlanner {
 
         int dir = forward ? 1 : -1;
         int pos = start;
+        int segStartQueueSize = queue.size();
         while (true) {
-            int frontierX = findFrontierX(cache, pos, bandX0, bandX1, outwardDir);
+            int frontierX = findSmoothedFrontierX(cache, pos, z0, z1, bandX0, bandX1, outwardDir);
             if (frontierX != Integer.MIN_VALUE) {
-                int targetLaneX = clampInt(frontierX + outwardDir * lineReach, flyMinCx, flyMaxCx);
-                long opt = optimizeWaypointIntoUnrecorded(cache, frontierX, pos, effR);
-                int optX = MapCache.keyX(opt);
-                int optZ = (int) opt;
-                int shiftedZ = clampInt(pos, flyMinCz, flyMaxCz);
-                if (Math.abs(targetLaneX - frontierX) <= lineReach
-                        && Math.abs(shiftedZ - pos) <= lineReach
-                        && isInServerOctagon(frontierX - targetLaneX, pos - shiftedZ, effR)) {
-                    int optScore = scoreWaypoint(cache, optX, optZ, effR);
-                    int shiftScore = scoreWaypoint(cache, targetLaneX, shiftedZ, effR);
-                    if (shiftScore > optScore
-                            || (shiftScore == optScore && countRecordedInOctagon(cache, targetLaneX, shiftedZ, effR)
-                            <= countRecordedInOctagon(cache, optX, optZ, effR))) {
-                        optX = targetLaneX;
-                        optZ = shiftedZ;
-                    }
+                int wz = clampInt(pos, flyMinCz, flyMaxCz);
+                int wx;
+                if (mode == RouteMode.SNAKE && !hasMissingInRow(cache, pos, bandX0, bandX1)) {
+                    wx = clampedLaneX;
+                } else {
+                    wx = optimizeLateralX(cache, wz, frontierX, outwardDir, lineReach, effR, clampedLaneX);
                 }
-                if (!isWaypointSwathCovered(cache, optX, optZ, effR)) {
-                    addClampedChunkWaypoint(wb, optX, optZ, targetY);
+                if (!isWaypointSwathCovered(cache, wx, wz, effR)) {
+                    addMonotonicVerticalWaypoint(wb, wx, wz, targetY, dir, segStartQueueSize);
                 }
             }
             if (pos == end) {
@@ -1187,12 +1048,6 @@ public final class RoutePlanner {
         }
     }
 
-    /**
-     * Snake: выбирает, какой кусок текущей полосы лететь. Возвращает {start, end, dir} (dir = +1/-1)
-     * или null, если по ходу полёта на полосе делать нечего (остаток позади откладывается).
-     * Бот не разворачивается назад на дырки позади: направление держится до конца полосы,
-     * а на следующей полосе меняется на противоположное (классическая змейка).
-     */
     private int[] chooseSnakeSpan(java.util.function.IntPredicate missing, int first, int last,
                                   int p, int step) {
         int stepSafe = Math.max(1, step);
@@ -1276,11 +1131,6 @@ public final class RoutePlanner {
         return new int[] {start, endV, -1};
     }
 
-    /**
-     * Первый заход на полосу (после старта или рестарта): если игрок посреди незаписанного участка,
-     * летим в сторону, где осталось больше работы, а меньший остаток позади заделает соседняя полоса.
-     * Если игрок вне участков, летим к ближайшему.
-     */
     private int[] pickInitialSpan(List<int[]> runs, int p, int[] fwd, int[] bwd) {
         if (fwd == null) {
             return bwd;
@@ -1310,6 +1160,120 @@ public final class RoutePlanner {
             return ahead >= behind ? fwd : bwd;
         }
         return distF <= distB ? fwd : bwd;
+    }
+
+    private int findSmoothedFrontierZ(Map<Long, MapCache.ChunkColors> cache, int cx, int x0, int x1,
+                                      int z0, int z1, int outwardDir) {
+        int[] vals = new int[5];
+        int count = 0;
+        for (int dx = -2; dx <= 2; dx++) {
+            int sx = cx + dx;
+            if (sx < x0 || sx > x1) {
+                continue;
+            }
+            int fz = findFrontierZ(cache, sx, z0, z1, outwardDir);
+            if (fz != Integer.MIN_VALUE) {
+                vals[count++] = fz;
+            }
+        }
+        if (count == 0) {
+            return Integer.MIN_VALUE;
+        }
+        java.util.Arrays.sort(vals, 0, count);
+        return vals[count / 2];
+    }
+
+    private int findSmoothedFrontierX(Map<Long, MapCache.ChunkColors> cache, int cz, int z0, int z1,
+                                      int x0, int x1, int outwardDir) {
+        int[] vals = new int[5];
+        int count = 0;
+        for (int dz = -2; dz <= 2; dz++) {
+            int sz = cz + dz;
+            if (sz < z0 || sz > z1) {
+                continue;
+            }
+            int fx = findFrontierX(cache, sz, x0, x1, outwardDir);
+            if (fx != Integer.MIN_VALUE) {
+                vals[count++] = fx;
+            }
+        }
+        if (count == 0) {
+            return Integer.MIN_VALUE;
+        }
+        java.util.Arrays.sort(vals, 0, count);
+        return vals[count / 2];
+    }
+
+    private int optimizeLateralZ(Map<Long, MapCache.ChunkColors> cache, int fixedX, int frontierZ,
+                                 int outwardDir, int lineReach, int effR, int fallbackZ) {
+        int targetEnd = clampInt(frontierZ + outwardDir * lineReach, flyMinCz, flyMaxCz);
+        int lo = Math.min(clampInt(frontierZ, flyMinCz, flyMaxCz), targetEnd);
+        int hi = Math.max(clampInt(frontierZ, flyMinCz, flyMaxCz), targetEnd);
+        int bestZ = targetEnd;
+        int bestScore = Integer.MIN_VALUE;
+        int bestRec = Integer.MAX_VALUE;
+        for (int cz = lo; cz <= hi; cz++) {
+            if (!isInServerOctagon(0, frontierZ - cz, effR)) {
+                continue;
+            }
+            int sc = scoreWaypoint(cache, fixedX, cz, effR);
+            int rec = countRecordedInOctagon(cache, fixedX, cz, effR);
+            if (sc > bestScore || (sc == bestScore && rec < bestRec)) {
+                bestScore = sc;
+                bestRec = rec;
+                bestZ = cz;
+            }
+        }
+        return bestScore == Integer.MIN_VALUE ? fallbackZ : bestZ;
+    }
+
+    private int optimizeLateralX(Map<Long, MapCache.ChunkColors> cache, int fixedZ, int frontierX,
+                                 int outwardDir, int lineReach, int effR, int fallbackX) {
+        int targetEnd = clampInt(frontierX + outwardDir * lineReach, flyMinCx, flyMaxCx);
+        int lo = Math.min(clampInt(frontierX, flyMinCx, flyMaxCx), targetEnd);
+        int hi = Math.max(clampInt(frontierX, flyMinCx, flyMaxCx), targetEnd);
+        int bestX = targetEnd;
+        int bestScore = Integer.MIN_VALUE;
+        int bestRec = Integer.MAX_VALUE;
+        for (int cx = lo; cx <= hi; cx++) {
+            if (!isInServerOctagon(frontierX - cx, 0, effR)) {
+                continue;
+            }
+            int sc = scoreWaypoint(cache, cx, fixedZ, effR);
+            int rec = countRecordedInOctagon(cache, cx, fixedZ, effR);
+            if (sc > bestScore || (sc == bestScore && rec < bestRec)) {
+                bestScore = sc;
+                bestRec = rec;
+                bestX = cx;
+            }
+        }
+        return bestScore == Integer.MIN_VALUE ? fallbackX : bestX;
+    }
+
+    private void addMonotonicHorizontalWaypoint(WorldBorder wb, int cx, int cz, int targetY,
+                                                int dir, int segStartQueueSize) {
+        int bx = (int) Math.round(clampXToBorder(wb, cx * 16.0 + 8.0, BORDER_MARGIN));
+        int bz = (int) Math.round(clampZToBorder(wb, cz * 16.0 + 8.0, BORDER_MARGIN));
+        if (queue.size() > segStartQueueSize) {
+            int prevX = queue.get(queue.size() - 1).getX();
+            if ((dir > 0 && bx <= prevX) || (dir < 0 && bx >= prevX)) {
+                return;
+            }
+        }
+        addClampedChunkWaypoint(wb, cx, cz, targetY);
+    }
+
+    private void addMonotonicVerticalWaypoint(WorldBorder wb, int cx, int cz, int targetY,
+                                              int dir, int segStartQueueSize) {
+        int bx = (int) Math.round(clampXToBorder(wb, cx * 16.0 + 8.0, BORDER_MARGIN));
+        int bz = (int) Math.round(clampZToBorder(wb, cz * 16.0 + 8.0, BORDER_MARGIN));
+        if (queue.size() > segStartQueueSize) {
+            int prevZ = queue.get(queue.size() - 1).getZ();
+            if ((dir > 0 && bz <= prevZ) || (dir < 0 && bz >= prevZ)) {
+                return;
+            }
+        }
+        addClampedChunkWaypoint(wb, cx, cz, targetY);
     }
 
     private int findFrontierZ(Map<Long, MapCache.ChunkColors> cache, int cx, int z0, int z1, int outwardDir) {
