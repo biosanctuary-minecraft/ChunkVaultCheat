@@ -30,7 +30,7 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
-import org.lwjgl.glfw.GLFW;
+import org.lwjgl.sdl.SDLVideo;
 
 import java.util.List;
 
@@ -72,7 +72,7 @@ public final class SafetyMonitor {
     public static void flashWindow(Minecraft mc) {
         try {
             if (mc != null && !mc.isWindowActive()) {
-                GLFW.glfwRequestWindowAttention(mc.getWindow().handle());
+                SDLVideo.SDL_FlashWindow(mc.getWindow().handle(), SDLVideo.SDL_FLASH_BRIEFLY);
             }
         } catch (Throwable ignored) {
         }

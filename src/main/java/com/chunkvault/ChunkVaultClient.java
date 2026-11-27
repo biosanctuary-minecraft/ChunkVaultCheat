@@ -134,55 +134,55 @@ public class ChunkVaultClient implements ClientModInitializer {
     public void onInitializeClient() {
         openMapKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.chunkvault.open_map",
-                InputConstants.Type.KEYSYM,
+                InputConstants.Type.KEYBOARD,
                 InputConstants.KEY_V,
                 KEY_CATEGORY
         ));
         toggleRecordKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.chunkvault.toggle_record",
-                InputConstants.Type.KEYSYM,
+                InputConstants.Type.KEYBOARD,
                 InputConstants.UNKNOWN.getValue(),
                 KEY_CATEGORY
         ));
         openChestsKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.chunkvault.open_chests",
-                InputConstants.Type.KEYSYM,
+                InputConstants.Type.KEYBOARD,
                 InputConstants.UNKNOWN.getValue(),
                 KEY_CATEGORY
         ));
         openProjectsKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.chunkvault.open_projects",
-                InputConstants.Type.KEYSYM,
+                InputConstants.Type.KEYBOARD,
                 InputConstants.UNKNOWN.getValue(),
                 KEY_CATEGORY
         ));
         areaCoordsKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.chunkvault.area_coords",
-                InputConstants.Type.KEYSYM,
+                InputConstants.Type.KEYBOARD,
                 InputConstants.UNKNOWN.getValue(),
                 KEY_CATEGORY
         ));
         toggleHudKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.chunkvault.toggle_hud",
-                InputConstants.Type.KEYSYM,
+                InputConstants.Type.KEYBOARD,
                 InputConstants.UNKNOWN.getValue(),
                 KEY_CATEGORY
         ));
         toggleMinimapKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.chunkvault.toggle_minimap",
-                InputConstants.Type.KEYSYM,
+                InputConstants.Type.KEYBOARD,
                 InputConstants.UNKNOWN.getValue(),
                 KEY_CATEGORY
         ));
         openSettingsKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.chunkvault.open_settings",
-                InputConstants.Type.KEYSYM,
+                InputConstants.Type.KEYBOARD,
                 InputConstants.UNKNOWN.getValue(),
                 KEY_CATEGORY
         ));
         toggleAutopilotKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.chunkvault.toggle_autopilot",
-                InputConstants.Type.KEYSYM,
+                InputConstants.Type.KEYBOARD,
                 InputConstants.UNKNOWN.getValue(),
                 KEY_CATEGORY
         ));
