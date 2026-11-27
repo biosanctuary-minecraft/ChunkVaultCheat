@@ -30,7 +30,6 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
-import org.lwjgl.sdl.SDLVideo;
 
 import java.util.List;
 
@@ -72,7 +71,7 @@ public final class SafetyMonitor {
     public static void flashWindow(Minecraft mc) {
         try {
             if (mc != null && !mc.isWindowActive()) {
-                SDLVideo.SDL_FlashWindow(mc.getWindow().handle(), SDLVideo.SDL_FLASH_BRIEFLY);
+                flashWindow(mc.getWindow().handle());
             }
         } catch (Throwable ignored) {
         }
@@ -864,5 +863,20 @@ public final class SafetyMonitor {
                 && item != Items.PUFFERFISH
                 && item != Items.CHORUS_FRUIT
                 && item != Items.SUSPICIOUS_STEW;
+    }
+
+    private static void flashWindow(long handle) {
+        try {
+            Class<?> sdl = Class.forName("org.lwjgl.sdl.SDLVideo");
+            int briefly = sdl.getField("SDL_FLASH_BRIEFLY").getInt(null);
+            sdl.getMethod("SDL_FlashWindow", long.class, int.class).invoke(null, handle, briefly);
+            return;
+        } catch (Throwable ignored) {
+        }
+        try {
+            Class<?> glfw = Class.forName("org.lwjgl.glfw.GLFW");
+            glfw.getMethod("glfwRequestWindowAttention", long.class).invoke(null, handle);
+        } catch (Throwable ignored) {
+        }
     }
 }
