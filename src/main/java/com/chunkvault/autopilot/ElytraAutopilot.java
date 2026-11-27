@@ -35,6 +35,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.border.WorldBorder;
 import net.minecraft.world.level.chunk.EmptyLevelChunk;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.List;
@@ -123,6 +124,7 @@ public final class ElytraAutopilot {
     private boolean repairSurfaceStarted;
     private boolean repairSkyGotoStarted;
     private int repairSurfaceTicks;
+    private int repairSurfaceIdleTicks;
     private int savedSilkHotbarSlot = -1;
     private int savedSilkInvSlot = -1;
 
@@ -456,6 +458,7 @@ public final class ElytraAutopilot {
         repairSurfaceStarted = false;
         repairSkyGotoStarted = false;
         repairSurfaceTicks = 0;
+        repairSurfaceIdleTicks = 0;
         state = State.REPAIR_LANDING;
         Minecraft mc = Minecraft.getInstance();
         if (mc.player != null) {
@@ -502,6 +505,7 @@ public final class ElytraAutopilot {
         repairSurfaceStarted = false;
         repairSkyGotoStarted = false;
         repairSurfaceTicks = 0;
+        repairSurfaceIdleTicks = 0;
 
         if (prevState == State.REPAIR_MINING || prevState == State.REPAIR_SURFACE) {
             BaritoneBridge.stop();
@@ -586,6 +590,17 @@ public final class ElytraAutopilot {
         if (state == State.REPAIR_SURFACE) {
             tickRepairSurface(mc, level, player);
             return;
+        }
+
+        if (player.isInWater() && !player.isFallFlying()) {
+            if (state == State.REPAIR_LANDING) {
+                beginRepairMining(mc, level, player);
+                return;
+            }
+            if (state == State.EMERGENCY_LAND) {
+                stopWithAlert(alertReason.isEmpty() ? Lang.s("autopilot.landed") : alertReason);
+                return;
+            }
         }
 
         if (player.onGround() && !player.isFallFlying()) {
@@ -1062,6 +1077,7 @@ public final class ElytraAutopilot {
         repairSurfaceStarted = false;
         repairSkyGotoStarted = false;
         repairSurfaceTicks = 0;
+        repairSurfaceIdleTicks = 0;
         state = State.REPAIR_SURFACE;
         player.sendSystemMessage(Component.literal("§b[ChunkVault] " + Lang.s("autopilot.elytra.repair.surfacing")));
     }
@@ -1100,6 +1116,7 @@ public final class ElytraAutopilot {
         boolean nether = Level.NETHER.equals(level.dimension());
         if (!repairSurfaceStarted) {
             repairSurfaceStarted = true;
+            repairSurfaceIdleTicks = 0;
             if (!nether) {
                 BaritoneBridge.execute("surface");
             } else {
@@ -1115,20 +1132,25 @@ public final class ElytraAutopilot {
             return;
         }
 
-        if (!BaritoneBridge.isBusy() && repairSurfaceTicks > 20) {
-            if (!repairSkyGotoStarted) {
-                repairSkyGotoStarted = true;
-                BlockPos pad = findNearestOpenSkyPad(level, player, 32);
-                if (pad != null) {
-                    BaritoneBridge.execute("goto " + pad.getX() + " " + pad.getY() + " " + pad.getZ());
-                } else {
-                    BaritoneBridge.stop();
-                    stopWithAlert(Lang.s("autopilot.elytra.repair.surface_failed"));
-                }
-            } else if (repairSurfaceTicks > 100) {
+        if (BaritoneBridge.isBusy()) {
+            repairSurfaceIdleTicks = 0;
+            return;
+        }
+
+        repairSurfaceIdleTicks++;
+        if (!repairSkyGotoStarted && repairSurfaceIdleTicks >= 20) {
+            repairSkyGotoStarted = true;
+            repairSurfaceIdleTicks = 0;
+            BlockPos pad = findNearestOpenSkyPad(level, player, 64);
+            if (pad != null) {
+                BaritoneBridge.execute("goto " + pad.getX() + " " + pad.getY() + " " + pad.getZ());
+            } else {
                 BaritoneBridge.stop();
                 stopWithAlert(Lang.s("autopilot.elytra.repair.surface_failed"));
             }
+        } else if (repairSkyGotoStarted && repairSurfaceIdleTicks >= 60) {
+            BaritoneBridge.stop();
+            stopWithAlert(Lang.s("autopilot.elytra.repair.surface_failed"));
         }
     }
 
@@ -1221,7 +1243,14 @@ public final class ElytraAutopilot {
     }
 
     private static boolean isOpenTakeoffSpot(ClientLevel level, LocalPlayer player) {
+        if (player.isInWater() || player.isInLava()) {
+            return false;
+        }
         BlockPos pos = player.blockPosition();
+        if (!level.getBlockState(pos).getFluidState().isEmpty()
+                || !level.getBlockState(pos.below()).getFluidState().isEmpty()) {
+            return false;
+        }
         boolean nether = Level.NETHER.equals(level.dimension());
         if (nether) {
             return isColumnClear3x3(level, pos, 18);
@@ -1236,6 +1265,9 @@ public final class ElytraAutopilot {
                 for (int dy = 1; dy <= height; dy++) {
                     mpos.set(base.getX() + dx, base.getY() + dy, base.getZ() + dz);
                     BlockState st = level.getBlockState(mpos);
+                    if (!st.getFluidState().isEmpty()) {
+                        return false;
+                    }
                     if (!st.isAir() && !st.getCollisionShape(level, mpos).isEmpty()) {
                         return false;
                     }
@@ -1251,6 +1283,52 @@ public final class ElytraAutopilot {
         int reqH = nether ? 18 : 12;
         BlockPos best = null;
         double bestDistSq = Double.MAX_VALUE;
+
+        if (!nether) {
+            for (int r = 0; r <= maxRadius; r += 2) {
+                for (int ox = -r; ox <= r; ox += 2) {
+                    for (int oz = -r; oz <= r; oz += 2) {
+                        if (r > 0 && Math.abs(ox) != r && Math.abs(oz) != r) {
+                            continue;
+                        }
+                        int x = origin.getX() + ox;
+                        int z = origin.getZ() + oz;
+                        int surfY = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
+                        if (surfY <= level.getMinY() + 2) {
+                            continue;
+                        }
+                        BlockPos stand = new BlockPos(x, surfY, z);
+                        BlockState below = level.getBlockState(stand.below());
+                        if (below.isAir() || !below.getFluidState().isEmpty()
+                                || below.getCollisionShape(level, stand.below()).isEmpty()) {
+                            continue;
+                        }
+                        if (below.is(Blocks.LAVA) || below.is(Blocks.MAGMA_BLOCK) || below.is(Blocks.CACTUS)) {
+                            continue;
+                        }
+                        BlockState at = level.getBlockState(stand);
+                        if (!at.getFluidState().isEmpty() || !at.getCollisionShape(level, stand).isEmpty()) {
+                            continue;
+                        }
+                        if (!level.canSeeSky(stand.above())) {
+                            continue;
+                        }
+                        if (isColumnClear3x3(level, stand, reqH)) {
+                            double dSq = (double) ox * ox + (double) oz * oz;
+                            if (dSq < bestDistSq) {
+                                bestDistSq = dSq;
+                                best = stand;
+                            }
+                        }
+                    }
+                }
+                if (best != null) {
+                    return best;
+                }
+            }
+            return null;
+        }
+
         for (int r = 1; r <= maxRadius; r++) {
             for (int ox = -r; ox <= r; ox++) {
                 for (int oz = -r; oz <= r; oz++) {
@@ -1263,16 +1341,15 @@ public final class ElytraAutopilot {
                         int y = origin.getY() + dy;
                         BlockPos stand = new BlockPos(x, y, z);
                         BlockState below = level.getBlockState(stand.below());
-                        if (below.isAir() || below.getCollisionShape(level, stand.below()).isEmpty()) {
+                        if (below.isAir() || !below.getFluidState().isEmpty()
+                                || below.getCollisionShape(level, stand.below()).isEmpty()) {
                             continue;
                         }
                         if (below.is(Blocks.LAVA) || below.is(Blocks.MAGMA_BLOCK) || below.is(Blocks.CACTUS)) {
                             continue;
                         }
-                        if (!level.getBlockState(stand).getCollisionShape(level, stand).isEmpty()) {
-                            continue;
-                        }
-                        if (!nether && !level.canSeeSky(stand.above())) {
+                        BlockState at = level.getBlockState(stand);
+                        if (!at.getFluidState().isEmpty() || !at.getCollisionShape(level, stand).isEmpty()) {
                             continue;
                         }
                         if (isColumnClear3x3(level, stand, reqH)) {
