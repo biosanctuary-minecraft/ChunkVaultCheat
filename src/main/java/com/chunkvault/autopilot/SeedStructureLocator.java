@@ -6,7 +6,7 @@ import net.minecraft.core.Holder;
 import net.minecraft.core.HolderGetter;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.server.packs.PackResources;
+import net.minecraft.server.packs.repository.PackRepository;
 import net.minecraft.server.packs.PackType;
 import net.minecraft.server.packs.repository.ServerPacksSource;
 import net.minecraft.server.packs.resources.CloseableResourceManager;
@@ -252,7 +252,6 @@ public final class SeedStructureLocator {
         if (!key.equals(priorityKey)) {
             priorityKey = key;
             if (key.equals(pendingKey) && scanning.get()) {
-                // Скан именно этой области уже идёт — не перезапускаем, просто повышаем приоритет.
                 return null;
             }
             pendingKey = key;
@@ -340,9 +339,6 @@ public final class SeedStructureLocator {
             System.err.println("[ChunkVault] SeedStructureLocator scan failed: " + t);
             t.printStackTrace();
         } finally {
-            // Сбрасываем флаги только если этот скан всё ещё актуальный.
-            // Отменённый (устаревший) скан не должен затирать pendingKey/priorityKey
-            // нового скана с тем же ключом, иначе скан перезапускается бесконечно.
             if (gen == generation.get()) {
                 if (key.equals(pendingKey)) {
                     pendingKey = null;
@@ -369,15 +365,19 @@ public final class SeedStructureLocator {
             }
             HolderLookup.Provider lookup = level.registryAccess();
             HolderGetter<Block> blockLookup = lookup.lookupOrThrow(Registries.BLOCK);
-            CloseableResourceManager rm = new MultiPackResourceManager(
-                    PackType.SERVER_DATA,
-                    List.<PackResources>of(ServerPacksSource.createVanillaPackSource())
-            );
             Path tmpDir = Files.createTempDirectory("chunkvault_struct_tpl");
             tmpDir.toFile().deleteOnExit();
+            CloseableResourceManager rm;
             StructureTemplateManager mgr;
             try (LevelStorageSource.LevelStorageAccess access =
                          LevelStorageSource.createDefault(tmpDir).createAccess("tpl")) {
+                PackRepository repo = ServerPacksSource.createPackRepository(access);
+                repo.reload();
+                repo.setSelected(List.of("vanilla"));
+                rm = new MultiPackResourceManager(
+                        PackType.SERVER_DATA,
+                        repo.openAllSelected()
+                );
                 mgr = new StructureTemplateManager(
                         rm,
                         access,
@@ -412,7 +412,7 @@ public final class SeedStructureLocator {
                     vanillaLookup.lookupOrThrow(Registries.NOISE);
             HolderLookup.RegistryLookup<Biome> biomes =
                     vanillaLookup.lookupOrThrow(Registries.BIOME);
-            RandomState randomState = RandomState.create(endSettings.value(), noises, seed);
+            RandomState randomState = RandomState.create(noises, seed, endSettings.value());
             NoiseBasedChunkGenerator generator = new NoiseBasedChunkGenerator(
                     TheEndBiomeSource.create(biomes),
                     endSettings
