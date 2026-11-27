@@ -122,9 +122,12 @@ public final class ElytraAutopilot {
     private boolean repairAlertAfterSurface;
     private String repairAlertReason = "";
     private boolean repairSurfaceStarted;
-    private boolean repairSkyGotoStarted;
+    private int repairSkyGotoAttempts;
     private int repairSurfaceTicks;
     private int repairSurfaceIdleTicks;
+    private double repairLastX;
+    private double repairLastY;
+    private double repairLastZ;
     private int savedSilkHotbarSlot = -1;
     private int savedSilkInvSlot = -1;
 
@@ -456,7 +459,7 @@ public final class ElytraAutopilot {
         repairAlertAfterSurface = false;
         repairAlertReason = "";
         repairSurfaceStarted = false;
-        repairSkyGotoStarted = false;
+        repairSkyGotoAttempts = 0;
         repairSurfaceTicks = 0;
         repairSurfaceIdleTicks = 0;
         state = State.REPAIR_LANDING;
@@ -503,7 +506,7 @@ public final class ElytraAutopilot {
         repairAlertAfterSurface = false;
         repairAlertReason = "";
         repairSurfaceStarted = false;
-        repairSkyGotoStarted = false;
+        repairSkyGotoAttempts = 0;
         repairSurfaceTicks = 0;
         repairSurfaceIdleTicks = 0;
 
@@ -1078,9 +1081,12 @@ public final class ElytraAutopilot {
 
     private void enterRepairSurface(Minecraft mc, ClientLevel level, LocalPlayer player) {
         repairSurfaceStarted = false;
-        repairSkyGotoStarted = false;
+        repairSkyGotoAttempts = 0;
         repairSurfaceTicks = 0;
         repairSurfaceIdleTicks = 0;
+        repairLastX = player.getX();
+        repairLastY = player.getY();
+        repairLastZ = player.getZ();
         state = State.REPAIR_SURFACE;
         player.sendSystemMessage(Component.literal("§b[ChunkVault] " + Lang.s("autopilot.elytra.repair.surfacing")));
     }
@@ -1123,9 +1129,9 @@ public final class ElytraAutopilot {
             if (!nether) {
                 BaritoneBridge.execute("surface");
             } else {
-                BlockPos pad = findNearestOpenSkyPad(level, player, 32);
+                BlockPos pad = findNearestOpenSkyPad(level, player, 0, 32);
                 if (pad != null) {
-                    repairSkyGotoStarted = true;
+                    repairSkyGotoAttempts = 1;
                     BaritoneBridge.execute("goto " + pad.getX() + " " + pad.getY() + " " + pad.getZ());
                 } else {
                     BaritoneBridge.stop();
@@ -1135,25 +1141,40 @@ public final class ElytraAutopilot {
             return;
         }
 
+        double movedSq = Math.pow(player.getX() - repairLastX, 2)
+                + Math.pow(player.getY() - repairLastY, 2)
+                + Math.pow(player.getZ() - repairLastZ, 2);
+        if (movedSq > 0.04) {
+            repairLastX = player.getX();
+            repairLastY = player.getY();
+            repairLastZ = player.getZ();
+            repairSurfaceIdleTicks = 0;
+            return;
+        }
+
         if (BaritoneBridge.isBusy()) {
             repairSurfaceIdleTicks = 0;
             return;
         }
 
         repairSurfaceIdleTicks++;
-        if (!repairSkyGotoStarted && repairSurfaceIdleTicks >= 20) {
-            repairSkyGotoStarted = true;
-            repairSurfaceIdleTicks = 0;
-            BlockPos pad = findNearestOpenSkyPad(level, player, 64);
-            if (pad != null) {
-                BaritoneBridge.execute("goto " + pad.getX() + " " + pad.getY() + " " + pad.getZ());
+        int waitNeeded = repairSkyGotoAttempts == 0 ? 60 : 120;
+        if (repairSurfaceIdleTicks >= waitNeeded) {
+            if (repairSkyGotoAttempts < 3) {
+                int minR = repairSkyGotoAttempts * 8;
+                repairSkyGotoAttempts++;
+                repairSurfaceIdleTicks = 0;
+                BlockPos pad = findNearestOpenSkyPad(level, player, minR, 64);
+                if (pad != null) {
+                    BaritoneBridge.execute("goto " + pad.getX() + " " + pad.getY() + " " + pad.getZ());
+                } else {
+                    BaritoneBridge.stop();
+                    stopWithAlert(Lang.s("autopilot.elytra.repair.surface_failed"));
+                }
             } else {
                 BaritoneBridge.stop();
                 stopWithAlert(Lang.s("autopilot.elytra.repair.surface_failed"));
             }
-        } else if (repairSkyGotoStarted && repairSurfaceIdleTicks >= 60) {
-            BaritoneBridge.stop();
-            stopWithAlert(Lang.s("autopilot.elytra.repair.surface_failed"));
         }
     }
 
@@ -1280,7 +1301,8 @@ public final class ElytraAutopilot {
         return true;
     }
 
-    private static BlockPos findNearestOpenSkyPad(ClientLevel level, LocalPlayer player, int maxRadius) {
+    private static BlockPos findNearestOpenSkyPad(ClientLevel level, LocalPlayer player,
+                                                  int minRadius, int maxRadius) {
         BlockPos origin = player.blockPosition();
         boolean nether = Level.NETHER.equals(level.dimension());
         int reqH = nether ? 18 : 12;
@@ -1288,7 +1310,7 @@ public final class ElytraAutopilot {
         double bestDistSq = Double.MAX_VALUE;
 
         if (!nether) {
-            for (int r = 0; r <= maxRadius; r += 2) {
+            for (int r = Math.max(0, minRadius); r <= maxRadius; r += 2) {
                 for (int ox = -r; ox <= r; ox += 2) {
                     for (int oz = -r; oz <= r; oz += 2) {
                         if (r > 0 && Math.abs(ox) != r && Math.abs(oz) != r) {
