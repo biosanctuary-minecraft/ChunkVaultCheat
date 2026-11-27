@@ -52,7 +52,6 @@ public final class ElytraAutopilot {
     private static final float MAX_PITCH_STEP = 5.0f;
     private static final int ROCKET_COOLDOWN_TICKS = 20;
 
-    // Eco-Glide: параметры подобраны симуляцией физики элитр
     private static final int ECO_ROCKET_COOLDOWN_TICKS = 10;
     private static final float ECO_PITCH_STEP = 3.0f;
     private static final float ECO_YAW_STEP = 4.0f;
@@ -62,14 +61,12 @@ public final class ElytraAutopilot {
     private static final double ECO_DOWN_BAND = 16.0;
     private static final double ECO_UP_BAND = 8.0;
 
-    // Нижний мир (полёт под крышей)
     private static final float NETHER_CRUISE_PITCH = 12.0f;
     private static final float NETHER_CLIMB_PITCH = -24.0f;
     private static final double NETHER_DOWN_BAND = 8.0;
     private static final double NETHER_UP_BAND = 2.0;
     private static final double NETHER_MAX_Y = 121.0;
 
-    // Автовзлёт
     private static final int TAKEOFF_TIMEOUT_TICKS = 120;
     private static final int TAKEOFF_BOOST_TICKS = 90;
 
@@ -130,7 +127,6 @@ public final class ElytraAutopilot {
         return smoothedSpeedBps;
     }
 
-    /** Нажатие прыжка для автовзлёта (читается из InputBlockMixin). */
     public boolean jumpInput() {
         boolean j = jumpRequested;
         jumpRequested = false;
@@ -479,9 +475,15 @@ public final class ElytraAutopilot {
         }
 
         if (!player.isFallFlying()) {
-            if (!player.onGround() && player.getDeltaMovement().y < -0.15 && deployCooldown == 0) {
-                sendStartFallFlying(mc, player);
-                deployCooldown = 6;
+            if (!player.onGround() && deployCooldown == 0) {
+                double velY = player.getDeltaMovement().y;
+                if (takeoffActive && velY < 0.08) {
+                    sendStartFallFlying(mc, player);
+                    deployCooldown = 3;
+                } else if (!takeoffActive && velY < -0.15) {
+                    sendStartFallFlying(mc, player);
+                    deployCooldown = 6;
+                }
             }
             return;
         }
@@ -511,6 +513,8 @@ public final class ElytraAutopilot {
             takeoffActive = false;
             takeoffBoostTicks = TAKEOFF_BOOST_TICKS;
             takeoffStartY = py;
+            player.setXRot(-45.0f);
+            tryFireSafeRocket(mc, level, player, ECO_ROCKET_COOLDOWN_TICKS);
         }
 
         if (state == State.EMERGENCY_LAND && landingTarget != null) {
@@ -691,11 +695,6 @@ public final class ElytraAutopilot {
         }
     }
 
-    /**
-     * Эконом-планирование. В крейсере держим наклон вниз ~20 градусов (скорость ~40 бпс,
-     * потеря высоты ~4.5 блока/с). Когда высота просела ниже полосы, плавно задираем нос,
-     * даём одну ракету и поднимаемся, потом возвращаемся в крейсер.
-     */
     private void tickGlideHybrid(Minecraft mc, ClientLevel level, LocalPlayer player,
                                  double py, int targetY, double hs, boolean nether) {
         float cruisePitch = nether ? NETHER_CRUISE_PITCH : ECO_CRUISE_PITCH;
@@ -803,16 +802,59 @@ public final class ElytraAutopilot {
         double dz = landingTarget.getZ() + 0.5 - pz;
         double dist = Math.hypot(dx, dz);
         double heightAbove = py - (landingTarget.getY() + 1.0);
+        double velY = player.getDeltaMovement().y;
 
-        if (dist > 18.0) {
+        if (heightAbove <= 4.0) {
+            if (velY < -0.45) {
+                stepPitch(player, -30.0f, 12.0f);
+                player.setYRot(Mth.wrapDegrees(player.getYRot() + 18.0f));
+            } else {
+                stepPitch(player, -6.0f, 8.0f);
+                if (horizSpeedBps > 9.0) {
+                    player.setYRot(Mth.wrapDegrees(player.getYRot() + 18.0f));
+                }
+            }
+            return;
+        }
+
+        if (dist > 20.0) {
             float desiredYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
             turnYawSmooth(player, desiredYaw, MAX_YAW_STEP);
-            float desiredPitch = heightAbove > 20.0 ? 10.0f : 4.0f;
+            float desiredPitch;
+            if (heightAbove > 45.0) {
+                desiredPitch = Mth.clamp((float) (heightAbove * 0.45), 18.0f, 38.0f);
+            } else {
+                desiredPitch = heightAbove > 16.0 ? 14.0f : 4.0f;
+            }
             smoothPitch(player, desiredPitch);
+            if (horizSpeedBps < 14.0 && dist > 40.0 && heightAbove < 25.0) {
+                tryFireSafeRocket(mc, level, player);
+            }
+            return;
+        }
+
+        if (heightAbove > 20.0) {
+            if (dist > 10.0) {
+                float desiredYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+                turnYawSmooth(player, desiredYaw, 20.0f);
+            } else {
+                player.setYRot(Mth.wrapDegrees(player.getYRot() + 20.0f));
+            }
+            stepPitch(player, 50.0f, 7.0f);
+            return;
+        }
+
+        if (dist > 12.0) {
+            float desiredYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+            turnYawSmooth(player, desiredYaw, 16.0f);
         } else {
-            player.setYRot(Mth.wrapDegrees(player.getYRot() + 7.5f));
-            float desiredPitch = horizSpeedBps > 10.0 ? -12.0f : (heightAbove > 6.0 ? 8.0f : 3.0f);
-            smoothPitch(player, desiredPitch);
+            player.setYRot(Mth.wrapDegrees(player.getYRot() + 16.0f));
+        }
+        if (velY < -0.55 || horizSpeedBps > 16.0) {
+            stepPitch(player, -26.0f, 9.0f);
+        } else {
+            float desiredPitch = heightAbove > 9.0 ? 10.0f : -4.0f;
+            stepPitch(player, desiredPitch, 6.0f);
         }
     }
 
@@ -993,9 +1035,13 @@ public final class ElytraAutopilot {
     }
 
     private static void smoothPitch(LocalPlayer player, float targetPitch) {
+        stepPitch(player, targetPitch, MAX_PITCH_STEP);
+    }
+
+    private static void stepPitch(LocalPlayer player, float targetPitch, float maxStep) {
         float cur = player.getXRot();
         float diff = targetPitch - cur;
-        float next = cur + Mth.clamp(diff, -MAX_PITCH_STEP, MAX_PITCH_STEP);
+        float next = cur + Mth.clamp(diff, -maxStep, maxStep);
         player.setXRot(Mth.clamp(next, -85.0f, 85.0f));
     }
 
