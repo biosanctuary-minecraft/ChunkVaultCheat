@@ -895,6 +895,8 @@ public final class RoutePlanner {
         int dir = forward ? 1 : -1;
         int pos = start;
         int segStartQueueSize = queue.size();
+        boolean hasLastWz = false;
+        int lastEmittedWz = clampedLaneZ;
         while (true) {
             int frontierZ = findSmoothedFrontierZ(cache, pos, x0, x1, bandZ0, bandZ1, outwardDir);
             if (frontierZ != Integer.MIN_VALUE) {
@@ -905,8 +907,14 @@ public final class RoutePlanner {
                 } else {
                     wz = optimizeLateralZ(cache, wx, frontierZ, outwardDir, lineReach, effR, clampedLaneZ);
                 }
+                if (hasLastWz) {
+                    wz = clampInt(wz, lastEmittedWz - 1, lastEmittedWz + 1);
+                }
                 if (!isWaypointSwathCovered(cache, wx, wz, effR)) {
-                    addMonotonicHorizontalWaypoint(wb, wx, wz, targetY, dir, segStartQueueSize);
+                    if (addMonotonicHorizontalWaypoint(wb, wx, wz, targetY, dir, segStartQueueSize)) {
+                        lastEmittedWz = wz;
+                        hasLastWz = true;
+                    }
                 }
             }
             if (pos == end) {
@@ -1007,6 +1015,8 @@ public final class RoutePlanner {
         int dir = forward ? 1 : -1;
         int pos = start;
         int segStartQueueSize = queue.size();
+        boolean hasLastWx = false;
+        int lastEmittedWx = clampedLaneX;
         while (true) {
             int frontierX = findSmoothedFrontierX(cache, pos, z0, z1, bandX0, bandX1, outwardDir);
             if (frontierX != Integer.MIN_VALUE) {
@@ -1017,8 +1027,14 @@ public final class RoutePlanner {
                 } else {
                     wx = optimizeLateralX(cache, wz, frontierX, outwardDir, lineReach, effR, clampedLaneX);
                 }
+                if (hasLastWx) {
+                    wx = clampInt(wx, lastEmittedWx - 1, lastEmittedWx + 1);
+                }
                 if (!isWaypointSwathCovered(cache, wx, wz, effR)) {
-                    addMonotonicVerticalWaypoint(wb, wx, wz, targetY, dir, segStartQueueSize);
+                    if (addMonotonicVerticalWaypoint(wb, wx, wz, targetY, dir, segStartQueueSize)) {
+                        lastEmittedWx = wx;
+                        hasLastWx = true;
+                    }
                 }
             }
             if (pos == end) {
@@ -1206,10 +1222,13 @@ public final class RoutePlanner {
 
     private int optimizeLateralZ(Map<Long, MapCache.ChunkColors> cache, int fixedX, int frontierZ,
                                  int outwardDir, int lineReach, int effR, int fallbackZ) {
-        int targetEnd = clampInt(frontierZ + outwardDir * lineReach, flyMinCz, flyMaxCz);
-        int lo = Math.min(clampInt(frontierZ, flyMinCz, flyMaxCz), targetEnd);
-        int hi = Math.max(clampInt(frontierZ, flyMinCz, flyMaxCz), targetEnd);
-        int bestZ = targetEnd;
+        int lo = outwardDir >= 0
+                ? clampInt(frontierZ, flyMinCz, flyMaxCz)
+                : clampInt(frontierZ - lineReach, flyMinCz, flyMaxCz);
+        int hi = outwardDir >= 0
+                ? clampInt(frontierZ + lineReach, flyMinCz, flyMaxCz)
+                : clampInt(frontierZ, flyMinCz, flyMaxCz);
+        int bestZ = outwardDir >= 0 ? hi : lo;
         int bestScore = Integer.MIN_VALUE;
         int bestRec = Integer.MAX_VALUE;
         for (int cz = lo; cz <= hi; cz++) {
@@ -1229,10 +1248,13 @@ public final class RoutePlanner {
 
     private int optimizeLateralX(Map<Long, MapCache.ChunkColors> cache, int fixedZ, int frontierX,
                                  int outwardDir, int lineReach, int effR, int fallbackX) {
-        int targetEnd = clampInt(frontierX + outwardDir * lineReach, flyMinCx, flyMaxCx);
-        int lo = Math.min(clampInt(frontierX, flyMinCx, flyMaxCx), targetEnd);
-        int hi = Math.max(clampInt(frontierX, flyMinCx, flyMaxCx), targetEnd);
-        int bestX = targetEnd;
+        int lo = outwardDir >= 0
+                ? clampInt(frontierX, flyMinCx, flyMaxCx)
+                : clampInt(frontierX - lineReach, flyMinCx, flyMaxCx);
+        int hi = outwardDir >= 0
+                ? clampInt(frontierX + lineReach, flyMinCx, flyMaxCx)
+                : clampInt(frontierX, flyMinCx, flyMaxCx);
+        int bestX = outwardDir >= 0 ? hi : lo;
         int bestScore = Integer.MIN_VALUE;
         int bestRec = Integer.MAX_VALUE;
         for (int cx = lo; cx <= hi; cx++) {
@@ -1250,64 +1272,76 @@ public final class RoutePlanner {
         return bestScore == Integer.MIN_VALUE ? fallbackX : bestX;
     }
 
-    private void addMonotonicHorizontalWaypoint(WorldBorder wb, int cx, int cz, int targetY,
-                                                int dir, int segStartQueueSize) {
+    private boolean addMonotonicHorizontalWaypoint(WorldBorder wb, int cx, int cz, int targetY,
+                                                   int dir, int segStartQueueSize) {
         int bx = (int) Math.round(clampXToBorder(wb, cx * 16.0 + 8.0, BORDER_MARGIN));
-        int bz = (int) Math.round(clampZToBorder(wb, cz * 16.0 + 8.0, BORDER_MARGIN));
         if (queue.size() > segStartQueueSize) {
             int prevX = queue.get(queue.size() - 1).getX();
             if ((dir > 0 && bx <= prevX) || (dir < 0 && bx >= prevX)) {
-                return;
+                return false;
             }
         }
+        int before = queue.size();
         addClampedChunkWaypoint(wb, cx, cz, targetY);
+        return queue.size() > before;
     }
 
-    private void addMonotonicVerticalWaypoint(WorldBorder wb, int cx, int cz, int targetY,
-                                              int dir, int segStartQueueSize) {
-        int bx = (int) Math.round(clampXToBorder(wb, cx * 16.0 + 8.0, BORDER_MARGIN));
+    private boolean addMonotonicVerticalWaypoint(WorldBorder wb, int cx, int cz, int targetY,
+                                                 int dir, int segStartQueueSize) {
         int bz = (int) Math.round(clampZToBorder(wb, cz * 16.0 + 8.0, BORDER_MARGIN));
         if (queue.size() > segStartQueueSize) {
             int prevZ = queue.get(queue.size() - 1).getZ();
             if ((dir > 0 && bz <= prevZ) || (dir < 0 && bz >= prevZ)) {
-                return;
+                return false;
             }
         }
+        int before = queue.size();
         addClampedChunkWaypoint(wb, cx, cz, targetY);
+        return queue.size() > before;
     }
 
     private int findFrontierZ(Map<Long, MapCache.ChunkColors> cache, int cx, int z0, int z1, int outwardDir) {
-        if (outwardDir >= 0) {
-            for (int cz = z0; cz <= z1; cz++) {
-                if (!cache.containsKey(MapCache.key(cx, cz))) {
-                    return cz;
+        int dir = outwardDir >= 0 ? 1 : -1;
+        int firstSingle = Integer.MIN_VALUE;
+        int start = dir > 0 ? z0 : z1;
+        int end = dir > 0 ? z1 : z0;
+        for (int cz = start; dir > 0 ? cz <= end : cz >= end; cz += dir) {
+            if (!cache.containsKey(MapCache.key(cx, cz))) {
+                if (firstSingle == Integer.MIN_VALUE) {
+                    firstSingle = cz;
                 }
-            }
-        } else {
-            for (int cz = z1; cz >= z0; cz--) {
-                if (!cache.containsKey(MapCache.key(cx, cz))) {
+                int c1 = cz + dir;
+                int c2 = cz + 2 * dir;
+                if (c1 >= effMinCz && c1 <= effMaxCz && c2 >= effMinCz && c2 <= effMaxCz
+                        && !cache.containsKey(MapCache.key(cx, c1))
+                        && !cache.containsKey(MapCache.key(cx, c2))) {
                     return cz;
                 }
             }
         }
-        return Integer.MIN_VALUE;
+        return firstSingle;
     }
 
     private int findFrontierX(Map<Long, MapCache.ChunkColors> cache, int cz, int x0, int x1, int outwardDir) {
-        if (outwardDir >= 0) {
-            for (int cx = x0; cx <= x1; cx++) {
-                if (!cache.containsKey(MapCache.key(cx, cz))) {
-                    return cx;
+        int dir = outwardDir >= 0 ? 1 : -1;
+        int firstSingle = Integer.MIN_VALUE;
+        int start = dir > 0 ? x0 : x1;
+        int end = dir > 0 ? x1 : x0;
+        for (int cx = start; dir > 0 ? cx <= end : cx >= end; cx += dir) {
+            if (!cache.containsKey(MapCache.key(cx, cz))) {
+                if (firstSingle == Integer.MIN_VALUE) {
+                    firstSingle = cx;
                 }
-            }
-        } else {
-            for (int cx = x1; cx >= x0; cx--) {
-                if (!cache.containsKey(MapCache.key(cx, cz))) {
+                int c1 = cx + dir;
+                int c2 = cx + 2 * dir;
+                if (c1 >= effMinCx && c1 <= effMaxCx && c2 >= effMinCx && c2 <= effMaxCx
+                        && !cache.containsKey(MapCache.key(c1, cz))
+                        && !cache.containsKey(MapCache.key(c2, cz))) {
                     return cx;
                 }
             }
         }
-        return Integer.MIN_VALUE;
+        return firstSingle;
     }
 
     private long findFirstMissingNear(Map<Long, MapCache.ChunkColors> cache, int cx, int cz, int r) {
