@@ -4,6 +4,7 @@ import com.chunkvault.gui.MapCache;
 import com.chunkvault.gui.ProjectMap;
 import com.chunkvault.state.AreaPlan;
 import com.chunkvault.state.ChunkVaultSettings;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
@@ -12,7 +13,13 @@ import net.minecraft.world.level.border.WorldBorder;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.Map;
+import java.util.Properties;
 
 public final class RoutePlanner {
 
@@ -88,6 +95,13 @@ public final class RoutePlanner {
     private int lastStructSalt;
     private StructureTargetType lastStructType;
     private int lastTargetY = 300;
+    private record SavedSnake(int minCx, int maxCx, int minCz, int maxCz, int stride, boolean alongX,
+                              int laneIndex, int dir, boolean exhausted) {}
+    private final Map<String, SavedSnake> savedSnakes = new HashMap<>();
+    private String lastSavedProject = "";
+    private int lastPersistedLane = -1;
+    private boolean lastPersistedExhausted;
+
     private final List<BlockPos> queue = new ArrayList<>();
     private int cursor;
 
@@ -173,6 +187,10 @@ public final class RoutePlanner {
     }
 
     public synchronized void reset() {
+        if (lastMode == RouteMode.SNAKE && hasValidBounds && !lastDim.isEmpty()
+                && (snakeLaneIndex > 0 || snakeExhausted)) {
+            saveSnakeProgress(true);
+        }
         queue.clear();
         cursor = 0;
         completed = false;
@@ -475,6 +493,9 @@ public final class RoutePlanner {
                 && prevMinCz == AreaPlan.minCz() && prevMaxCz == AreaPlan.maxCz();
         snakeDir = keepSnakeDir ? prevSnakeDir : 0;
         laneHasWork = false;
+        if (mode == RouteMode.SNAKE && hasValidBounds) {
+            restoreSnakeProgress(dim, lastMinCx, lastMaxCx, lastMinCz, lastMaxCz, lastStride, snakeAlongX);
+        }
     }
 
     private BlockPos currentStructureTarget(ClientLevel level, WorldBorder wb,
@@ -768,6 +789,7 @@ public final class RoutePlanner {
                     } else {
                         segmentResumeActive = false;
                         snakeExhausted = true;
+                        saveSnakeProgress(true);
                         return;
                     }
                 }
@@ -785,8 +807,10 @@ public final class RoutePlanner {
                 snakeLaneIndex++;
                 if (finalLane) {
                     snakeExhausted = true;
+                    saveSnakeProgress(true);
                     return;
                 }
+                saveSnakeProgress(false);
                 if (beforeSize == 0 && !queue.isEmpty()) {
                     return;
                 }
@@ -799,6 +823,7 @@ public final class RoutePlanner {
                     } else {
                         segmentResumeActive = false;
                         snakeExhausted = true;
+                        saveSnakeProgress(true);
                         return;
                     }
                 }
@@ -816,8 +841,10 @@ public final class RoutePlanner {
                 snakeLaneIndex++;
                 if (finalLane) {
                     snakeExhausted = true;
+                    saveSnakeProgress(true);
                     return;
                 }
+                saveSnakeProgress(false);
                 if (beforeSize == 0 && !queue.isEmpty()) {
                     return;
                 }
@@ -910,7 +937,14 @@ public final class RoutePlanner {
             if (frontierZ != Integer.MIN_VALUE) {
                 int wx = clampInt(pos, flyMinCx, flyMaxCx);
                 int rawWz = clampInt(frontierZ + outwardDir * lineReach, flyMinCz, flyMaxCz);
-                int wz = hasLastWz ? clampInt(rawWz, lastEmittedWz - 1, lastEmittedWz + 1) : rawWz;
+                int wz;
+                if (!hasLastWz) {
+                    wz = rawWz;
+                } else if (outwardDir > 0) {
+                    wz = clampInt(rawWz, lastEmittedWz - 4, lastEmittedWz + 1);
+                } else {
+                    wz = clampInt(rawWz, lastEmittedWz - 1, lastEmittedWz + 4);
+                }
                 int minOut = Math.max(1, lineReach - 1);
                 if (outwardDir > 0) {
                     wz = Math.max(wz, clampInt(frontierZ + minOut, flyMinCz, flyMaxCz));
@@ -1029,7 +1063,14 @@ public final class RoutePlanner {
             if (frontierX != Integer.MIN_VALUE) {
                 int wz = clampInt(pos, flyMinCz, flyMaxCz);
                 int rawWx = clampInt(frontierX + outwardDir * lineReach, flyMinCx, flyMaxCx);
-                int wx = hasLastWx ? clampInt(rawWx, lastEmittedWx - 1, lastEmittedWx + 1) : rawWx;
+                int wx;
+                if (!hasLastWx) {
+                    wx = rawWx;
+                } else if (outwardDir > 0) {
+                    wx = clampInt(rawWx, lastEmittedWx - 4, lastEmittedWx + 1);
+                } else {
+                    wx = clampInt(rawWx, lastEmittedWx - 1, lastEmittedWx + 4);
+                }
                 int minOut = Math.max(1, lineReach - 1);
                 if (outwardDir > 0) {
                     wx = Math.max(wx, clampInt(frontierX + minOut, flyMinCx, flyMaxCx));
@@ -1531,5 +1572,119 @@ public final class RoutePlanner {
             }
         }
         return true;
+    }
+
+    private static Path progressFile() {
+        if (!ProjectMap.isOpen()) {
+            return null;
+        }
+        String proj = ProjectMap.name();
+        if (proj == null || proj.isEmpty()) {
+            return null;
+        }
+        return FabricLoader.getInstance().getGameDir()
+                .resolve("chunkvault").resolve(proj).resolve("chunkvault_route.properties");
+    }
+
+    private static String dimKey(String dim) {
+        return dim.replace(':', '_').replace('/', '_');
+    }
+
+    private void syncProjectCache() {
+        String proj = ProjectMap.isOpen() && ProjectMap.name() != null ? ProjectMap.name() : "";
+        if (!proj.equals(lastSavedProject)) {
+            savedSnakes.clear();
+            lastSavedProject = proj;
+            lastPersistedLane = -1;
+            lastPersistedExhausted = false;
+        }
+    }
+
+    private void saveSnakeProgress(boolean forceDisk) {
+        if (!hasValidBounds || lastDim == null || lastDim.isEmpty()) {
+            return;
+        }
+        syncProjectCache();
+        SavedSnake snap = new SavedSnake(
+                lastMinCx, lastMaxCx, lastMinCz, lastMaxCz, lastStride, snakeAlongX,
+                snakeLaneIndex, snakeDir, snakeExhausted
+        );
+        savedSnakes.put(lastDim, snap);
+        if (!forceDisk && snakeLaneIndex == lastPersistedLane && snakeExhausted == lastPersistedExhausted) {
+            return;
+        }
+        lastPersistedLane = snakeLaneIndex;
+        lastPersistedExhausted = snakeExhausted;
+        Path file = progressFile();
+        if (file == null) {
+            return;
+        }
+        try {
+            Properties props = new Properties();
+            if (Files.isRegularFile(file)) {
+                try (InputStream in = Files.newInputStream(file)) {
+                    props.load(in);
+                }
+            }
+            String pfx = "snake." + dimKey(lastDim) + ".";
+            props.setProperty(pfx + "minCx", Integer.toString(snap.minCx()));
+            props.setProperty(pfx + "maxCx", Integer.toString(snap.maxCx()));
+            props.setProperty(pfx + "minCz", Integer.toString(snap.minCz()));
+            props.setProperty(pfx + "maxCz", Integer.toString(snap.maxCz()));
+            props.setProperty(pfx + "stride", Integer.toString(snap.stride()));
+            props.setProperty(pfx + "alongX", Boolean.toString(snap.alongX()));
+            props.setProperty(pfx + "laneIndex", Integer.toString(snap.laneIndex()));
+            props.setProperty(pfx + "dir", Integer.toString(snap.dir()));
+            props.setProperty(pfx + "exhausted", Boolean.toString(snap.exhausted()));
+            Path parent = file.getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
+            }
+            try (OutputStream out = Files.newOutputStream(file)) {
+                props.store(out, "ChunkVault route progress");
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void restoreSnakeProgress(String dim, int minCx, int maxCx, int minCz, int maxCz,
+                                      int stride, boolean alongX) {
+        syncProjectCache();
+        SavedSnake saved = savedSnakes.get(dim);
+        if (saved == null) {
+            Path file = progressFile();
+            if (file != null && Files.isRegularFile(file)) {
+                try (InputStream in = Files.newInputStream(file)) {
+                    Properties props = new Properties();
+                    props.load(in);
+                    String pfx = "snake." + dimKey(dim) + ".";
+                    if (props.containsKey(pfx + "laneIndex")) {
+                        saved = new SavedSnake(
+                                Integer.parseInt(props.getProperty(pfx + "minCx", "0")),
+                                Integer.parseInt(props.getProperty(pfx + "maxCx", "0")),
+                                Integer.parseInt(props.getProperty(pfx + "minCz", "0")),
+                                Integer.parseInt(props.getProperty(pfx + "maxCz", "0")),
+                                Integer.parseInt(props.getProperty(pfx + "stride", "0")),
+                                Boolean.parseBoolean(props.getProperty(pfx + "alongX", "true")),
+                                Math.max(0, Integer.parseInt(props.getProperty(pfx + "laneIndex", "0"))),
+                                Integer.parseInt(props.getProperty(pfx + "dir", "0")),
+                                Boolean.parseBoolean(props.getProperty(pfx + "exhausted", "false"))
+                        );
+                        savedSnakes.put(dim, saved);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        if (saved != null
+                && saved.minCx() == minCx && saved.maxCx() == maxCx
+                && saved.minCz() == minCz && saved.maxCz() == maxCz
+                && saved.stride() == stride && saved.alongX() == alongX) {
+            snakeLaneIndex = Math.max(0, saved.laneIndex());
+            snakeDir = saved.dir();
+            snakeExhausted = saved.exhausted();
+            lastPersistedLane = snakeLaneIndex;
+            lastPersistedExhausted = snakeExhausted;
+        }
     }
 }
