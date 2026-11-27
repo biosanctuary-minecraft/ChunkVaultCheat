@@ -61,6 +61,7 @@ public final class SafetyMonitor {
     private boolean eatingNow;
     private int eatPrevSlot = -1;
     private int eatTicks;
+    private boolean repairSearchingLandNotified;
 
     private SafetyMonitor() {}
 
@@ -117,6 +118,7 @@ public final class SafetyMonitor {
         landingTarget = null;
         landingReason = "";
         stopEating(Minecraft.getInstance());
+        repairSearchingLandNotified = false;
         tickCounter = 0;
     }
 
@@ -233,11 +235,14 @@ public final class SafetyMonitor {
         }
         if (tickCounter % 5 == 0) {
             int rem = ElytraAutopilot.elytraRemainingDurability(player);
-            if (rem <= ElytraAutopilot.MIN_DURABILITY_START) {
+            if (rem > ElytraAutopilot.MIN_DURABILITY_START) {
+                repairSearchingLandNotified = false;
+            } else if (rem >= 0) {
                 if (s.autopilotElytraAutoSwap() && trySwapSpareElytra(mc, player, 25)) {
+                    repairSearchingLandNotified = false;
                     player.sendSystemMessage(Component.literal("§e[ChunkVault] " + Lang.s("autopilot.elytra.swapped")));
                 } else {
-                    tryStartBaritoneRepairOrEmergency(mc, level, player, s, elytra);
+                    tryStartBaritoneRepairOrEmergency(mc, level, player, s, elytra, rem);
                     return;
                 }
             }
@@ -248,7 +253,7 @@ public final class SafetyMonitor {
     }
 
     private void tryStartBaritoneRepairOrEmergency(Minecraft mc, ClientLevel level, LocalPlayer player,
-                                                   ChunkVaultSettings s, ElytraAutopilot elytra) {
+                                                   ChunkVaultSettings s, ElytraAutopilot elytra, int rem) {
         boolean dimSupported = Level.OVERWORLD.equals(level.dimension()) || Level.NETHER.equals(level.dimension());
         if (!s.autopilotBaritoneRepair() || !dimSupported || !BaritoneBridge.isAvailable()) {
             handleElytraEmergency(mc, level, player, Lang.s("autopilot.elytra.alert.durability"));
@@ -268,8 +273,16 @@ public final class SafetyMonitor {
         }
         BlockPos spot = findElytraLandingSpot(level, player, false, 128);
         if (spot != null) {
+            repairSearchingLandNotified = false;
             elytra.beginRepairLanding(spot);
+        } else if (rem > 8) {
+            if (!repairSearchingLandNotified) {
+                repairSearchingLandNotified = true;
+                player.sendSystemMessage(Component.literal("§e[ChunkVault] "
+                        + Lang.s("autopilot.elytra.repair.searching_land")));
+            }
         } else {
+            repairSearchingLandNotified = false;
             handleElytraEmergency(mc, level, player, Lang.s("autopilot.elytra.repair.no_land"));
         }
     }
