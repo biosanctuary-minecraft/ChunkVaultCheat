@@ -491,5 +491,9 @@
   "chunkvault.autopilot.elytra.repair.timeout": "Превышено время починки элитр",
   "chunkvault.autopilot.elytra.repair.surface_failed": "Не удалось выйти под открытое небо для взлёта",
   "chunkvault.autopilot.elytra.repair.baritone_error": "Не удалось запустить команду Baritone",
-  "chunkvault.autopilot.elytra.repair.searching_land": "Низкая прочность элитр над водой — лечу дальше в поисках суши для починки…"
+  "chunkvault.autopilot.elytra.repair.searching_land": "Низкая прочность элитр над водой — лечу дальше в поисках суши для починки…",
+  "chunkvault.explorer.copy_scanning": "Подсчёт файлов для «%s»…",
+  "chunkvault.explorer.copy_progress": "%s: %s / %s (%s%%) • %s/%s",
+  "chunkvault.explorer.copy_progress_skip": "%s: %s / %s (%s%%) • %s/%s (без изм.: %s)",
+  "chunkvault.explorer.copied_sync": "Обновлено в saves/%s (скопировано: %s, без изм.: %s)"
 }
