@@ -310,6 +310,22 @@ public final class SafetyMonitor {
         if (Level.NETHER.equals(level.dimension())) {
             return null;
         }
+        if (!allowWater) {
+            BlockPos wide = findElytraLandingSpotPass(level, player, false, maxRadius, 12);
+            if (wide != null) {
+                return wide;
+            }
+            BlockPos medium = findElytraLandingSpotPass(level, player, false, maxRadius, 6);
+            if (medium != null) {
+                return medium;
+            }
+            return findElytraLandingSpotPass(level, player, false, maxRadius, 0);
+        }
+        return findElytraLandingSpotPass(level, player, true, maxRadius, 0);
+    }
+
+    private static BlockPos findElytraLandingSpotPass(ClientLevel level, LocalPlayer player,
+                                                      boolean allowWater, int maxRadius, int dryMargin) {
         int cx = player.blockPosition().getX();
         int cz = player.blockPosition().getZ();
         BlockPos best = null;
@@ -331,8 +347,13 @@ public final class SafetyMonitor {
                         continue;
                     }
                     BlockPos candidate = new BlockPos(x, surfY, z);
-                    boolean ok = isFlatDrySafePad(level, candidate)
-                            || (allowWater && isCalmWaterPad(level, candidate));
+                    boolean ok;
+                    if (allowWater) {
+                        ok = isFlatDrySafePad(level, candidate) || isCalmWaterPad(level, candidate);
+                    } else {
+                        ok = isFlatDrySafePad(level, candidate)
+                                && (dryMargin <= 0 || hasDryMargin(level, candidate, dryMargin));
+                    }
                     if (ok && !hasHostilesNear(level, candidate, 24.0)) {
                         double dSq = (double) ox * ox + (double) oz * oz;
                         if (dSq < bestDistSq) {
@@ -347,6 +368,33 @@ public final class SafetyMonitor {
             }
         }
         return null;
+    }
+
+    private static boolean hasDryMargin(ClientLevel level, BlockPos center, int radius) {
+        BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
+        int cx = center.getX();
+        int cz = center.getZ();
+        for (int dx = -radius; dx <= radius; dx += 3) {
+            for (int dz = -radius; dz <= radius; dz += 3) {
+                int x = cx + dx;
+                int z = cz + dz;
+                int y = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z) - 1;
+                if (y < level.getMinY() + 1) {
+                    return false;
+                }
+                mpos.set(x, y, z);
+                BlockState st = level.getBlockState(mpos);
+                if (st.is(Blocks.WATER) || st.is(Blocks.LAVA) || !st.getFluidState().isEmpty()) {
+                    return false;
+                }
+                mpos.set(x, y + 1, z);
+                BlockState above = level.getBlockState(mpos);
+                if (above.is(Blocks.WATER) || above.is(Blocks.LAVA) || !above.getFluidState().isEmpty()) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     private static boolean isCalmWaterPad(ClientLevel level, BlockPos center) {

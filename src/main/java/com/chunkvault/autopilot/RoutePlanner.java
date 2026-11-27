@@ -901,14 +901,13 @@ public final class RoutePlanner {
             int frontierZ = findSmoothedFrontierZ(cache, pos, x0, x1, bandZ0, bandZ1, outwardDir);
             if (frontierZ != Integer.MIN_VALUE) {
                 int wx = clampInt(pos, flyMinCx, flyMaxCx);
-                int wz;
-                if (mode == RouteMode.SNAKE && !hasMissingInColumn(cache, pos, bandZ0, bandZ1)) {
-                    wz = clampedLaneZ;
-                } else {
-                    wz = optimizeLateralZ(cache, wx, frontierZ, outwardDir, lineReach, effR, clampedLaneZ);
-                }
-                if (hasLastWz) {
-                    wz = clampInt(wz, lastEmittedWz - 1, lastEmittedWz + 1);
+                int rawWz = clampInt(frontierZ + outwardDir * lineReach, flyMinCz, flyMaxCz);
+                int wz = hasLastWz ? clampInt(rawWz, lastEmittedWz - 1, lastEmittedWz + 1) : rawWz;
+                int minOut = Math.max(1, lineReach - 1);
+                if (outwardDir > 0) {
+                    wz = Math.max(wz, clampInt(frontierZ + minOut, flyMinCz, flyMaxCz));
+                } else if (outwardDir < 0) {
+                    wz = Math.min(wz, clampInt(frontierZ - minOut, flyMinCz, flyMaxCz));
                 }
                 if (!isWaypointSwathCovered(cache, wx, wz, effR)) {
                     if (addMonotonicHorizontalWaypoint(wb, wx, wz, targetY, dir, segStartQueueSize)) {
@@ -1021,14 +1020,13 @@ public final class RoutePlanner {
             int frontierX = findSmoothedFrontierX(cache, pos, z0, z1, bandX0, bandX1, outwardDir);
             if (frontierX != Integer.MIN_VALUE) {
                 int wz = clampInt(pos, flyMinCz, flyMaxCz);
-                int wx;
-                if (mode == RouteMode.SNAKE && !hasMissingInRow(cache, pos, bandX0, bandX1)) {
-                    wx = clampedLaneX;
-                } else {
-                    wx = optimizeLateralX(cache, wz, frontierX, outwardDir, lineReach, effR, clampedLaneX);
-                }
-                if (hasLastWx) {
-                    wx = clampInt(wx, lastEmittedWx - 1, lastEmittedWx + 1);
+                int rawWx = clampInt(frontierX + outwardDir * lineReach, flyMinCx, flyMaxCx);
+                int wx = hasLastWx ? clampInt(rawWx, lastEmittedWx - 1, lastEmittedWx + 1) : rawWx;
+                int minOut = Math.max(1, lineReach - 1);
+                if (outwardDir > 0) {
+                    wx = Math.max(wx, clampInt(frontierX + minOut, flyMinCx, flyMaxCx));
+                } else if (outwardDir < 0) {
+                    wx = Math.min(wx, clampInt(frontierX - minOut, flyMinCx, flyMaxCx));
                 }
                 if (!isWaypointSwathCovered(cache, wx, wz, effR)) {
                     if (addMonotonicVerticalWaypoint(wb, wx, wz, targetY, dir, segStartQueueSize)) {
@@ -1301,47 +1299,53 @@ public final class RoutePlanner {
     }
 
     private int findFrontierZ(Map<Long, MapCache.ChunkColors> cache, int cx, int z0, int z1, int outwardDir) {
-        int dir = outwardDir >= 0 ? 1 : -1;
-        int firstSingle = Integer.MIN_VALUE;
-        int start = dir > 0 ? z0 : z1;
-        int end = dir > 0 ? z1 : z0;
-        for (int cz = start; dir > 0 ? cz <= end : cz >= end; cz += dir) {
-            if (!cache.containsKey(MapCache.key(cx, cz))) {
-                if (firstSingle == Integer.MIN_VALUE) {
-                    firstSingle = cz;
-                }
-                int c1 = cz + dir;
-                int c2 = cz + 2 * dir;
-                if (c1 >= effMinCz && c1 <= effMaxCz && c2 >= effMinCz && c2 <= effMaxCz
-                        && !cache.containsKey(MapCache.key(cx, c1))
-                        && !cache.containsKey(MapCache.key(cx, c2))) {
-                    return cz;
+        if (outwardDir >= 0) {
+            int scanEnd = Math.min(effMaxCz, z1 + 4);
+            if (cache.containsKey(MapCache.key(cx, scanEnd))) {
+                return Integer.MIN_VALUE;
+            }
+            for (int cz = scanEnd; cz >= z0; cz--) {
+                if (cache.containsKey(MapCache.key(cx, cz))) {
+                    return cz + 1;
                 }
             }
+            return z0;
         }
-        return firstSingle;
+        int scanStart = Math.max(effMinCz, z0 - 4);
+        if (cache.containsKey(MapCache.key(cx, scanStart))) {
+            return Integer.MIN_VALUE;
+        }
+        for (int cz = scanStart; cz <= z1; cz++) {
+            if (cache.containsKey(MapCache.key(cx, cz))) {
+                return cz - 1;
+            }
+        }
+        return z1;
     }
 
     private int findFrontierX(Map<Long, MapCache.ChunkColors> cache, int cz, int x0, int x1, int outwardDir) {
-        int dir = outwardDir >= 0 ? 1 : -1;
-        int firstSingle = Integer.MIN_VALUE;
-        int start = dir > 0 ? x0 : x1;
-        int end = dir > 0 ? x1 : x0;
-        for (int cx = start; dir > 0 ? cx <= end : cx >= end; cx += dir) {
-            if (!cache.containsKey(MapCache.key(cx, cz))) {
-                if (firstSingle == Integer.MIN_VALUE) {
-                    firstSingle = cx;
-                }
-                int c1 = cx + dir;
-                int c2 = cx + 2 * dir;
-                if (c1 >= effMinCx && c1 <= effMaxCx && c2 >= effMinCx && c2 <= effMaxCx
-                        && !cache.containsKey(MapCache.key(c1, cz))
-                        && !cache.containsKey(MapCache.key(c2, cz))) {
-                    return cx;
+        if (outwardDir >= 0) {
+            int scanEnd = Math.min(effMaxCx, x1 + 4);
+            if (cache.containsKey(MapCache.key(scanEnd, cz))) {
+                return Integer.MIN_VALUE;
+            }
+            for (int cx = scanEnd; cx >= x0; cx--) {
+                if (cache.containsKey(MapCache.key(cx, cz))) {
+                    return cx + 1;
                 }
             }
+            return x0;
         }
-        return firstSingle;
+        int scanStart = Math.max(effMinCx, x0 - 4);
+        if (cache.containsKey(MapCache.key(scanStart, cz))) {
+            return Integer.MIN_VALUE;
+        }
+        for (int cx = scanStart; cx <= x1; cx++) {
+            if (cache.containsKey(MapCache.key(cx, cz))) {
+                return cx - 1;
+            }
+        }
+        return x1;
     }
 
     private long findFirstMissingNear(Map<Long, MapCache.ChunkColors> cache, int cx, int cz, int r) {

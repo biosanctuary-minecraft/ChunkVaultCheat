@@ -1,7 +1,5 @@
 package com.chunkvault.autopilot;
 
-import net.fabricmc.loader.api.FabricLoader;
-
 import java.lang.reflect.Method;
 
 public final class BaritoneBridge {
@@ -31,11 +29,14 @@ public final class BaritoneBridge {
                 return;
             }
             try {
-                FabricLoader loader = FabricLoader.getInstance();
-                boolean modHint = loader.isModLoaded("baritone")
-                        || loader.isModLoaded("baritone-meteor")
-                        || loader.isModLoaded("baritone-api");
                 Class<?> apiClass = Class.forName("baritone.api.BaritoneAPI");
+                Class<?> providerClass = Class.forName("baritone.api.IBaritoneProvider");
+                Class<?> baritoneClass = Class.forName("baritone.api.IBaritone");
+                Class<?> cmdMgrClass = Class.forName("baritone.api.command.manager.ICommandManager");
+                Class<?> pathingClass = Class.forName("baritone.api.behavior.IPathingBehavior");
+                Class<?> mineClass = Class.forName("baritone.api.process.IMineProcess");
+                Class<?> customGoalClass = Class.forName("baritone.api.process.ICustomGoalProcess");
+
                 Method getProvider = apiClass.getMethod("getProvider");
                 Object provider = getProvider.invoke(null);
                 if (provider == null) {
@@ -43,41 +44,20 @@ public final class BaritoneBridge {
                     initialized = true;
                     return;
                 }
-                Method getPrimary = provider.getClass().getMethod("getPrimaryBaritone");
-                Object baritone = getPrimary.invoke(provider);
-                if (baritone == null) {
-                    available = false;
-                    initialized = true;
-                    return;
-                }
-                Method getCmdMgr = baritone.getClass().getMethod("getCommandManager");
-                Object cmdMgr = getCmdMgr.invoke(baritone);
-                Method execCmd = cmdMgr.getClass().getMethod("execute", String.class);
-
-                Method getPathing = baritone.getClass().getMethod("getPathingBehavior");
-                Object pathing = getPathing.invoke(baritone);
-                Method isPathing = pathing.getClass().getMethod("isPathing");
-
-                Method getMine = baritone.getClass().getMethod("getMineProcess");
-                Object mine = getMine.invoke(baritone);
-                Method mineActive = mine.getClass().getMethod("isActive");
-
-                Method getCustomGoal = baritone.getClass().getMethod("getCustomGoalProcess");
-                Object customGoal = getCustomGoal.invoke(baritone);
-                Method customActive = customGoal.getClass().getMethod("isActive");
 
                 getProviderMethod = getProvider;
-                getPrimaryBaritoneMethod = getPrimary;
-                getCommandManagerMethod = getCmdMgr;
-                executeCommandMethod = execCmd;
-                getPathingBehaviorMethod = getPathing;
-                isPathingMethod = isPathing;
-                getMineProcessMethod = getMine;
-                mineIsActiveMethod = mineActive;
-                getCustomGoalProcessMethod = getCustomGoal;
-                customGoalIsActiveMethod = customActive;
-                available = modHint || apiClass != null;
-            } catch (Throwable ignored) {
+                getPrimaryBaritoneMethod = providerClass.getMethod("getPrimaryBaritone");
+                getCommandManagerMethod = baritoneClass.getMethod("getCommandManager");
+                executeCommandMethod = cmdMgrClass.getMethod("execute", String.class);
+                getPathingBehaviorMethod = baritoneClass.getMethod("getPathingBehavior");
+                isPathingMethod = pathingClass.getMethod("isPathing");
+                getMineProcessMethod = baritoneClass.getMethod("getMineProcess");
+                mineIsActiveMethod = mineClass.getMethod("isActive");
+                getCustomGoalProcessMethod = baritoneClass.getMethod("getCustomGoalProcess");
+                customGoalIsActiveMethod = customGoalClass.getMethod("isActive");
+                available = true;
+            } catch (Throwable t) {
+                System.err.println("[ChunkVault] BaritoneBridge error: " + t);
                 available = false;
             } finally {
                 initialized = true;
@@ -113,7 +93,8 @@ public final class BaritoneBridge {
             }
             Object res = executeCommandMethod.invoke(cmdMgr, command);
             return !(res instanceof Boolean) || (Boolean) res;
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            System.err.println("[ChunkVault] BaritoneBridge error: " + t);
             return false;
         }
     }
@@ -148,7 +129,8 @@ public final class BaritoneBridge {
                 return true;
             }
             return false;
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            System.err.println("[ChunkVault] BaritoneBridge error: " + t);
             return false;
         }
     }

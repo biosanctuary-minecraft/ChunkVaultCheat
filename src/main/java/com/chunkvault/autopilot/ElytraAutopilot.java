@@ -949,14 +949,16 @@ public final class ElytraAutopilot {
         double velY = player.getDeltaMovement().y;
 
         if (heightAbove <= 4.0) {
+            if (dist > 5.0) {
+                float desiredYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+                turnYawSmooth(player, desiredYaw, 18.0f);
+            } else if (velY < -0.45 || horizSpeedBps > 9.0) {
+                player.setYRot(Mth.wrapDegrees(player.getYRot() + 18.0f));
+            }
             if (velY < -0.45) {
                 stepPitch(player, -30.0f, 12.0f);
-                player.setYRot(Mth.wrapDegrees(player.getYRot() + 18.0f));
             } else {
                 stepPitch(player, -6.0f, 8.0f);
-                if (horizSpeedBps > 9.0) {
-                    player.setYRot(Mth.wrapDegrees(player.getYRot() + 18.0f));
-                }
             }
             return;
         }
@@ -988,7 +990,8 @@ public final class ElytraAutopilot {
             return;
         }
 
-        if (dist > 12.0) {
+        double centerTol = heightAbove <= 12.0 ? 5.0 : 12.0;
+        if (dist > centerTol) {
             float desiredYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
             turnYawSmooth(player, desiredYaw, 16.0f);
         } else {
