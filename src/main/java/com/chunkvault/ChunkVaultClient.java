@@ -91,9 +91,8 @@ public class ChunkVaultClient implements ClientModInitializer {
             return false;
         }
         if (openMapKey.isDefault()) {
-            var win = Minecraft.getInstance().getWindow();
-            return (event.key() == InputConstants.KEY_V && InputConstants.isKeyDown(win, InputConstants.KEY_C))
-                    || (event.key() == InputConstants.KEY_C && InputConstants.isKeyDown(win, InputConstants.KEY_V));
+            return (event.key() == InputConstants.KEY_V && InputConstants.isKeyDown(InputConstants.KEY_C))
+                    || (event.key() == InputConstants.KEY_C && InputConstants.isKeyDown(InputConstants.KEY_V));
         }
         return openMapKey.matches(event);
     }
@@ -236,7 +235,7 @@ public class ChunkVaultClient implements ClientModInitializer {
             ElytraAutopilot.get().tick(client);
             while (openMapKey.consumeClick()) {
                 if (client.player != null) {
-                    if (!openMapKey.isDefault() || InputConstants.isKeyDown(client.getWindow(), InputConstants.KEY_C)) {
+                    if (!openMapKey.isDefault() || InputConstants.isKeyDown(InputConstants.KEY_C)) {
                         client.setScreenAndShow(new MapScreen());
                     }
                 }

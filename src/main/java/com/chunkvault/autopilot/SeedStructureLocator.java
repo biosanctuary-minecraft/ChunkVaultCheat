@@ -6,7 +6,7 @@ import net.minecraft.core.Holder;
 import net.minecraft.core.HolderGetter;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.data.registries.VanillaRegistries;
+import net.minecraft.server.packs.PackResources;
 import net.minecraft.server.packs.PackType;
 import net.minecraft.server.packs.repository.ServerPacksSource;
 import net.minecraft.server.packs.resources.CloseableResourceManager;
@@ -26,7 +26,6 @@ import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.StructurePiece;
 import net.minecraft.world.level.levelgen.structure.structures.EndCityPieces;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager;
-import net.minecraft.world.level.levelgen.synth.NormalNoise;
 import net.minecraft.world.level.storage.LevelStorageSource;
 
 import java.nio.file.Files;
@@ -364,11 +363,15 @@ public final class SeedStructureLocator {
             return false;
         }
         try {
-            HolderLookup.Provider lookup = VanillaRegistries.createLookup();
+            var level = Minecraft.getInstance().level;
+            if (level == null) {
+                return false;
+            }
+            HolderLookup.Provider lookup = level.registryAccess();
             HolderGetter<Block> blockLookup = lookup.lookupOrThrow(Registries.BLOCK);
             CloseableResourceManager rm = new MultiPackResourceManager(
                     PackType.SERVER_DATA,
-                    List.of(ServerPacksSource.createVanillaPackSource())
+                    List.<PackResources>of(ServerPacksSource.createVanillaPackSource())
             );
             Path tmpDir = Files.createTempDirectory("chunkvault_struct_tpl");
             tmpDir.toFile().deleteOnExit();
@@ -405,7 +408,7 @@ public final class SeedStructureLocator {
                     vanillaLookup.lookupOrThrow(Registries.NOISE_SETTINGS);
             Holder<NoiseGeneratorSettings> endSettings =
                     noiseSettingsLookup.getOrThrow(NoiseGeneratorSettings.END);
-            HolderLookup.RegistryLookup<NormalNoise.NoiseParameters> noises =
+            var noises =
                     vanillaLookup.lookupOrThrow(Registries.NOISE);
             HolderLookup.RegistryLookup<Biome> biomes =
                     vanillaLookup.lookupOrThrow(Registries.BIOME);

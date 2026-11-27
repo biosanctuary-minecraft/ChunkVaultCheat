@@ -35,7 +35,7 @@ public abstract class ChunkCaptureMixin {
         if (manager == null) {
             return;
         }
-        var chunk = level.getChunk(packet.getX(), packet.getZ());
+        var chunk = level.getChunk(packet.x(), packet.z());
         if (chunk instanceof LevelChunk levelChunk && !(chunk instanceof EmptyLevelChunk)) {
             String dim = level.dimension().identifier().toString();
             DirtyChunkTracker.consume(dim, levelChunk.getPos().x(), levelChunk.getPos().z());
@@ -115,7 +115,7 @@ public abstract class ChunkCaptureMixin {
         if (manager == null) {
             return;
         }
-        for (int id : packet.getEntityIds()) {
+        for (int id : packet.entityIds()) {
             Entity e = level.getEntity(id);
             if (e != null) {
                 manager.captureSingleEntity(level, e);
