@@ -95,8 +95,8 @@ public final class RoutePlanner {
     private int lastStructSalt;
     private StructureTargetType lastStructType;
     private int lastTargetY = 300;
-    private record SavedSnake(int minCx, int maxCx, int minCz, int maxCz, int stride, boolean alongX,
-                              int laneIndex, int dir, boolean exhausted) {}
+    private record SavedSnake(int minCx, int maxCx, int minCz, int maxCz, boolean alongX,
+                              int laneCoord, int dir, boolean exhausted) {}
     private final Map<String, SavedSnake> savedSnakes = new HashMap<>();
     private String lastSavedProject = "";
     private int lastPersistedLane = -1;
@@ -316,6 +316,10 @@ public final class RoutePlanner {
         }
 
         if (needsRebuild) {
+            if (lastMode == RouteMode.SNAKE && hasValidBounds && dim.equals(lastDim)
+                    && (snakeLaneIndex > 0 || snakeExhausted)) {
+                saveSnakeProgress(false);
+            }
             rebuildState(dim, effR, stride, wb, px, pz);
         }
 
@@ -1600,20 +1604,28 @@ public final class RoutePlanner {
         }
     }
 
+    private int currentSnakeLaneCoord() {
+        int base = snakeAlongX ? flyMinCz : flyMinCx;
+        int limit = snakeAlongX ? flyMaxCz : flyMaxCx;
+        long pos = (long) base + (long) snakeLaneIndex * Math.max(1, lastStride);
+        return (int) Math.max(base, Math.min(limit, pos));
+    }
+
     private void saveSnakeProgress(boolean forceDisk) {
         if (!hasValidBounds || lastDim == null || lastDim.isEmpty()) {
             return;
         }
         syncProjectCache();
+        int laneCoord = currentSnakeLaneCoord();
         SavedSnake snap = new SavedSnake(
-                lastMinCx, lastMaxCx, lastMinCz, lastMaxCz, lastStride, snakeAlongX,
-                snakeLaneIndex, snakeDir, snakeExhausted
+                lastMinCx, lastMaxCx, lastMinCz, lastMaxCz, snakeAlongX,
+                laneCoord, snakeDir, snakeExhausted
         );
         savedSnakes.put(lastDim, snap);
-        if (!forceDisk && snakeLaneIndex == lastPersistedLane && snakeExhausted == lastPersistedExhausted) {
+        if (!forceDisk && laneCoord == lastPersistedLane && snakeExhausted == lastPersistedExhausted) {
             return;
         }
-        lastPersistedLane = snakeLaneIndex;
+        lastPersistedLane = laneCoord;
         lastPersistedExhausted = snakeExhausted;
         Path file = progressFile();
         if (file == null) {
@@ -1631,9 +1643,8 @@ public final class RoutePlanner {
             props.setProperty(pfx + "maxCx", Integer.toString(snap.maxCx()));
             props.setProperty(pfx + "minCz", Integer.toString(snap.minCz()));
             props.setProperty(pfx + "maxCz", Integer.toString(snap.maxCz()));
-            props.setProperty(pfx + "stride", Integer.toString(snap.stride()));
             props.setProperty(pfx + "alongX", Boolean.toString(snap.alongX()));
-            props.setProperty(pfx + "laneIndex", Integer.toString(snap.laneIndex()));
+            props.setProperty(pfx + "laneCoord", Integer.toString(snap.laneCoord()));
             props.setProperty(pfx + "dir", Integer.toString(snap.dir()));
             props.setProperty(pfx + "exhausted", Boolean.toString(snap.exhausted()));
             Path parent = file.getParent();
@@ -1658,15 +1669,14 @@ public final class RoutePlanner {
                     Properties props = new Properties();
                     props.load(in);
                     String pfx = "snake." + dimKey(dim) + ".";
-                    if (props.containsKey(pfx + "laneIndex")) {
+                    if (props.containsKey(pfx + "laneCoord")) {
                         saved = new SavedSnake(
                                 Integer.parseInt(props.getProperty(pfx + "minCx", "0")),
                                 Integer.parseInt(props.getProperty(pfx + "maxCx", "0")),
                                 Integer.parseInt(props.getProperty(pfx + "minCz", "0")),
                                 Integer.parseInt(props.getProperty(pfx + "maxCz", "0")),
-                                Integer.parseInt(props.getProperty(pfx + "stride", "0")),
                                 Boolean.parseBoolean(props.getProperty(pfx + "alongX", "true")),
-                                Math.max(0, Integer.parseInt(props.getProperty(pfx + "laneIndex", "0"))),
+                                Integer.parseInt(props.getProperty(pfx + "laneCoord", "0")),
                                 Integer.parseInt(props.getProperty(pfx + "dir", "0")),
                                 Boolean.parseBoolean(props.getProperty(pfx + "exhausted", "false"))
                         );
@@ -1679,11 +1689,12 @@ public final class RoutePlanner {
         if (saved != null
                 && saved.minCx() == minCx && saved.maxCx() == maxCx
                 && saved.minCz() == minCz && saved.maxCz() == maxCz
-                && saved.stride() == stride && saved.alongX() == alongX) {
-            snakeLaneIndex = Math.max(0, saved.laneIndex());
+                && saved.alongX() == alongX) {
+            int base = alongX ? flyMinCz : flyMinCx;
+            snakeLaneIndex = Math.max(0, (saved.laneCoord() - base) / Math.max(1, stride));
             snakeDir = saved.dir();
             snakeExhausted = saved.exhausted();
-            lastPersistedLane = snakeLaneIndex;
+            lastPersistedLane = saved.laneCoord();
             lastPersistedExhausted = snakeExhausted;
         }
     }
