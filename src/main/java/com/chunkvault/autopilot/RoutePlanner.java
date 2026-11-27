@@ -21,7 +21,7 @@ public final class RoutePlanner {
     private static final double ELYTRA_REACH_DIST_SQ = 28.0 * 28.0;
     private static final int MAX_BUFFERED_POINTS = 64;
     private static final int SEGMENT_STEP_CHUNKS = 8;
-    private static final int MAX_SCAN_STEPS_PER_BUILD = 24000;
+    private static final int MAX_SCAN_STEPS_PER_BUILD = 600000;
     private static final int MIN_MISSING_PER_LINE = 3;
     private static final double LEAD_IN_BLOCKS = 256.0;
     private static final double LEAD_IN_LATERAL_TOL = 24.0;
@@ -637,18 +637,26 @@ public final class RoutePlanner {
                              int effR, int stride, int pcx, int pcz, int targetY) {
         if (mode == RouteMode.SPIRAL && !spiralExhausted) {
             activePhase = RouteMode.SPIRAL;
-            fillSpiral(cache, wb, effR, stride, targetY);
+            for (int tries = 0; tries < 8 && !spiralExhausted && queue.isEmpty(); tries++) {
+                fillSpiral(cache, wb, effR, stride, targetY);
+            }
             if (!queue.isEmpty()) {
                 return;
             }
-            spiralExhausted = true;
+            if (!spiralExhausted) {
+                return;
+            }
         } else if (mode == RouteMode.SNAKE && !snakeExhausted) {
             activePhase = RouteMode.SNAKE;
-            fillSnake(cache, wb, effR, stride, pcx, pcz, targetY);
+            for (int tries = 0; tries < 8 && !snakeExhausted && queue.isEmpty(); tries++) {
+                fillSnake(cache, wb, effR, stride, pcx, pcz, targetY);
+            }
             if (!queue.isEmpty()) {
                 return;
             }
-            snakeExhausted = true;
+            if (!snakeExhausted) {
+                return;
+            }
         }
 
         activePhase = RouteMode.GAPS;
