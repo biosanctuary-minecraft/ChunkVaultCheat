@@ -13,6 +13,8 @@ public final class BaritoneBridge {
     private static Method executeCommandMethod;
     private static Method getPathingBehaviorMethod;
     private static Method isPathingMethod;
+    private static Method hasPathMethod;
+    private static Method getGoalMethod;
     private static Method getMineProcessMethod;
     private static Method mineIsActiveMethod;
     private static Method getCustomGoalProcessMethod;
@@ -51,6 +53,8 @@ public final class BaritoneBridge {
                 executeCommandMethod = cmdMgrClass.getMethod("execute", String.class);
                 getPathingBehaviorMethod = baritoneClass.getMethod("getPathingBehavior");
                 isPathingMethod = pathingClass.getMethod("isPathing");
+                hasPathMethod = pathingClass.getMethod("hasPath");
+                getGoalMethod = pathingClass.getMethod("getGoal");
                 getMineProcessMethod = baritoneClass.getMethod("getMineProcess");
                 mineIsActiveMethod = mineClass.getMethod("isActive");
                 getCustomGoalProcessMethod = baritoneClass.getMethod("getCustomGoalProcess");
@@ -117,8 +121,16 @@ public final class BaritoneBridge {
                 return false;
             }
             Object pathing = getPathingBehaviorMethod.invoke(baritone);
-            if (pathing != null && Boolean.TRUE.equals(isPathingMethod.invoke(pathing))) {
-                return true;
+            if (pathing != null) {
+                if (Boolean.TRUE.equals(isPathingMethod.invoke(pathing))) {
+                    return true;
+                }
+                if (Boolean.TRUE.equals(hasPathMethod.invoke(pathing))) {
+                    return true;
+                }
+                if (getGoalMethod.invoke(pathing) != null) {
+                    return true;
+                }
             }
             Object mine = getMineProcessMethod.invoke(baritone);
             if (mine != null && Boolean.TRUE.equals(mineIsActiveMethod.invoke(mine))) {
