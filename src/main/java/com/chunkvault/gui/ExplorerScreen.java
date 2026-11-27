@@ -13,14 +13,17 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.network.chat.Component;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -49,7 +52,17 @@ public class ExplorerScreen extends Screen {
     private double dragOffsetY;
     private String info = "";
 
-    private volatile boolean copying;
+    private static volatile boolean copyActive;
+    private static volatile boolean copyScanning;
+    private static volatile String copyTarget = "";
+    private static volatile long copyDoneBytes;
+    private static volatile long copyTotalBytes;
+    private static volatile int copyDoneFiles;
+    private static volatile int copyTotalFiles;
+    private static volatile int copySkippedFiles;
+    private static volatile String lastGlobalStatus = "";
+    private static volatile boolean lastGlobalStatusOk = true;
+
     private volatile boolean deleting;
     private volatile String status = "";
     private volatile boolean statusOk = true;
@@ -192,7 +205,7 @@ public class ExplorerScreen extends Screen {
     }
 
     private void openSelected() {
-        if (copying || deleting) {
+        if (copyActive || deleting) {
             return;
         }
         if (selected < 0 || selected >= entries.size()) {
@@ -211,7 +224,7 @@ public class ExplorerScreen extends Screen {
     }
 
     private void deleteSelected() {
-        if (copying || deleting) {
+        if (copyActive || deleting) {
             return;
         }
         if (selected < 0 || selected >= entries.size()) {
@@ -306,7 +319,7 @@ public class ExplorerScreen extends Screen {
     }
 
     private void playSelectedInSingleplayer() {
-        if (copying || deleting) {
+        if (copyActive || deleting) {
             return;
         }
         if (selected < 0 || selected >= entries.size()) {
@@ -336,26 +349,26 @@ public class ExplorerScreen extends Screen {
         String previewFolder = "CV_Preview_" + RecordingState.sanitize(name);
         Path previewDir = gameDir().resolve("saves").resolve(previewFolder);
         PreviewModeState.rememberCurrentServer();
-        copying = true;
+        beginGlobalCopy(previewFolder);
         say(Lang.s("explorer.play_sp_preparing"), true);
         Thread t = new Thread(() -> {
             try {
                 RecordingState.get().awaitFinished();
-                if (Files.exists(previewDir)) {
-                    deleteTree(previewDir);
-                }
-                copyTree(src, previewDir);
+                copyTreeIncremental(src, previewDir);
                 Files.writeString(previewDir.resolve(PreviewModeState.MARKER_FILE), name);
                 mc.execute(() -> {
-                    copying = false;
+                    copyActive = false;
                     if (mc.level != null) {
                         mc.disconnectWithProgressScreen(true);
                     }
                     mc.createWorldOpenFlows().openWorld(previewFolder, () -> mc.setScreenAndShow(new TitleScreen()));
                 });
             } catch (Exception e) {
-                copying = false;
-                say(Lang.s("explorer.copy_error", String.valueOf(e.getMessage())), false);
+                copyActive = false;
+                String err = Lang.s("explorer.copy_error", String.valueOf(e.getMessage()));
+                setGlobalStatus(err, false);
+                say(err, false);
+                notifyChat(err, false);
             }
         }, "chunkvault-preview");
         t.setDaemon(true);
@@ -363,7 +376,7 @@ public class ExplorerScreen extends Screen {
     }
 
     private void copySelected() {
-        if (copying || deleting) {
+        if (copyActive || deleting) {
             return;
         }
         if (selected < 0 || selected >= entries.size()) {
@@ -378,27 +391,61 @@ public class ExplorerScreen extends Screen {
         }
         Path src = root().resolve(name);
         Path savesDir = gameDir().resolve("saves");
-        String dest = name;
-        int n = 2;
-        while (Files.exists(savesDir.resolve(dest))) {
-            dest = name + "_" + n++;
-        }
-        final String destName = dest;
-        copying = true;
-        say(Lang.s("explorer.copying"), true);
+        final String destName = name;
+        final Path dst = savesDir.resolve(destName);
+        beginGlobalCopy(destName);
+        say(Lang.s("explorer.copy_scanning", destName), true);
         Thread t = new Thread(() -> {
             try {
                 RecordingState.get().awaitFinished();
-                copyTree(src, savesDir.resolve(destName));
-                say(Lang.s("explorer.copied", destName), true);
+                int[] counts = copyTreeIncremental(src, dst);
+                int copiedCount = counts[0];
+                int skippedCount = counts[1];
+                String msg = skippedCount > 0
+                        ? Lang.s("explorer.copied_sync", destName, String.valueOf(copiedCount), String.valueOf(skippedCount))
+                        : Lang.s("explorer.copied", destName);
+                setGlobalStatus(msg, true);
+                say(msg, true);
+                notifyChat(msg, true);
             } catch (Exception e) {
-                say(Lang.s("explorer.copy_error", String.valueOf(e.getMessage())), false);
+                String err = Lang.s("explorer.copy_error", String.valueOf(e.getMessage()));
+                setGlobalStatus(err, false);
+                say(err, false);
+                notifyChat(err, false);
             } finally {
-                copying = false;
+                copyActive = false;
+                copyScanning = false;
             }
         }, "chunkvault-copy");
         t.setDaemon(true);
         t.start();
+    }
+
+    private static void beginGlobalCopy(String target) {
+        copyTarget = target;
+        copyDoneBytes = 0L;
+        copyTotalBytes = 0L;
+        copyDoneFiles = 0;
+        copyTotalFiles = 0;
+        copySkippedFiles = 0;
+        copyScanning = true;
+        copyActive = true;
+        lastGlobalStatus = "";
+        lastGlobalStatusOk = true;
+    }
+
+    private static void setGlobalStatus(String msg, boolean ok) {
+        lastGlobalStatus = msg;
+        lastGlobalStatusOk = ok;
+    }
+
+    private static void notifyChat(String msg, boolean ok) {
+        Minecraft mc = Minecraft.getInstance();
+        mc.execute(() -> {
+            if (mc.player != null) {
+                mc.player.sendSystemMessage(Component.literal((ok ? "§a[ChunkVault] " : "§c[ChunkVault] ") + msg));
+            }
+        });
     }
 
     private static boolean isInternalFile(String fileName) {
@@ -408,7 +455,11 @@ public class ExplorerScreen extends Screen {
                 || fileName.endsWith(".tmp");
     }
 
-    private static void copyTree(Path src, Path dst) throws IOException {
+    private record CopyTask(Path src, Path dst, long size, long mtime) {}
+
+    private static int[] copyTreeIncremental(Path src, Path dst) throws IOException {
+        List<CopyTask> tasks = new ArrayList<>();
+        long[] totalBytes = {0L};
         Files.walkFileTree(src, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
@@ -423,14 +474,74 @@ public class ExplorerScreen extends Screen {
             }
 
             @Override
-            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
                 if (isInternalFile(file.getFileName().toString())) {
                     return FileVisitResult.CONTINUE;
                 }
-                Files.copy(file, dst.resolve(src.relativize(file).toString()), StandardCopyOption.REPLACE_EXISTING);
+                long sz = attrs.size();
+                long mt = attrs.lastModifiedTime().toMillis();
+                tasks.add(new CopyTask(file, dst.resolve(src.relativize(file).toString()), sz, mt));
+                totalBytes[0] += sz;
                 return FileVisitResult.CONTINUE;
             }
         });
+
+        copyTotalFiles = tasks.size();
+        copyTotalBytes = Math.max(1L, totalBytes[0]);
+        copyDoneFiles = 0;
+        copyDoneBytes = 0L;
+        copySkippedFiles = 0;
+        copyScanning = false;
+
+        int copied = 0;
+        int skipped = 0;
+        byte[] buf = new byte[262144];
+        for (CopyTask task : tasks) {
+            boolean unchanged = false;
+            try {
+                if (Files.isRegularFile(task.dst())
+                        && Files.size(task.dst()) == task.size()
+                        && Math.abs(Files.getLastModifiedTime(task.dst()).toMillis() - task.mtime()) <= 2000L) {
+                    unchanged = true;
+                }
+            } catch (IOException ignored) {
+            }
+            if (unchanged) {
+                copyDoneBytes += task.size();
+                skipped++;
+                copySkippedFiles = skipped;
+            } else {
+                Path parentDir = task.dst().getParent();
+                if (parentDir != null) {
+                    Files.createDirectories(parentDir);
+                }
+                try (InputStream in = Files.newInputStream(task.src());
+                     OutputStream out = Files.newOutputStream(task.dst())) {
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                        copyDoneBytes += n;
+                    }
+                }
+                try {
+                    Files.setLastModifiedTime(task.dst(), FileTime.fromMillis(task.mtime()));
+                } catch (IOException ignored) {
+                }
+                copied++;
+            }
+            copyDoneFiles++;
+        }
+        return new int[]{copied, skipped};
+    }
+
+    private static String formatBytes(long bytes) {
+        if (bytes >= 1024L * 1024L * 1024L) {
+            return String.format(Locale.ROOT, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0));
+        }
+        if (bytes >= 1024L * 1024L) {
+            return String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0));
+        }
+        return String.format(Locale.ROOT, "%.0f KB", Math.max(1.0, bytes / 1024.0));
     }
 
     private static String describe(Path dir) {
@@ -620,12 +731,42 @@ public class ExplorerScreen extends Screen {
         }
 
         g.text(this.font, fit(info, w), x, listBottom + 6, 0xFF9AA0B0, true);
-        String st = status;
-        if (!st.isEmpty()) {
-            g.text(this.font, fit(st, w), x, listBottom + 18, statusOk ? 0xFF70FF90 : 0xFFFF7070, true);
+        if (copyActive) {
+            int barY0 = listBottom + 17;
+            int barY1 = listBottom + 29;
+            g.fill(x, barY0, x + w, barY1, 0xFF141820);
+            g.fill(x, barY0, x + w, barY0 + 1, 0xFF3A4458);
+            g.fill(x, barY1 - 1, x + w, barY1, 0xFF3A4458);
+            g.fill(x, barY0, x + 1, barY1, 0xFF3A4458);
+            g.fill(x + w - 1, barY0, x + w, barY1, 0xFF3A4458);
+            String barText;
+            if (copyScanning) {
+                barText = Lang.s("explorer.copy_scanning", copyTarget);
+            } else {
+                long total = Math.max(1L, copyTotalBytes);
+                long done = Math.min(total, copyDoneBytes);
+                int pct = (int) Math.min(100L, (done * 100L) / total);
+                int fillW = (int) Math.round((w - 2) * ((double) done / total));
+                if (fillW > 0) {
+                    g.fill(x + 1, barY0 + 1, x + 1 + fillW, barY1 - 1, 0xFF287898);
+                }
+                int skip = copySkippedFiles;
+                barText = skip > 0
+                        ? Lang.s("explorer.copy_progress_skip", copyTarget, formatBytes(done), formatBytes(total),
+                                String.valueOf(pct), String.valueOf(copyDoneFiles), String.valueOf(copyTotalFiles), String.valueOf(skip))
+                        : Lang.s("explorer.copy_progress", copyTarget, formatBytes(done), formatBytes(total),
+                                String.valueOf(pct), String.valueOf(copyDoneFiles), String.valueOf(copyTotalFiles));
+            }
+            g.centeredText(this.font, fit(barText, w - 8), x + w / 2, barY0 + 2, 0xFFFFFFFF);
+        } else {
+            String st = !status.isEmpty() ? status : lastGlobalStatus;
+            boolean ok = !status.isEmpty() ? statusOk : lastGlobalStatusOk;
+            if (!st.isEmpty()) {
+                g.text(this.font, fit(st, w), x, listBottom + 18, ok ? 0xFF70FF90 : 0xFFFF7070, true);
+            }
         }
 
-        boolean busy = copying || deleting;
+        boolean busy = copyActive || deleting;
         boolean hasSel = selected >= 0 && selected < entries.size();
         long now = System.currentTimeMillis();
         boolean confirmingDel = hasSel && deleteConfirmUntil > now
