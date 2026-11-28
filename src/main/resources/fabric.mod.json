@@ -1,24 +1,15 @@
 {
   "schemaVersion": 1,
-  "id": "chunkvault",
+  "id": "friendlocator",
   "version": "${version}",
-  "name": "ChunkVault",
-  "description": "Saves loaded chunks and opened container contents to a real world save as you play (26.2).",
-  "authors": ["biosanctuary"],
-  "contact": {
-    "sources": "https://github.com/biosanctuary-minecraft/ChunkVault",
-    "issues": "https://github.com/biosanctuary-minecraft/ChunkVault/issues"
-  },
+  "name": "MateSync",
+  "description": "Координаты друзей на любом сервере: запросы дружбы, метки в мире, HUD, плавная синхронизация.",
+  "authors": ["yourname"],
   "license": "MIT",
   "environment": "client",
   "entrypoints": {
-    "client": [
-      "com.chunkvault.ChunkVaultClient"
-    ]
+    "client": ["com.example.friendlocator.FriendLocatorClient"]
   },
-  "mixins": [
-    "chunkvault.mixins.json"
-  ],
   "depends": {
     "fabricloader": ">=0.19.0",
     "minecraft": "~26.2",

@@ -1,0 +1,11 @@
+{
+  "category.friendlocator": "Friend Locator",
+  "key.friendlocator.open": "Open friends menu",
+  "key.friendlocator.hud": "Toggle HUD",
+  "gui.friendlocator.title": "Friend Locator",
+  "gui.friendlocator.hint": "Everyone with the same room code sees each other",
+  "gui.friendlocator.send": "Connect",
+  "gui.friendlocator.remove": "Remove",
+  "gui.friendlocator.room": "Room code",
+  "gui.friendlocator.drag": "Drag the friends panel with the mouse"
+}
