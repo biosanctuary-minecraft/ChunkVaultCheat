@@ -2,7 +2,7 @@ name: Build ChunkVault
 
 on:
   push:
-    branches: [ "elytrabot-1.0" ]
+    branches: [ "stable" ]
   pull_request:
   workflow_dispatch:
 
