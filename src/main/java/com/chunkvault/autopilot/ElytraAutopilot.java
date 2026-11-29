@@ -575,7 +575,7 @@ public final class ElytraAutopilot {
             return true;
         }
         if (grounded && ceilingBlocked && BaritoneBridge.isAvailable()) {
-            beginRepairSurface(level, player);
+            enterRepairSurface(mc, level, player);
             return true;
         }
 
@@ -2339,7 +2339,7 @@ public final class ElytraAutopilot {
                 return;
             }
             if (level != null && !isOpenTakeoffSpot(level, player) && BaritoneBridge.isAvailable()) {
-                beginRepairSurface(level, player);
+                enterRepairSurface(mc, level, player);
                 return;
             }
             state = State.REPAIR_TAKEOFF;
