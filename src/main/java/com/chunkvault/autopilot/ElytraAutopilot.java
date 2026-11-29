@@ -419,6 +419,11 @@ public final class ElytraAutopilot {
         return (int) Math.round(rem * 100.0 / chest.getMaxDamage());
     }
 
+    public static int elytraRepairThreshold() {
+        int pct = ChunkVaultSettings.get().autopilotElytraRepairPercent();
+        return Math.max(8, (int) Math.round(432.0 * pct / 100.0));
+    }
+
     public static boolean hasUsableElytra(LocalPlayer player, int minDurability) {
         return elytraRemainingDurability(player) > minDurability;
     }
@@ -481,7 +486,7 @@ public final class ElytraAutopilot {
                 return false;
             }
         }
-        if (!hasUsableElytra(player, MIN_DURABILITY_START)) {
+        if (!hasUsableElytra(player, elytraRepairThreshold())) {
             if (s.autopilotElytraAutoSwap() && SafetyMonitor.trySwapSpareElytra(mc, player, 25)) {
                 player.sendSystemMessage(Component.literal("§e[ChunkVault] " + Lang.s("autopilot.elytra.swapped")));
             } else if (!canStartBaritoneRepair(level, player, s)) {
@@ -513,7 +518,7 @@ public final class ElytraAutopilot {
         }
 
         boolean grounded = !player.isFallFlying() && (player.onGround() || player.isInWater());
-        boolean needRepair = !hasUsableElytra(player, MIN_DURABILITY_START);
+        boolean needRepair = !hasUsableElytra(player, elytraRepairThreshold());
         int rockets = countSafeRockets(player);
         boolean needRestock = rockets <= ROCKET_RESERVE && canStartRestock(player, s);
         int ceilNeed = Level.NETHER.equals(level.dimension()) ? 16 : 8;
@@ -1413,7 +1418,7 @@ public final class ElytraAutopilot {
                 stopWithAlert(Lang.s("autopilot.elytra.alert.no_rockets"));
                 return;
             }
-            if (!hasUsableElytra(player, MIN_DURABILITY_START)) {
+            if (!hasUsableElytra(player, elytraRepairThreshold())) {
                 stopWithAlert(Lang.s("autopilot.elytra.alert.durability"));
                 return;
             }
@@ -2331,7 +2336,7 @@ public final class ElytraAutopilot {
                 player.sendSystemMessage(Component.literal("§a[ChunkVault] "
                         + Lang.s("autopilot.elytra.restock.done", rockets)));
             }
-            if (level != null && !hasUsableElytra(player, MIN_DURABILITY_START)
+            if (level != null && !hasUsableElytra(player, elytraRepairThreshold())
                     && canStartBaritoneRepair(level, player, s)) {
                 beginRepairMining(mc, level, player);
                 return;

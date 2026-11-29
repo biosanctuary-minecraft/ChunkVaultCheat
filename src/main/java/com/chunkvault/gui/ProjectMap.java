@@ -440,7 +440,7 @@ public final class ProjectMap {
                         if (raw == null || raw.length == 0) {
                             continue;
                         }
-                        int[] px = renderChunkPixelsFromNbt(raw, hasCeiling);
+                        int[] px = renderChunkPixelsFromNbt(raw, hasCeiling, "minecraft:the_end".equals(dimensionId));
                         if (px == null) {
                             continue;
                         }
@@ -456,7 +456,7 @@ public final class ProjectMap {
         return restored;
     }
 
-    private static int[] renderChunkPixelsFromNbt(byte[] raw, boolean hasCeiling) {
+    private static int[] renderChunkPixelsFromNbt(byte[] raw, boolean hasCeiling, boolean isEnd) {
         try {
             CompoundTag root = NbtIo.read(new DataInputStream(new ByteArrayInputStream(raw)));
             if (root == null) {
@@ -513,6 +513,11 @@ public final class ProjectMap {
                 sections.add(new SecData(sy, palCols, data, bits, perLong, mask));
             }
             if (sections.isEmpty()) {
+                if (isEnd) {
+                    int[] emptyEnd = new int[256];
+                    Arrays.fill(emptyEnd, 0xFF14151C);
+                    return emptyEnd;
+                }
                 return null;
             }
             sections.sort(Comparator.comparingInt(SecData::secY).reversed());
@@ -573,6 +578,9 @@ public final class ProjectMap {
                     int idx = lz * 16 + lx;
                     int rgb = baseColors[idx];
                     if (rgb == 0) {
+                        if (isEnd) {
+                            px[idx] = 0xFF14151C;
+                        }
                         continue;
                     }
                     int h = heights[idx];

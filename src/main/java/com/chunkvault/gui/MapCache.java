@@ -112,7 +112,8 @@ public final class MapCache {
         try {
             String dimensionId = level.dimension().identifier().toString();
             boolean hasCeiling = dimensionId.equals("minecraft:the_nether");
-            ChunkColors colors = build(level, chunk, hasCeiling);
+            boolean isEnd = dimensionId.equals("minecraft:the_end");
+            ChunkColors colors = build(level, chunk, hasCeiling, isEnd);
             long k = key(chunk.getPos().x(), chunk.getPos().z());
             Map<Long, ChunkColors> map = forDimension(dimensionId);
             ChunkColors old = map.get(k);
@@ -139,7 +140,7 @@ public final class MapCache {
         return null;
     }
 
-    private static ChunkColors build(ClientLevel level, LevelChunk chunk, boolean hasCeiling) {
+    private static ChunkColors build(ClientLevel level, LevelChunk chunk, boolean hasCeiling, boolean isEnd) {
         ChunkColors out = new ChunkColors();
         int cx = chunk.getPos().x();
         int cz = chunk.getPos().z();
@@ -179,6 +180,9 @@ public final class MapCache {
                 int index = lz * 16 + lx;
                 int top = tops[index];
                 if (top < minY) {
+                    if (isEnd) {
+                        out.px[index] = 0xFF14151C;
+                    }
                     continue;
                 }
 

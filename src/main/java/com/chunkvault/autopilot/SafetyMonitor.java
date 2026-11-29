@@ -242,14 +242,16 @@ public final class SafetyMonitor {
         int scanRadius = Math.max(256, Math.min(512, mc.options.getEffectiveRenderDistance() * 16));
         boolean overWater = isOverWater(level, player);
 
+        int repairThreshold = ElytraAutopilot.elytraRepairThreshold();
+        int oceanEarlyThreshold = overWater ? (repairThreshold + 12) : repairThreshold;
+
         if (tickCounter % 5 == 0) {
             int rem = ElytraAutopilot.elytraRemainingDurability(player);
-            int earlyThreshold = overWater ? 50 : ElytraAutopilot.MIN_DURABILITY_START;
-            if (rem > earlyThreshold) {
+            if (rem > oceanEarlyThreshold) {
                 repairSearchingLandNotified = false;
             } else if (rem >= 0) {
-                if (rem <= ElytraAutopilot.MIN_DURABILITY_START
-                        && s.autopilotElytraAutoSwap() && trySwapSpareElytra(mc, player, 25)) {
+                if (rem <= repairThreshold
+                        && s.autopilotElytraAutoSwap() && trySwapSpareElytra(mc, player, repairThreshold + 5)) {
                     repairSearchingLandNotified = false;
                     elytra.clearLandSeekTarget();
                     player.sendSystemMessage(Component.literal("§e[ChunkVault] " + Lang.s("autopilot.elytra.swapped")));
@@ -267,7 +269,7 @@ public final class SafetyMonitor {
             if (rockets > rocketTrigger) {
                 restockSearchingLandNotified = false;
                 autoLogSearchingLandNotified = false;
-                if (ElytraAutopilot.elytraRemainingDurability(player) > (overWater ? 50 : ElytraAutopilot.MIN_DURABILITY_START)) {
+                if (ElytraAutopilot.elytraRemainingDurability(player) > oceanEarlyThreshold) {
                     elytra.clearLandSeekTarget();
                 }
             } else {
@@ -342,7 +344,7 @@ public final class SafetyMonitor {
     private void tryStartBaritoneRepairOrEmergency(Minecraft mc, ClientLevel level, LocalPlayer player,
                                                    ChunkVaultSettings s, ElytraAutopilot elytra,
                                                    int rem, int scanRadius) {
-        boolean earlyOnly = rem > ElytraAutopilot.MIN_DURABILITY_START;
+        boolean earlyOnly = rem > ElytraAutopilot.elytraRepairThreshold();
         boolean dimSupported = Level.OVERWORLD.equals(level.dimension()) || Level.NETHER.equals(level.dimension());
         if (!s.autopilotBaritoneRepair() || !dimSupported || !BaritoneBridge.isAvailable()) {
             if (!earlyOnly) {
