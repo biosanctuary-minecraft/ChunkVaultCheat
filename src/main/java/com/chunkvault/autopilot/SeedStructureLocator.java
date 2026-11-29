@@ -27,7 +27,6 @@ import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.StructurePiece;
 import net.minecraft.world.level.levelgen.structure.structures.EndCityPieces;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager;
-import net.minecraft.world.level.levelgen.synth.SimplexNoise;
 import net.minecraft.world.level.storage.LevelStorageSource;
 
 import java.nio.file.Files;
@@ -80,9 +79,9 @@ public final class SeedStructureLocator {
         final long seed;
         final NoiseBasedChunkGenerator generator;
         final RandomState randomState;
-        final SimplexNoise islandNoise;
+        final VanillaSimplex2D islandNoise;
 
-        EndEngine(long seed, NoiseBasedChunkGenerator generator, RandomState randomState, SimplexNoise islandNoise) {
+        EndEngine(long seed, NoiseBasedChunkGenerator generator, RandomState randomState, VanillaSimplex2D islandNoise) {
             this.seed = seed;
             this.generator = generator;
             this.randomState = randomState;
@@ -413,7 +412,7 @@ public final class SeedStructureLocator {
         }
         LegacyRandomSource islandRand = new LegacyRandomSource(seed);
         islandRand.consumeCount(17292);
-        SimplexNoise islandNoise = new SimplexNoise(islandRand);
+        VanillaSimplex2D islandNoise = new VanillaSimplex2D(islandRand);
         NoiseBasedChunkGenerator generator = null;
         RandomState randomState = null;
         try {
@@ -595,7 +594,7 @@ public final class SeedStructureLocator {
         return Math.min(Math.min(h1, h2), Math.min(h3, h4));
     }
 
-    private static int approxEndSurfaceY(SimplexNoise noise, int bx, int bz) {
+    private static int approxEndSurfaceY(VanillaSimplex2D noise, int bx, int bz) {
         int x = Math.floorDiv(bx, 8);
         int z = Math.floorDiv(bz, 8);
         int i = x / 2;
@@ -619,5 +618,74 @@ public final class SeedStructureLocator {
             }
         }
         return f >= 15.0f ? 60 : 0;
+    }
+
+    private static final class VanillaSimplex2D {
+        private static final int[][] GRADIENT = {
+                {1, 1}, {-1, 1}, {1, -1}, {-1, -1},
+                {1, 0}, {-1, 0}, {1, 0}, {-1, 0},
+                {0, 1}, {0, -1}, {0, 1}, {0, -1},
+                {1, 1}, {0, -1}, {-1, 1}, {0, -1}
+        };
+        private static final double SQRT_3 = Math.sqrt(3.0);
+        private static final double F2 = 0.5 * (SQRT_3 - 1.0);
+        private static final double G2 = (3.0 - SQRT_3) / 6.0;
+
+        private final int[] p = new int[256];
+        private final double xo;
+        private final double yo;
+
+        VanillaSimplex2D(LegacyRandomSource rand) {
+            this.xo = rand.nextDouble() * 256.0;
+            this.yo = rand.nextDouble() * 256.0;
+            rand.nextDouble();
+            for (int i = 0; i < 256; i++) {
+                p[i] = i;
+            }
+            for (int i = 0; i < 256; i++) {
+                int j = rand.nextInt(256 - i);
+                int tmp = p[i];
+                p[i] = p[j + i];
+                p[j + i] = tmp;
+            }
+        }
+
+        private int p(int i) {
+            return p[i & 255];
+        }
+
+        private static double getCornerNoise(int gradIdx, double x, double y) {
+            double t = 0.5 - x * x - y * y;
+            if (t < 0.0) {
+                return 0.0;
+            }
+            t *= t;
+            int[] g = GRADIENT[gradIdx & 15];
+            return t * t * (g[0] * x + g[1] * y);
+        }
+
+        double getValue(double x, double y) {
+            double s = (x + y) * F2;
+            int i = Mth.floor(x + s);
+            int j = Mth.floor(y + s);
+            double t = (i + j) * G2;
+            double x0 = x - (i - t);
+            double y0 = y - (j - t);
+            int i1 = x0 > y0 ? 1 : 0;
+            int j1 = x0 > y0 ? 0 : 1;
+            double x1 = x0 - i1 + G2;
+            double y1 = y0 - j1 + G2;
+            double x2 = x0 - 1.0 + 2.0 * G2;
+            double y2 = y0 - 1.0 + 2.0 * G2;
+            int ii = i & 255;
+            int jj = j & 255;
+            int gi0 = p(ii + p(jj)) % 12;
+            int gi1 = p(ii + i1 + p(jj + j1)) % 12;
+            int gi2 = p(ii + 1 + p(jj + 1)) % 12;
+            double n0 = getCornerNoise(gi0, x0, y0);
+            double n1 = getCornerNoise(gi1, x1, y1);
+            double n2 = getCornerNoise(gi2, x2, y2);
+            return 70.0 * (n0 + n1 + n2);
+        }
     }
 }
