@@ -383,19 +383,19 @@ public final class RoutePlanner {
             double wz = wp.getZ() + 0.5;
             if (snakeAlongX) {
                 double along = wx - px;
-                if (Math.abs(along) > LEAD_IN_BLOCKS * 2.0 && Math.abs(wz - pz) > LEAD_IN_LATERAL_TOL) {
-                    int tx = (int) Math.round(px + Math.signum(along) * LEAD_IN_BLOCKS);
-                    if ((tx - px) * along > 0.0) {
-                        return new BlockPos(tx, targetY, wp.getZ());
-                    }
+                if (Math.abs(along) > LEAD_IN_LATERAL_TOL * 2.0 && Math.abs(wz - pz) > LEAD_IN_LATERAL_TOL) {
+                    int minX = (flyMinCx << 4) + 8;
+                    int maxX = (flyMaxCx << 4) + 8;
+                    int tx = clampInt((int) Math.round(px), Math.min(minX, maxX), Math.max(minX, maxX));
+                    return new BlockPos(tx, targetY, wp.getZ());
                 }
             } else {
                 double along = wz - pz;
-                if (Math.abs(along) > LEAD_IN_BLOCKS * 2.0 && Math.abs(wx - px) > LEAD_IN_LATERAL_TOL) {
-                    int tz = (int) Math.round(pz + Math.signum(along) * LEAD_IN_BLOCKS);
-                    if ((tz - pz) * along > 0.0) {
-                        return new BlockPos(wp.getX(), targetY, tz);
-                    }
+                if (Math.abs(along) > LEAD_IN_LATERAL_TOL * 2.0 && Math.abs(wx - px) > LEAD_IN_LATERAL_TOL) {
+                    int minZ = (flyMinCz << 4) + 8;
+                    int maxZ = (flyMaxCz << 4) + 8;
+                    int tz = clampInt((int) Math.round(pz), Math.min(minZ, maxZ), Math.max(minZ, maxZ));
+                    return new BlockPos(wp.getX(), targetY, tz);
                 }
             }
         }
