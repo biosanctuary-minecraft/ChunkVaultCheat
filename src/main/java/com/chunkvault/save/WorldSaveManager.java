@@ -381,7 +381,7 @@ public final class WorldSaveManager {
         int dataVersion = SharedConstants.getCurrentVersion().dataVersion().version();
         for (var entry : byChunk.entrySet()) {
             try {
-                String[] parts = entry.getKey().split("\|");
+                String[] parts = entry.getKey().split("\\|");
                 if (parts.length != 3) {
                     continue;
                 }
