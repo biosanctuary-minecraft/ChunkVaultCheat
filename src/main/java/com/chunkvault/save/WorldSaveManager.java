@@ -225,7 +225,7 @@ public final class WorldSaveManager {
             TagValueOutput output = TagValueOutput.createWithContext(ProblemReporter.DISCARDING, level.registryAccess());
             output.putString("id", entityId);
             entity.saveWithoutId(output);
-            entityRecords.put(entity.getUUID(), new EntityRecord(entitiesFolder, chunkX, chunkZ, output.buildResult()));
+            entityRecords.put(entity.getUUID(), new EntityRecord(entitiesFolder, chunkX, chunkZ, entity.getX(), entity.getZ(), output.buildResult()));
             lastEntitySnapshotMs.put(entity.getUUID(), System.currentTimeMillis());
         } catch (Throwable ignored) {
         }
