@@ -415,7 +415,7 @@ public final class ProjectMap {
         }
         for (Path mca : mcaFiles) {
             String fn = mca.getFileName().toString();
-            String[] parts = fn.split("\.");
+            String[] parts = fn.split("\\.");
             if (parts.length != 4) {
                 continue;
             }
