@@ -279,7 +279,7 @@ public class MinimapLayoutScreen extends Screen {
             ChunkVaultSettings.get().stepMinimapSize(1);
             return true;
         }
-        if (key == InputConstants.KEY_MINUS || key == 333) {
+        if (key == InputConstants.KEY_MINUS) {
             ChunkVaultSettings.get().stepMinimapSize(-1);
             return true;
         }

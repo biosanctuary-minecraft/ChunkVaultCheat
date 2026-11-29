@@ -6,7 +6,8 @@ import net.minecraft.core.Holder;
 import net.minecraft.core.HolderGetter;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.data.registries.VanillaRegistries;
+import net.minecraft.server.packs.repository.PackRepository;
+import net.minecraft.util.Mth;
 import net.minecraft.server.packs.PackType;
 import net.minecraft.server.packs.repository.ServerPacksSource;
 import net.minecraft.server.packs.resources.CloseableResourceManager;
@@ -26,7 +27,7 @@ import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.StructurePiece;
 import net.minecraft.world.level.levelgen.structure.structures.EndCityPieces;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager;
-import net.minecraft.world.level.levelgen.synth.NormalNoise;
+import net.minecraft.world.level.levelgen.synth.SimplexNoise;
 import net.minecraft.world.level.storage.LevelStorageSource;
 
 import java.nio.file.Files;
@@ -79,11 +80,13 @@ public final class SeedStructureLocator {
         final long seed;
         final NoiseBasedChunkGenerator generator;
         final RandomState randomState;
+        final SimplexNoise islandNoise;
 
-        EndEngine(long seed, NoiseBasedChunkGenerator generator, RandomState randomState) {
+        EndEngine(long seed, NoiseBasedChunkGenerator generator, RandomState randomState, SimplexNoise islandNoise) {
             this.seed = seed;
             this.generator = generator;
             this.randomState = randomState;
+            this.islandNoise = islandNoise;
         }
     }
 
@@ -142,6 +145,10 @@ public final class SeedStructureLocator {
         }
         int done = scanDone.get();
         return Math.max(0, Math.min(99, (int) ((done * 100L) / tot)));
+    }
+
+    public String lastError() {
+        return lastError == null ? "" : lastError;
     }
 
     public String scanStatusText() {
@@ -253,7 +260,6 @@ public final class SeedStructureLocator {
         if (!key.equals(priorityKey)) {
             priorityKey = key;
             if (key.equals(pendingKey) && scanning.get()) {
-                // Скан именно этой области уже идёт — не перезапускаем, просто повышаем приоритет.
                 return null;
             }
             pendingKey = key;
@@ -341,9 +347,6 @@ public final class SeedStructureLocator {
             System.err.println("[ChunkVault] SeedStructureLocator scan failed: " + t);
             t.printStackTrace();
         } finally {
-            // Сбрасываем флаги только если этот скан всё ещё актуальный.
-            // Отменённый (устаревший) скан не должен затирать pendingKey/priorityKey
-            // нового скана с тем же ключом, иначе скан перезапускается бесконечно.
             if (gen == generation.get()) {
                 if (key.equals(pendingKey)) {
                     pendingKey = null;
@@ -364,17 +367,25 @@ public final class SeedStructureLocator {
             return false;
         }
         try {
-            HolderLookup.Provider lookup = VanillaRegistries.createLookup();
+            var level = Minecraft.getInstance().level;
+            if (level == null) {
+                return false;
+            }
+            HolderLookup.Provider lookup = level.registryAccess();
             HolderGetter<Block> blockLookup = lookup.lookupOrThrow(Registries.BLOCK);
-            CloseableResourceManager rm = new MultiPackResourceManager(
-                    PackType.SERVER_DATA,
-                    List.of(ServerPacksSource.createVanillaPackSource())
-            );
             Path tmpDir = Files.createTempDirectory("chunkvault_struct_tpl");
             tmpDir.toFile().deleteOnExit();
+            CloseableResourceManager rm;
             StructureTemplateManager mgr;
             try (LevelStorageSource.LevelStorageAccess access =
                          LevelStorageSource.createDefault(tmpDir).createAccess("tpl")) {
+                PackRepository repo = ServerPacksSource.createPackRepository(access);
+                repo.reload();
+                repo.setSelected(List.of("vanilla"));
+                rm = new MultiPackResourceManager(
+                        PackType.SERVER_DATA,
+                        repo.openAllSelected()
+                );
                 mgr = new StructureTemplateManager(
                         rm,
                         access,
@@ -400,29 +411,27 @@ public final class SeedStructureLocator {
         if (cur != null && cur.seed == seed) {
             return cur;
         }
+        LegacyRandomSource islandRand = new LegacyRandomSource(seed);
+        islandRand.consumeCount(17292);
+        SimplexNoise islandNoise = new SimplexNoise(islandRand);
+        NoiseBasedChunkGenerator generator = null;
+        RandomState randomState = null;
         try {
-            HolderLookup.RegistryLookup<NoiseGeneratorSettings> noiseSettingsLookup =
-                    vanillaLookup.lookupOrThrow(Registries.NOISE_SETTINGS);
-            Holder<NoiseGeneratorSettings> endSettings =
-                    noiseSettingsLookup.getOrThrow(NoiseGeneratorSettings.END);
-            HolderLookup.RegistryLookup<NormalNoise.NoiseParameters> noises =
-                    vanillaLookup.lookupOrThrow(Registries.NOISE);
-            HolderLookup.RegistryLookup<Biome> biomes =
-                    vanillaLookup.lookupOrThrow(Registries.BIOME);
-            RandomState randomState = RandomState.create(endSettings.value(), noises, seed);
-            NoiseBasedChunkGenerator generator = new NoiseBasedChunkGenerator(
-                    TheEndBiomeSource.create(biomes),
-                    endSettings
-            );
-            EndEngine created = new EndEngine(seed, generator, randomState);
-            this.endEngine = created;
-            return created;
-        } catch (Throwable t) {
-            lastError = t.getClass().getSimpleName();
-            System.err.println("[ChunkVault] Failed to build End noise engine: " + t);
-            t.printStackTrace();
-            return null;
+            var nsOpt = vanillaLookup.lookup(Registries.NOISE_SETTINGS);
+            var nOpt = vanillaLookup.lookup(Registries.NOISE);
+            var bOpt = vanillaLookup.lookup(Registries.BIOME);
+            if (nsOpt.isPresent() && nOpt.isPresent() && bOpt.isPresent()) {
+                Holder<NoiseGeneratorSettings> endSettings = nsOpt.get().getOrThrow(NoiseGeneratorSettings.END);
+                randomState = RandomState.create(nOpt.get(), seed, endSettings.value());
+                generator = new NoiseBasedChunkGenerator(TheEndBiomeSource.create(bOpt.get()), endSettings);
+            }
+        } catch (Throwable ignored) {
+            generator = null;
+            randomState = null;
         }
+        EndEngine created = new EndEngine(seed, generator, randomState, islandNoise);
+        this.endEngine = created;
+        return created;
     }
 
     private List<PredictedStructure> scanEndCities(EndEngine engine, CacheKey key, long gen) {
@@ -554,19 +563,61 @@ public final class SeedStructureLocator {
         }
         int bx = (cx << 4) + 7;
         int bz = (cz << 4) + 7;
-        int h1 = engine.generator.getFirstOccupiedHeight(bx, bz, Heightmap.Types.WORLD_SURFACE_WG, END_HEIGHT, engine.randomState);
+        if (engine.generator != null && engine.randomState != null) {
+            int h1 = engine.generator.getFirstOccupiedHeight(bx, bz, Heightmap.Types.WORLD_SURFACE_WG, END_HEIGHT, engine.randomState);
+            if (h1 < 60) {
+                return h1;
+            }
+            int h2 = engine.generator.getFirstOccupiedHeight(bx, bz + dz, Heightmap.Types.WORLD_SURFACE_WG, END_HEIGHT, engine.randomState);
+            if (h2 < 60) {
+                return h2;
+            }
+            int h3 = engine.generator.getFirstOccupiedHeight(bx + dx, bz, Heightmap.Types.WORLD_SURFACE_WG, END_HEIGHT, engine.randomState);
+            if (h3 < 60) {
+                return h3;
+            }
+            int h4 = engine.generator.getFirstOccupiedHeight(bx + dx, bz + dz, Heightmap.Types.WORLD_SURFACE_WG, END_HEIGHT, engine.randomState);
+            return Math.min(Math.min(h1, h2), Math.min(h3, h4));
+        }
+        int h1 = approxEndSurfaceY(engine.islandNoise, bx, bz);
         if (h1 < 60) {
             return h1;
         }
-        int h2 = engine.generator.getFirstOccupiedHeight(bx, bz + dz, Heightmap.Types.WORLD_SURFACE_WG, END_HEIGHT, engine.randomState);
+        int h2 = approxEndSurfaceY(engine.islandNoise, bx, bz + dz);
         if (h2 < 60) {
             return h2;
         }
-        int h3 = engine.generator.getFirstOccupiedHeight(bx + dx, bz, Heightmap.Types.WORLD_SURFACE_WG, END_HEIGHT, engine.randomState);
+        int h3 = approxEndSurfaceY(engine.islandNoise, bx + dx, bz);
         if (h3 < 60) {
             return h3;
         }
-        int h4 = engine.generator.getFirstOccupiedHeight(bx + dx, bz + dz, Heightmap.Types.WORLD_SURFACE_WG, END_HEIGHT, engine.randomState);
+        int h4 = approxEndSurfaceY(engine.islandNoise, bx + dx, bz + dz);
         return Math.min(Math.min(h1, h2), Math.min(h3, h4));
+    }
+
+    private static int approxEndSurfaceY(SimplexNoise noise, int bx, int bz) {
+        int x = Math.floorDiv(bx, 8);
+        int z = Math.floorDiv(bz, 8);
+        int i = x / 2;
+        int j = z / 2;
+        int k = x % 2;
+        int l = z % 2;
+        float f = 100.0f - Mth.sqrt((float) (x * x + z * z)) * 8.0f;
+        f = Mth.clamp(f, -100.0f, 80.0f);
+        for (int m = -12; m <= 12; m++) {
+            for (int n = -12; n <= 12; n++) {
+                long o = i + m;
+                long p = j + n;
+                if (o * o + p * p > 4096L && noise.getValue((double) o, (double) p) < -0.9) {
+                    float q = (Mth.abs((float) o) * 3439.0f + Mth.abs((float) p) * 147.0f) % 13.0f + 9.0f;
+                    float r = (float) (k - m * 2);
+                    float s = (float) (l - n * 2);
+                    float t = 100.0f - Mth.sqrt(r * r + s * s) * q;
+                    t = Mth.clamp(t, -100.0f, 80.0f);
+                    f = Math.max(f, t);
+                }
+            }
+        }
+        return f >= 15.0f ? 60 : 0;
     }
 }

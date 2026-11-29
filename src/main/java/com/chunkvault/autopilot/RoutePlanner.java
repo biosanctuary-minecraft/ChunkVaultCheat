@@ -534,6 +534,11 @@ public final class RoutePlanner {
                 completed = false;
                 return null;
             }
+            if (found.isEmpty() && !SeedStructureLocator.get().lastError().isEmpty()) {
+                waitingForStructures = false;
+                completed = false;
+                return null;
+            }
             waitingForStructures = false;
             structuresBuilt = true;
             buildStructureRoute(level, wb, cache, found, px, pz, targetY);
