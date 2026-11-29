@@ -4,6 +4,8 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.biome.Biome;
@@ -617,6 +619,45 @@ public final class MapCache {
             y--;
         }
         return minY - 1;
+    }
+
+    public static int colorForBlockId(String blockId) {
+        if (blockId == null || blockId.isEmpty() || "minecraft:air".equals(blockId)
+                || "minecraft:cave_air".equals(blockId) || "minecraft:void_air".equals(blockId)) {
+            return 0;
+        }
+        Identifier id = Identifier.tryParse(blockId);
+        if (id == null) {
+            return 0;
+        }
+        var opt = BuiltInRegistries.BLOCK.getOptional(id);
+        if (opt.isEmpty()) {
+            return 0;
+        }
+        Block b = opt.get();
+        BlockState st = b.defaultBlockState();
+        if (st.isAir()) {
+            return 0;
+        }
+        if (b == Blocks.WATER || b == Blocks.BUBBLE_COLUMN || b == Blocks.KELP || b == Blocks.KELP_PLANT
+                || b == Blocks.SEAGRASS || b == Blocks.TALL_SEAGRASS) {
+            return 0x3F76E4;
+        }
+        if (b == Blocks.GRASS_BLOCK) {
+            return 0x7FB238;
+        }
+        if (st.is(BlockTags.LEAVES)) {
+            return 0x4E7F2E;
+        }
+        Integer custom = BLOCK_PALETTE.get(b);
+        if (custom != null) {
+            return custom;
+        }
+        MapColor mc = b.defaultMapColor();
+        if (mc == null || mc == MapColor.NONE || mc.col == 0) {
+            return 0;
+        }
+        return mc.col & 0xFFFFFF;
     }
 
     private static int clamp(int value) {

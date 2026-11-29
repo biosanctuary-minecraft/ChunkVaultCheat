@@ -17,6 +17,7 @@ import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.Container;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.decoration.ItemFrame;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
@@ -50,7 +51,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 public final class WorldSaveManager {
 
-    private record EntityRecord(String entitiesFolder, int chunkX, int chunkZ, CompoundTag tag) {}
+    private record EntityRecord(String entitiesFolder, int chunkX, int chunkZ, double x, double z, CompoundTag tag) {}
 
     private final Path rootDir;
     private final Path gameDir;
@@ -59,6 +60,8 @@ public final class WorldSaveManager {
     private final Set<String> recordedChunks = ConcurrentHashMap.newKeySet();
     private final Map<UUID, EntityRecord> entityRecords = new ConcurrentHashMap<>();
     private final Map<UUID, Long> lastEntitySnapshotMs = new ConcurrentHashMap<>();
+    private final Set<String> deadEntityUuids = ConcurrentHashMap.newKeySet();
+    private final Set<String> prunedEntityChunks = ConcurrentHashMap.newKeySet();
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "chunkvault-io");
         t.setDaemon(true);
@@ -236,15 +239,32 @@ public final class WorldSaveManager {
         if (lastEntitySnapshotMs.size() > 16384) {
             lastEntitySnapshotMs.clear();
         }
+        boolean pruneDead = ChunkVaultSettings.get().pruneDeadEntities();
         String dimensionId = level.dimension().identifier().toString();
         String entitiesFolder = regionFolderFor(level).replaceAll("region$", "entities");
         Map<Long, MapCache.ChunkColors> projectChunks = ProjectMap.forDimension(dimensionId);
         Set<String> liveElytraKeys = new HashSet<>();
+        Set<UUID> liveUuids = pruneDead ? new HashSet<>() : null;
         for (Entity entity : level.entitiesForRendering()) {
             try {
-                if (entity instanceof Player || entity.isPassenger() || entity.isRemoved()
-                        || !entity.getType().canSerialize()) {
+                if (entity instanceof Player || entity.isPassenger() || !entity.getType().canSerialize()) {
                     continue;
+                }
+                UUID uuid = entity.getUUID();
+                if (entity.isRemoved() || (pruneDead && entity instanceof LivingEntity living
+                        && (!living.isAlive() || living.getHealth() <= 0.0f || living.isDeadOrDying()))) {
+                    if (pruneDead) {
+                        EntityRecord removed = entityRecords.remove(uuid);
+                        lastEntitySnapshotMs.remove(uuid);
+                        deadEntityUuids.add(uuidKeyFromUuid(uuid));
+                        if (removed != null) {
+                            prunedEntityChunks.add(removed.entitiesFolder() + "|" + removed.chunkX() + "|" + removed.chunkZ());
+                        }
+                    }
+                    continue;
+                }
+                if (liveUuids != null) {
+                    liveUuids.add(uuid);
                 }
                 int chunkX = (int) Math.floor(entity.getX() / 16.0);
                 int chunkZ = (int) Math.floor(entity.getZ() / 16.0);
@@ -277,7 +297,6 @@ public final class WorldSaveManager {
                         }
                     }
                 }
-                UUID uuid = entity.getUUID();
                 Long prevMs = lastEntitySnapshotMs.get(uuid);
                 if (!isElytraEntity && prevMs != null && nowMs - prevMs < 1000L) {
                     continue;
@@ -285,15 +304,44 @@ public final class WorldSaveManager {
                 TagValueOutput output = TagValueOutput.createWithContext(ProblemReporter.DISCARDING, level.registryAccess());
                 output.putString("id", entityId);
                 entity.saveWithoutId(output);
-                entityRecords.put(uuid, new EntityRecord(entitiesFolder, chunkX, chunkZ, output.buildResult()));
+                entityRecords.put(uuid, new EntityRecord(entitiesFolder, chunkX, chunkZ, entity.getX(), entity.getZ(), output.buildResult()));
                 lastEntitySnapshotMs.put(uuid, nowMs);
             } catch (Throwable ignored) {
             }
         }
         net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
         if (mc.player != null) {
+            double px = mc.player.getX();
+            double pz = mc.player.getZ();
+            if (pruneDead && liveUuids != null) {
+                var it = entityRecords.entrySet().iterator();
+                while (it.hasNext()) {
+                    var e = it.next();
+                    UUID uuid = e.getKey();
+                    EntityRecord rec = e.getValue();
+                    if (!entitiesFolder.equals(rec.entitiesFolder()) || liveUuids.contains(uuid)) {
+                        continue;
+                    }
+                    double dx = rec.x() - px;
+                    double dz = rec.z() - pz;
+                    if (dx * dx + dz * dz <= 48.0 * 48.0) {
+                        it.remove();
+                        lastEntitySnapshotMs.remove(uuid);
+                        String uk = entityUuidKey(rec.tag());
+                        if (uk != null) {
+                            deadEntityUuids.add(uk);
+                        } else {
+                            deadEntityUuids.add(uuidKeyFromUuid(uuid));
+                        }
+                        prunedEntityChunks.add(rec.entitiesFolder() + "|" + rec.chunkX() + "|" + rec.chunkZ());
+                    }
+                }
+                if (deadEntityUuids.size() > 65536) {
+                    deadEntityUuids.clear();
+                }
+            }
             ContainerDatabase.syncNearbyElytraEntities(
-                    level, mc.player.getX(), mc.player.getY(), mc.player.getZ(), 24.0, liveElytraKeys);
+                    level, px, mc.player.getY(), pz, 24.0, liveElytraKeys);
         }
     }
 
@@ -307,6 +355,12 @@ public final class WorldSaveManager {
         return null;
     }
 
+    private static String uuidKeyFromUuid(UUID uuid) {
+        long msb = uuid.getMostSignificantBits();
+        long lsb = uuid.getLeastSignificantBits();
+        return ((int) (msb >> 32)) + ":" + ((int) msb) + ":" + ((int) (lsb >> 32)) + ":" + ((int) lsb);
+    }
+
     private void flushEntities() {
         Map<String, List<EntityRecord>> byChunk = new HashMap<>();
         Set<String> updatedGlobalUuids = new HashSet<>();
@@ -318,15 +372,28 @@ public final class WorldSaveManager {
             byChunk.computeIfAbsent(record.entitiesFolder() + "|" + record.chunkX() + "|" + record.chunkZ(),
                     k -> new ArrayList<>()).add(record);
         }
+        boolean pruneDead = ChunkVaultSettings.get().pruneDeadEntities();
+        if (pruneDead) {
+            for (String ck : prunedEntityChunks) {
+                byChunk.computeIfAbsent(ck, k -> new ArrayList<>());
+            }
+        }
         int dataVersion = SharedConstants.getCurrentVersion().dataVersion().version();
-        for (List<EntityRecord> group : byChunk.values()) {
+        for (var entry : byChunk.entrySet()) {
             try {
-                EntityRecord first = group.get(0);
-                int regionX = Math.floorDiv(first.chunkX(), 32);
-                int regionZ = Math.floorDiv(first.chunkZ(), 32);
-                int localX = Math.floorMod(first.chunkX(), 32);
-                int localZ = Math.floorMod(first.chunkZ(), 32);
-                SimpleRegionFile region = openRegion(first.entitiesFolder(), regionX, regionZ);
+                String[] parts = entry.getKey().split("\|");
+                if (parts.length != 3) {
+                    continue;
+                }
+                String folder = parts[0];
+                int chunkX = Integer.parseInt(parts[1]);
+                int chunkZ = Integer.parseInt(parts[2]);
+                List<EntityRecord> group = entry.getValue();
+                int regionX = Math.floorDiv(chunkX, 32);
+                int regionZ = Math.floorDiv(chunkZ, 32);
+                int localX = Math.floorMod(chunkX, 32);
+                int localZ = Math.floorMod(chunkZ, 32);
+                SimpleRegionFile region = openRegion(folder, regionX, regionZ);
 
                 Set<String> chunkUuids = new HashSet<>();
                 ListTag list = new ListTag();
@@ -344,10 +411,12 @@ public final class WorldSaveManager {
                         CompoundTag existingRoot = NbtIo.read(new DataInputStream(new ByteArrayInputStream(existingBytes)));
                         ListTag oldList = existingRoot.getList("Entities").orElse(null);
                         if (oldList != null) {
-                            for (Tag entry : oldList) {
-                                if (entry instanceof CompoundTag oldTag) {
+                            for (Tag tagEntry : oldList) {
+                                if (tagEntry instanceof CompoundTag oldTag) {
                                     String oldUuid = entityUuidKey(oldTag);
-                                    if (oldUuid != null && (chunkUuids.contains(oldUuid) || updatedGlobalUuids.contains(oldUuid))) {
+                                    if (oldUuid != null && (chunkUuids.contains(oldUuid)
+                                            || updatedGlobalUuids.contains(oldUuid)
+                                            || (pruneDead && deadEntityUuids.contains(oldUuid)))) {
                                         continue;
                                     }
                                     if (oldUuid != null) {
@@ -363,7 +432,7 @@ public final class WorldSaveManager {
 
                 CompoundTag root = new CompoundTag();
                 root.putInt("DataVersion", dataVersion);
-                root.put("Position", new IntArrayTag(new int[]{first.chunkX(), first.chunkZ()}));
+                root.put("Position", new IntArrayTag(new int[]{chunkX, chunkZ}));
                 root.put("Entities", list);
 
                 ByteArrayOutputStream bytes = new ByteArrayOutputStream();
@@ -373,6 +442,7 @@ public final class WorldSaveManager {
                 System.err.println("[ChunkVault] Failed to write entity chunk: " + e);
             }
         }
+        prunedEntityChunks.clear();
     }
 
     public void writeInitialLevelDatAsync(BlockPos spawnPos, UUID uuid) {

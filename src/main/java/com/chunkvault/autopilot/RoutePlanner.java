@@ -14,9 +14,11 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.io.InputStream;
+import java.io.FileOutputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Properties;
@@ -26,6 +28,7 @@ public final class RoutePlanner {
     public static final double BORDER_MARGIN = 8.0;
     private static final double REACH_DIST_SQ = 10.0 * 10.0;
     private static final double ELYTRA_REACH_DIST_SQ = 28.0 * 28.0;
+    private static final double ELYTRA_BORDER_REACH_DIST_SQ = 12.0 * 12.0;
     private static final int MAX_BUFFERED_POINTS = 64;
     private static final int SEGMENT_STEP_CHUNKS = 8;
     private static final int MAX_SCAN_STEPS_PER_BUILD = 600000;
@@ -262,7 +265,11 @@ public final class RoutePlanner {
     }
 
     private int computeCornerReach(int effR) {
-        return Math.max(1, Math.min(effR - Math.max(1, overlapChunks), (int) Math.floor(effR * 0.72) + 1));
+        return Math.max(1, Math.min(effR - Math.max(1, overlapChunks) - 1, (int) Math.floor(effR * 0.62)));
+    }
+
+    private boolean isNearFlyEdge(int wcx, int wcz) {
+        return wcx <= flyMinCx + 1 || wcx >= flyMaxCx - 1 || wcz <= flyMinCz + 1 || wcz >= flyMaxCz - 1;
     }
 
     public synchronized BlockPos currentTarget(Minecraft mc, ClientLevel level, double px, double pz, int targetY) {
@@ -341,7 +348,10 @@ public final class RoutePlanner {
             BlockPos wp = queue.get(cursor);
             double dx = wp.getX() + 0.5 - px;
             double dz = wp.getZ() + 0.5 - pz;
-            double reachSq = ElytraAutopilot.get().isActive() ? ELYTRA_REACH_DIST_SQ : REACH_DIST_SQ;
+            boolean nearEdge = isNearFlyEdge(wp.getX() >> 4, wp.getZ() >> 4);
+            double reachSq = ElytraAutopilot.get().isActive()
+                    ? (nearEdge ? ELYTRA_BORDER_REACH_DIST_SQ : ELYTRA_REACH_DIST_SQ)
+                    : REACH_DIST_SQ;
             if (dx * dx + dz * dz <= reachSq) {
                 cursor++;
                 continue;
@@ -1651,9 +1661,20 @@ public final class RoutePlanner {
             if (parent != null) {
                 Files.createDirectories(parent);
             }
-            try (OutputStream out = Files.newOutputStream(file)) {
-                props.store(out, "ChunkVault route progress");
+            Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
+            Path bak = file.resolveSibling(file.getFileName() + ".bak");
+            try (FileOutputStream fos = new FileOutputStream(tmp.toFile())) {
+                props.store(fos, "ChunkVault route progress");
+                fos.flush();
+                fos.getFD().sync();
             }
+            if (Files.isRegularFile(file)) {
+                try {
+                    Files.move(file, bak, StandardCopyOption.REPLACE_EXISTING);
+                } catch (Exception ignored) {
+                }
+            }
+            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
         } catch (Exception ignored) {
         }
     }
@@ -1664,8 +1685,10 @@ public final class RoutePlanner {
         SavedSnake saved = savedSnakes.get(dim);
         if (saved == null) {
             Path file = progressFile();
-            if (file != null && Files.isRegularFile(file)) {
-                try (InputStream in = Files.newInputStream(file)) {
+            if (file != null) {
+                Path srcFile = Files.isRegularFile(file) ? file : file.resolveSibling(file.getFileName() + ".bak");
+                if (Files.isRegularFile(srcFile)) {
+                try (InputStream in = Files.newInputStream(srcFile)) {
                     Properties props = new Properties();
                     props.load(in);
                     String pfx = "snake." + dimKey(dim) + ".";
@@ -1685,6 +1708,7 @@ public final class RoutePlanner {
                 } catch (Exception ignored) {
                 }
             }
+                }
         }
         if (saved != null
                 && saved.minCx() == minCx && saved.maxCx() == maxCx

@@ -1,6 +1,8 @@
 package com.chunkvault.autopilot;
 
 import com.chunkvault.Lang;
+import com.chunkvault.gui.MapCache;
+import com.chunkvault.gui.ProjectMap;
 import com.chunkvault.state.ChunkVaultSettings;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -32,6 +34,7 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.List;
+import java.util.Map;
 
 public final class SafetyMonitor {
 
@@ -61,6 +64,8 @@ public final class SafetyMonitor {
     private int eatPrevSlot = -1;
     private int eatTicks;
     private boolean repairSearchingLandNotified;
+    private boolean restockSearchingLandNotified;
+    private boolean autoLogSearchingLandNotified;
 
     private SafetyMonitor() {}
 
@@ -118,6 +123,8 @@ public final class SafetyMonitor {
         landingReason = "";
         stopEating(Minecraft.getInstance());
         repairSearchingLandNotified = false;
+        restockSearchingLandNotified = false;
+        autoLogSearchingLandNotified = false;
         tickCounter = 0;
     }
 
@@ -229,56 +236,156 @@ public final class SafetyMonitor {
                 }
             }
         }
-        if (elytra.isRepairing()) {
+        if (elytra.isRepairing() || elytra.isRestocking() || elytra.isAutoLogging()) {
             return;
         }
+        int scanRadius = Math.max(256, Math.min(512, mc.options.getEffectiveRenderDistance() * 16));
+        boolean overWater = isOverWater(level, player);
+
         if (tickCounter % 5 == 0) {
             int rem = ElytraAutopilot.elytraRemainingDurability(player);
-            if (rem > ElytraAutopilot.MIN_DURABILITY_START) {
+            int earlyThreshold = overWater ? 50 : ElytraAutopilot.MIN_DURABILITY_START;
+            if (rem > earlyThreshold) {
                 repairSearchingLandNotified = false;
             } else if (rem >= 0) {
-                if (s.autopilotElytraAutoSwap() && trySwapSpareElytra(mc, player, 25)) {
+                if (rem <= ElytraAutopilot.MIN_DURABILITY_START
+                        && s.autopilotElytraAutoSwap() && trySwapSpareElytra(mc, player, 25)) {
                     repairSearchingLandNotified = false;
+                    elytra.clearLandSeekTarget();
                     player.sendSystemMessage(Component.literal("§e[ChunkVault] " + Lang.s("autopilot.elytra.swapped")));
                 } else {
-                    tryStartBaritoneRepairOrEmergency(mc, level, player, s, elytra, rem);
-                    return;
+                    tryStartBaritoneRepairOrEmergency(mc, level, player, s, elytra, rem, scanRadius);
+                    if (elytra.isRepairing()) {
+                        return;
+                    }
                 }
             }
         }
-        if (tickCounter % 10 == 0 && ElytraAutopilot.countSafeRockets(player) == 0) {
-            handleElytraEmergency(mc, level, player, Lang.s("autopilot.elytra.alert.no_rockets"));
+        if (tickCounter % 10 == 0) {
+            int rockets = ElytraAutopilot.countSafeRockets(player);
+            int rocketTrigger = overWater ? 28 : ElytraAutopilot.ROCKET_RESERVE;
+            if (rockets > rocketTrigger) {
+                restockSearchingLandNotified = false;
+                autoLogSearchingLandNotified = false;
+                if (ElytraAutopilot.elytraRemainingDurability(player) > (overWater ? 50 : ElytraAutopilot.MIN_DURABILITY_START)) {
+                    elytra.clearLandSeekTarget();
+                }
+            } else {
+                boolean hasInvShulker = ElytraAutopilot.findFireworkShulkerSlot(player) >= 0;
+                boolean canUseEchest = !elytra.isEnderChestExhausted()
+                        && ElytraAutopilot.hasEnderChest(player)
+                        && ElytraAutopilot.hasSilkTouchPickaxe(player, 15);
+                if (s.autopilotAutoRestock() && (hasInvShulker || canUseEchest)) {
+                    BlockPos spot = findElytraLandingSpot(level, player, false, scanRadius, rockets <= 6);
+                    if (spot != null) {
+                        restockSearchingLandNotified = false;
+                        elytra.beginRestockLanding(spot, !hasInvShulker);
+                        return;
+                    }
+                    if (rockets > 3) {
+                        BlockPos distant = findDistantLandInProjectMap(level, player, 3200);
+                        if (distant != null) {
+                            elytra.setLandSeekTarget(distant);
+                        }
+                        if (!restockSearchingLandNotified) {
+                            restockSearchingLandNotified = true;
+                            if (distant != null) {
+                                player.sendSystemMessage(Component.literal("§e[ChunkVault] "
+                                        + Lang.s("autopilot.elytra.seeking_distant_land", distant.getX(), distant.getZ())));
+                            } else {
+                                player.sendSystemMessage(Component.literal("§e[ChunkVault] "
+                                        + Lang.s("autopilot.elytra.restock.searching_land")));
+                            }
+                        }
+                        return;
+                    }
+                }
+                if (s.autopilotAutoLog()) {
+                    BlockPos spot = findElytraLandingSpot(level, player, false, scanRadius, rockets <= 6);
+                    if (spot != null) {
+                        autoLogSearchingLandNotified = false;
+                        elytra.beginAutoLogLanding(spot);
+                        return;
+                    }
+                    if (rockets > 3) {
+                        BlockPos distant = findDistantLandInProjectMap(level, player, 3200);
+                        if (distant != null) {
+                            elytra.setLandSeekTarget(distant);
+                        }
+                        if (!autoLogSearchingLandNotified) {
+                            autoLogSearchingLandNotified = true;
+                            if (distant != null) {
+                                player.sendSystemMessage(Component.literal("§e[ChunkVault] "
+                                        + Lang.s("autopilot.elytra.seeking_distant_land", distant.getX(), distant.getZ())));
+                            } else {
+                                player.sendSystemMessage(Component.literal("§e[ChunkVault] "
+                                        + Lang.s("autopilot.elytra.autolog.searching_land")));
+                            }
+                        }
+                        return;
+                    }
+                    BlockPos fallback = findElytraLandingSpot(level, player, Level.OVERWORLD.equals(level.dimension()), scanRadius, true);
+                    if (fallback != null) {
+                        elytra.beginAutoLogLanding(fallback);
+                    } else if (rockets == 0) {
+                        elytra.beginAutoLogWaitSave();
+                    }
+                    return;
+                }
+                if (rockets == 0) {
+                    handleElytraEmergency(mc, level, player, Lang.s("autopilot.elytra.alert.no_rockets"));
+                }
+            }
         }
     }
 
     private void tryStartBaritoneRepairOrEmergency(Minecraft mc, ClientLevel level, LocalPlayer player,
-                                                   ChunkVaultSettings s, ElytraAutopilot elytra, int rem) {
+                                                   ChunkVaultSettings s, ElytraAutopilot elytra,
+                                                   int rem, int scanRadius) {
+        boolean earlyOnly = rem > ElytraAutopilot.MIN_DURABILITY_START;
         boolean dimSupported = Level.OVERWORLD.equals(level.dimension()) || Level.NETHER.equals(level.dimension());
         if (!s.autopilotBaritoneRepair() || !dimSupported || !BaritoneBridge.isAvailable()) {
-            handleElytraEmergency(mc, level, player, Lang.s("autopilot.elytra.alert.durability"));
+            if (!earlyOnly) {
+                handleElytraEmergency(mc, level, player, Lang.s("autopilot.elytra.alert.durability"));
+            }
             return;
         }
         if (!ElytraAutopilot.hasMendingElytra(player)) {
-            handleElytraEmergency(mc, level, player, Lang.s("autopilot.elytra.repair.no_mending"));
+            if (!earlyOnly) {
+                handleElytraEmergency(mc, level, player, Lang.s("autopilot.elytra.repair.no_mending"));
+            }
             return;
         }
         if (ElytraAutopilot.countSafeRockets(player) < 1) {
-            handleElytraEmergency(mc, level, player, Lang.s("autopilot.elytra.alert.no_rockets"));
+            if (!earlyOnly) {
+                handleElytraEmergency(mc, level, player, Lang.s("autopilot.elytra.alert.no_rockets"));
+            }
             return;
         }
         if (!ElytraAutopilot.hasNonSilkPickaxe(player, 30)) {
-            handleElytraEmergency(mc, level, player, Lang.s("autopilot.elytra.repair.no_pickaxe"));
+            if (!earlyOnly) {
+                handleElytraEmergency(mc, level, player, Lang.s("autopilot.elytra.repair.no_pickaxe"));
+            }
             return;
         }
-        BlockPos spot = findElytraLandingSpot(level, player, false, 128);
+        BlockPos spot = findElytraLandingSpot(level, player, false, scanRadius, rem <= 12);
         if (spot != null) {
             repairSearchingLandNotified = false;
             elytra.beginRepairLanding(spot);
-        } else if (rem > 8) {
+        } else if (rem > 4) {
+            BlockPos distant = findDistantLandInProjectMap(level, player, 3200);
+            if (distant != null) {
+                elytra.setLandSeekTarget(distant);
+            }
             if (!repairSearchingLandNotified) {
                 repairSearchingLandNotified = true;
-                player.sendSystemMessage(Component.literal("§e[ChunkVault] "
-                        + Lang.s("autopilot.elytra.repair.searching_land")));
+                if (distant != null) {
+                    player.sendSystemMessage(Component.literal("§e[ChunkVault] "
+                            + Lang.s("autopilot.elytra.seeking_distant_land", distant.getX(), distant.getZ())));
+                } else {
+                    player.sendSystemMessage(Component.literal("§e[ChunkVault] "
+                            + Lang.s("autopilot.elytra.repair.searching_land")));
+                }
             }
         } else {
             repairSearchingLandNotified = false;
@@ -288,7 +395,8 @@ public final class SafetyMonitor {
 
     private void handleElytraEmergency(Minecraft mc, ClientLevel level, LocalPlayer player, String reason) {
         boolean allowWater = Level.OVERWORLD.equals(level.dimension());
-        BlockPos spot = findElytraLandingSpot(level, player, allowWater, 96);
+        int scanRadius = Math.max(192, Math.min(384, mc.options.getEffectiveRenderDistance() * 16));
+        BlockPos spot = findElytraLandingSpot(level, player, allowWater, scanRadius, true);
         if (spot != null) {
             ElytraAutopilot.get().beginEmergencyLanding(spot, reason);
         } else {
@@ -296,29 +404,133 @@ public final class SafetyMonitor {
         }
     }
 
-    private static boolean trySwapSpareElytra(Minecraft mc, LocalPlayer player, int minDurability) {
+    static boolean trySwapSpareElytra(Minecraft mc, LocalPlayer player, int minDurability) {
         if (mc.gameMode == null) {
             return false;
         }
+        int bestSlot = -1;
+        int bestRem = -1;
         for (int invSlot = 0; invSlot < 36; invSlot++) {
             ItemStack st = player.getInventory().getItem(invSlot);
             if (!st.isEmpty() && st.is(Items.ELYTRA) && st.isDamageableItem()) {
                 int rem = st.getMaxDamage() - st.getDamageValue();
-                if (rem > minDurability) {
-                    int menuSlot = invSlot < 9 ? (36 + invSlot) : invSlot;
-                    int cid = player.inventoryMenu.containerId;
-                    mc.gameMode.handleContainerInput(cid, menuSlot, 0, ContainerInput.PICKUP, player);
-                    mc.gameMode.handleContainerInput(cid, 6, 0, ContainerInput.PICKUP, player);
-                    mc.gameMode.handleContainerInput(cid, menuSlot, 0, ContainerInput.PICKUP, player);
-                    return true;
+                if (rem >= minDurability && rem > bestRem) {
+                    bestRem = rem;
+                    bestSlot = invSlot;
                 }
             }
         }
-        return false;
+        if (bestSlot < 0) {
+            return false;
+        }
+        int menuSlot = bestSlot < 9 ? (36 + bestSlot) : bestSlot;
+        int cid = player.inventoryMenu.containerId;
+        mc.gameMode.handleContainerInput(cid, menuSlot, 0, ContainerInput.PICKUP, player);
+        mc.gameMode.handleContainerInput(cid, 6, 0, ContainerInput.PICKUP, player);
+        mc.gameMode.handleContainerInput(cid, menuSlot, 0, ContainerInput.PICKUP, player);
+        return true;
+    }
+
+    private static boolean isOverWater(ClientLevel level, LocalPlayer player) {
+        if (!Level.OVERWORLD.equals(level.dimension())) {
+            return false;
+        }
+        int cx = player.blockPosition().getX();
+        int cz = player.blockPosition().getZ();
+        int wet = 0;
+        int checked = 0;
+        BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
+        for (int ox = -16; ox <= 16; ox += 16) {
+            for (int oz = -16; oz <= 16; oz += 16) {
+                int x = cx + ox;
+                int z = cz + oz;
+                if (!level.hasChunk(x >> 4, z >> 4)) {
+                    continue;
+                }
+                int y = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z) - 1;
+                if (y < level.getMinY() + 1) {
+                    continue;
+                }
+                checked++;
+                mpos.set(x, y, z);
+                BlockState st = level.getBlockState(mpos);
+                BlockState above = level.getBlockState(mpos.above());
+                if (!st.getFluidState().isEmpty() || !above.getFluidState().isEmpty() || isIceBlock(st.getBlock())) {
+                    wet++;
+                }
+            }
+        }
+        return checked > 0 && wet * 2 >= checked;
+    }
+
+    private static BlockPos findDistantLandInProjectMap(ClientLevel level, LocalPlayer player, int maxRadiusBlocks) {
+        if (!ProjectMap.isOpen() || !Level.OVERWORLD.equals(level.dimension())) {
+            return null;
+        }
+        String dim = level.dimension().identifier().toString();
+        Map<Long, MapCache.ChunkColors> map = ProjectMap.forDimension(dim);
+        if (map == null || map.isEmpty()) {
+            return null;
+        }
+        int pcx = player.blockPosition().getX() >> 4;
+        int pcz = player.blockPosition().getZ() >> 4;
+        int maxR = Math.max(8, maxRadiusBlocks >> 4);
+        BlockPos best = null;
+        long bestDistSq = Long.MAX_VALUE;
+        for (int r = 6; r <= maxR; r += 2) {
+            for (int ox = -r; ox <= r; ox += 2) {
+                for (int oz = -r; oz <= r; oz += 2) {
+                    if (Math.abs(ox) != r && Math.abs(oz) != r) {
+                        continue;
+                    }
+                    int cx = pcx + ox;
+                    int cz = pcz + oz;
+                    int wx = (cx << 4) + 8;
+                    int wz = (cz << 4) + 8;
+                    if (!RoutePlanner.isInsideSafeBorder(level, wx, wz, ElytraAutopilot.BORDER_MARGIN_ELYTRA + 16.0)) {
+                        continue;
+                    }
+                    MapCache.ChunkColors cc = map.get(MapCache.key(cx, cz));
+                    if (cc == null || !isDryMapChunk(cc)) {
+                        continue;
+                    }
+                    long dSq = (long) ox * ox + (long) oz * oz;
+                    if (dSq < bestDistSq) {
+                        bestDistSq = dSq;
+                        best = new BlockPos(wx, 128, wz);
+                    }
+                }
+            }
+            if (best != null) {
+                return best;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isDryMapChunk(MapCache.ChunkColors cc) {
+        int dry = 0;
+        int valid = 0;
+        for (int i = 0; i < cc.px.length; i += 2) {
+            int argb = cc.px[i];
+            if (argb == 0) {
+                continue;
+            }
+            valid++;
+            int r = (argb >> 16) & 0xFF;
+            int g = (argb >> 8) & 0xFF;
+            int b = argb & 0xFF;
+            boolean water = b >= 115 && b > r + 35 && b > g + 10;
+            boolean ice = b >= 220 && b > r + 40;
+            if (!water && !ice) {
+                dry++;
+            }
+        }
+        return valid >= 40 && dry * 2 >= valid;
     }
 
     private static BlockPos findElytraLandingSpot(ClientLevel level, LocalPlayer player,
-                                                  boolean allowWater, int maxRadius) {
+                                                  boolean allowWater, int maxRadius, boolean urgent) {
         if (Level.NETHER.equals(level.dimension())) {
             return null;
         }
@@ -331,9 +543,66 @@ public final class SafetyMonitor {
             if (medium != null) {
                 return medium;
             }
-            return findElytraLandingSpotPass(level, player, false, maxRadius, 0);
+            BlockPos tight = findElytraLandingSpotPass(level, player, false, maxRadius, 0);
+            if (tight != null) {
+                return tight;
+            }
+            if (urgent) {
+                return findAnyDryBlockSpot(level, player, maxRadius);
+            }
+            return null;
         }
         return findElytraLandingSpotPass(level, player, true, maxRadius, 0);
+    }
+
+    private static BlockPos findAnyDryBlockSpot(ClientLevel level, LocalPlayer player, int maxRadius) {
+        int cx = player.blockPosition().getX();
+        int cz = player.blockPosition().getZ();
+        BlockPos best = null;
+        double bestDistSq = Double.MAX_VALUE;
+        for (int r = 0; r <= maxRadius; r += 8) {
+            for (int ox = -r; ox <= r; ox += 8) {
+                for (int oz = -r; oz <= r; oz += 8) {
+                    if (r > 0 && Math.abs(ox) != r && Math.abs(oz) != r) {
+                        continue;
+                    }
+                    int x = cx + ox;
+                    int z = cz + oz;
+                    if (!level.hasChunk(x >> 4, z >> 4)) {
+                        continue;
+                    }
+                    if (!RoutePlanner.isInsideSafeBorder(level, x, z, ElytraAutopilot.BORDER_MARGIN_ELYTRA)) {
+                        continue;
+                    }
+                    int surfY = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z) - 1;
+                    if (surfY < level.getMinY() + 2) {
+                        continue;
+                    }
+                    BlockPos cand = new BlockPos(x, surfY, z);
+                    BlockState st = level.getBlockState(cand);
+                    if (st.isAir() || !st.getFluidState().isEmpty() || isIceBlock(st.getBlock())
+                            || st.getCollisionShape(level, cand).isEmpty()) {
+                        continue;
+                    }
+                    BlockState a1 = level.getBlockState(cand.above());
+                    BlockState a2 = level.getBlockState(cand.above(2));
+                    if (!a1.getFluidState().isEmpty() || !a2.getFluidState().isEmpty()
+                            || !a1.getCollisionShape(level, cand.above()).isEmpty()
+                            || !a2.getCollisionShape(level, cand.above(2)).isEmpty()) {
+                        continue;
+                    }
+                    double dSq = (double) ox * ox + (double) oz * oz;
+                    if (dSq < bestDistSq) {
+                        bestDistSq = dSq;
+                        best = cand;
+                    }
+                }
+            }
+            if (best != null) {
+                return best;
+            }
+        }
+        return null;
     }
 
     private static BlockPos findElytraLandingSpotPass(ClientLevel level, LocalPlayer player,
@@ -351,6 +620,9 @@ public final class SafetyMonitor {
                     }
                     int x = cx + ox;
                     int z = cz + oz;
+                    if (!level.hasChunk(x >> 4, z >> 4)) {
+                        continue;
+                    }
                     if (!RoutePlanner.isInsideSafeBorder(level, x, z, ElytraAutopilot.BORDER_MARGIN_ELYTRA)) {
                         continue;
                     }

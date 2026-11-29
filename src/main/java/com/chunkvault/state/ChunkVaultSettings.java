@@ -107,6 +107,7 @@ public final class ChunkVaultSettings {
     private static final ChunkVaultSettings INSTANCE = new ChunkVaultSettings();
 
     private volatile boolean saveEntities = true;
+    private volatile boolean pruneDeadEntities = true;
     private volatile boolean saveContainers = true;
     private volatile boolean savePlayerInventory = true;
     private volatile boolean saveEnderChest = true;
@@ -149,6 +150,8 @@ public final class ChunkVaultSettings {
     private volatile int autopilotElytraSpeed = 24;
     private volatile boolean autopilotElytraAutoSwap = true;
     private volatile boolean autopilotBaritoneRepair = true;
+    private volatile boolean autopilotAutoRestock = true;
+    private volatile boolean autopilotAutoLog = true;
     private final EnumSet<ContainerCategory> enabledContainers = EnumSet.allOf(ContainerCategory.class);
     private final EnumSet<MinimapHudItem> enabledHudItems = defaultHudItems();
 
@@ -176,6 +179,15 @@ public final class ChunkVaultSettings {
 
     public void setSaveEntities(boolean value) {
         this.saveEntities = value;
+        save();
+    }
+
+    public boolean pruneDeadEntities() {
+        return pruneDeadEntities;
+    }
+
+    public void setPruneDeadEntities(boolean value) {
+        this.pruneDeadEntities = value;
         save();
     }
 
@@ -666,6 +678,24 @@ public final class ChunkVaultSettings {
         save();
     }
 
+    public boolean autopilotAutoRestock() {
+        return autopilotAutoRestock;
+    }
+
+    public void setAutopilotAutoRestock(boolean value) {
+        this.autopilotAutoRestock = value;
+        save();
+    }
+
+    public boolean autopilotAutoLog() {
+        return autopilotAutoLog;
+    }
+
+    public void setAutopilotAutoLog(boolean value) {
+        this.autopilotAutoLog = value;
+        save();
+    }
+
     public void resetMinimapLayout() {
         this.minimapX = 0.0;
         this.minimapY = 0.0;
@@ -713,6 +743,7 @@ public final class ChunkVaultSettings {
         try (var in = Files.newInputStream(file)) {
             p.load(in);
             saveEntities = Boolean.parseBoolean(p.getProperty("saveEntities", "true"));
+            pruneDeadEntities = Boolean.parseBoolean(p.getProperty("pruneDeadEntities", "true"));
             saveContainers = Boolean.parseBoolean(p.getProperty("saveContainers", "true"));
             savePlayerInventory = Boolean.parseBoolean(p.getProperty("savePlayerInventory", "true"));
             saveEnderChest = Boolean.parseBoolean(p.getProperty("saveEnderChest", "true"));
@@ -774,6 +805,8 @@ public final class ChunkVaultSettings {
             autopilotElytraSpeed = rawElytraSpd <= 18 ? 18 : (rawElytraSpd >= 29 ? 29 : 24);
             autopilotElytraAutoSwap = Boolean.parseBoolean(p.getProperty("autopilotElytraAutoSwap", "true"));
             autopilotBaritoneRepair = Boolean.parseBoolean(p.getProperty("autopilotBaritoneRepair", "true"));
+            autopilotAutoRestock = Boolean.parseBoolean(p.getProperty("autopilotAutoRestock", "true"));
+            autopilotAutoLog = Boolean.parseBoolean(p.getProperty("autopilotAutoLog", "true"));
             enabledContainers.clear();
             for (ContainerCategory c : ContainerCategory.values()) {
                 if (Boolean.parseBoolean(p.getProperty("container." + c.key(), "true"))) {
@@ -795,6 +828,7 @@ public final class ChunkVaultSettings {
     private synchronized void save() {
         Properties p = new Properties();
         p.setProperty("saveEntities", Boolean.toString(saveEntities));
+        p.setProperty("pruneDeadEntities", Boolean.toString(pruneDeadEntities));
         p.setProperty("saveContainers", Boolean.toString(saveContainers));
         p.setProperty("savePlayerInventory", Boolean.toString(savePlayerInventory));
         p.setProperty("saveEnderChest", Boolean.toString(saveEnderChest));
@@ -837,6 +871,8 @@ public final class ChunkVaultSettings {
         p.setProperty("autopilotElytraSpeed", Integer.toString(autopilotElytraSpeed));
         p.setProperty("autopilotElytraAutoSwap", Boolean.toString(autopilotElytraAutoSwap));
         p.setProperty("autopilotBaritoneRepair", Boolean.toString(autopilotBaritoneRepair));
+        p.setProperty("autopilotAutoRestock", Boolean.toString(autopilotAutoRestock));
+        p.setProperty("autopilotAutoLog", Boolean.toString(autopilotAutoLog));
         for (ContainerCategory c : ContainerCategory.values()) {
             p.setProperty("container." + c.key(), Boolean.toString(enabledContainers.contains(c)));
         }

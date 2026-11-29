@@ -15,6 +15,7 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.network.chat.Component;
 
 import java.util.List;
 import java.util.Locale;
@@ -170,10 +171,10 @@ public class SettingsScreen extends Screen {
 
     private int currentRowCount() {
         return switch (activeTab) {
-            case TAB_RECORDING -> 7;
+            case TAB_RECORDING -> 9;
             case TAB_WORLD -> 3;
             case TAB_MINIMAP -> 6 + HUD_ITEMS.length;
-            case TAB_AUTOPILOT -> 27;
+            case TAB_AUTOPILOT -> 29;
             case TAB_HOTKEYS -> hotkeyEntries.size();
             default -> 0;
         };
@@ -527,6 +528,20 @@ public class SettingsScreen extends Screen {
         drawToggleRow(g, 6, contentRight, mouseX, mouseY, notifyAccent,
                 Lang.s("settings.row.container_notify"), Lang.s("settings.row.container_notify.desc"),
                 notifyLabel, notifyOn, true);
+
+        boolean entOn = s.saveEntities();
+        drawToggleRow(g, 7, contentRight, mouseX, mouseY, entOn ? 0xFF38D8FF : 0xFF3E4454,
+                Lang.s("settings.row.prune_dead"), Lang.s("settings.row.prune_dead.desc"),
+                s.pruneDeadEntities() ? Lang.s("common.on") : Lang.s("common.off"),
+                s.pruneDeadEntities(), entOn);
+
+        boolean canRebuild = ProjectMap.isOpen() && !ProjectMap.isRebuilding();
+        String rebuildBtn = ProjectMap.isRebuilding()
+                ? Lang.s("settings.rebuild_map.running")
+                : Lang.s("settings.rebuild_map.btn");
+        drawActionRow(g, 8, contentRight, mouseX, mouseY, canRebuild ? 0xFFFFB830 : 0xFF3E4454,
+                Lang.s("settings.row.rebuild_map"), Lang.s("settings.row.rebuild_map.desc"),
+                rebuildBtn, canRebuild);
     }
 
     private void drawWorldTab(GuiGraphicsExtractor g, int contentRight, int mouseX, int mouseY, ChunkVaultSettings s) {
@@ -719,6 +734,16 @@ public class SettingsScreen extends Screen {
                 Lang.s("autopilot.set.baritone_repair"), Lang.s("autopilot.set.baritone_repair.desc"),
                 s.autopilotBaritoneRepair() ? Lang.s("common.on") : Lang.s("common.off"),
                 s.autopilotBaritoneRepair(), true);
+
+        drawToggleRow(g, 27, contentRight, mouseX, mouseY, 0xFF55DDFF,
+                Lang.s("autopilot.set.auto_restock"), Lang.s("autopilot.set.auto_restock.desc"),
+                s.autopilotAutoRestock() ? Lang.s("common.on") : Lang.s("common.off"),
+                s.autopilotAutoRestock(), true);
+
+        drawToggleRow(g, 28, contentRight, mouseX, mouseY, 0xFFFF7055,
+                Lang.s("autopilot.set.auto_log"), Lang.s("autopilot.set.auto_log.desc"),
+                s.autopilotAutoLog() ? Lang.s("common.on") : Lang.s("common.off"),
+                s.autopilotAutoLog(), true);
     }
 
     private void drawHotkeysTab(GuiGraphicsExtractor g, int contentRight, int mouseX, int mouseY) {
@@ -1085,6 +1110,34 @@ public class SettingsScreen extends Screen {
                             s.setContainerNotifyMode(s.containerNotifyMode().next());
                             return true;
                         }
+                        case 7 -> {
+                            if (s.saveEntities()) {
+                                s.setPruneDeadEntities(!s.pruneDeadEntities());
+                            }
+                            return true;
+                        }
+                        case 8 -> {
+                            if (ProjectMap.isOpen() && !ProjectMap.isRebuilding()) {
+                                Minecraft mc = Minecraft.getInstance();
+                                if (mc.player != null) {
+                                    mc.player.sendSystemMessage(Component.literal("§e[ChunkVault] "
+                                            + Lang.s("settings.rebuild_map.started")));
+                                }
+                                ProjectMap.rebuildFromRegionFilesAsync(restored -> {
+                                    Minecraft m = Minecraft.getInstance();
+                                    if (m != null && m.player != null) {
+                                        if (restored > 0) {
+                                            m.player.sendSystemMessage(Component.literal("§a[ChunkVault] "
+                                                    + Lang.s("settings.rebuild_map.done", restored)));
+                                        } else {
+                                            m.player.sendSystemMessage(Component.literal("§e[ChunkVault] "
+                                                    + Lang.s("settings.rebuild_map.none")));
+                                        }
+                                    }
+                                });
+                            }
+                            return true;
+                        }
                         default -> {}
                     }
                 }
@@ -1238,6 +1291,8 @@ public class SettingsScreen extends Screen {
                         case 24 -> { UiSound.click(); s.cycleAutopilotElytraSpeed(); return true; }
                         case 25 -> { UiSound.click(); s.setAutopilotElytraAutoSwap(!s.autopilotElytraAutoSwap()); return true; }
                         case 26 -> { UiSound.click(); s.setAutopilotBaritoneRepair(!s.autopilotBaritoneRepair()); return true; }
+                        case 27 -> { UiSound.click(); s.setAutopilotAutoRestock(!s.autopilotAutoRestock()); return true; }
+                        case 28 -> { UiSound.click(); s.setAutopilotAutoLog(!s.autopilotAutoLog()); return true; }
                         default -> {}
                     }
                 }
