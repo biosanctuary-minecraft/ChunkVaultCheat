@@ -2200,7 +2200,6 @@ public final class ElytraAutopilot {
                 } else {
                     mc.gameMode.continueDestroyBlock(restockShulkerPos, Direction.UP);
                 }
-                player.swing(InteractionHand.MAIN_HAND);
                 if (restockStepTicks > 120) {
                     mc.gameMode.stopDestroyBlock();
                     setRestockStep(RestockStep.PICKUP_SHULKER);
@@ -2300,7 +2299,6 @@ public final class ElytraAutopilot {
                 } else {
                     mc.gameMode.continueDestroyBlock(restockEchestPos, Direction.UP);
                 }
-                player.swing(InteractionHand.MAIN_HAND);
                 if (restockStepTicks > 200) {
                     mc.gameMode.stopDestroyBlock();
                     setRestockStep(RestockStep.PICKUP_ECHEST);
@@ -2469,7 +2467,6 @@ public final class ElytraAutopilot {
         Vec3 hitVec = new Vec3(support.getX() + 0.5, support.getY() + 1.0, support.getZ() + 0.5);
         BlockHitResult hit = new BlockHitResult(hitVec, Direction.UP, support, false);
         mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
-        player.swing(InteractionHand.MAIN_HAND);
     }
 
     private static void interactBlockAt(Minecraft mc, LocalPlayer player, BlockPos targetPos) {
@@ -2477,6 +2474,5 @@ public final class ElytraAutopilot {
         Vec3 hitVec = Vec3.atCenterOf(targetPos);
         BlockHitResult hit = new BlockHitResult(hitVec, Direction.UP, targetPos, false);
         mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
-        player.swing(InteractionHand.MAIN_HAND);
     }
 }
