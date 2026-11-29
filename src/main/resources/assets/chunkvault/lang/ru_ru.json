@@ -517,5 +517,7 @@
   "chunkvault.autopilot.elytra.autolog.landing": "Запас ракет на исходе — сажусь на X:%s Y:%s Z:%s для сохранения и выхода…",
   "chunkvault.autopilot.elytra.autolog.saving": "Сели безопасно. Сохраняю мир и выхожу с сервера…",
   "chunkvault.autopilot.elytra.autolog.searching_land": "Запас ракет над водой — лечу дальше в поисках суши для авто-выхода…",
-  "chunkvault.autopilot.elytra.seeking_distant_land": "Над океаном — лечу к дальней суше на X:%s Z:%s…"
+  "chunkvault.autopilot.elytra.seeking_distant_land": "Над океаном — лечу к дальней суше на X:%s Z:%s…",
+  "chunkvault.autopilot.set.elytra_repair_pct": "Порог починки элитр",
+  "chunkvault.autopilot.set.elytra_repair_pct.desc": "Процент прочности элитр для смены или посадки на починку (3-20%)"
 }

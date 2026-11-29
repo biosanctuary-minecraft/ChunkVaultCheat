@@ -517,5 +517,7 @@
   "chunkvault.autopilot.elytra.autolog.landing": "Rockets reserve reached — landing at X:%s Y:%s Z:%s to save and disconnect…",
   "chunkvault.autopilot.elytra.autolog.saving": "Landed safely. Saving world and disconnecting…",
   "chunkvault.autopilot.elytra.autolog.searching_land": "Rockets reserve over water — flying further to find dry land to auto-log…",
-  "chunkvault.autopilot.elytra.seeking_distant_land": "Over ocean — heading toward distant dry land at X:%s Z:%s…"
+  "chunkvault.autopilot.elytra.seeking_distant_land": "Over ocean — heading toward distant dry land at X:%s Z:%s…",
+  "chunkvault.autopilot.set.elytra_repair_pct": "Elytra repair threshold",
+  "chunkvault.autopilot.set.elytra_repair_pct.desc": "Durability % at which autopilot swaps or lands to mend Elytra (3-20%)"
 }

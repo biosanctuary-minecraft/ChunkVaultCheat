@@ -150,6 +150,7 @@ public final class ChunkVaultSettings {
     private volatile int autopilotElytraSpeed = 24;
     private volatile boolean autopilotElytraAutoSwap = true;
     private volatile boolean autopilotBaritoneRepair = true;
+    private volatile int autopilotElytraRepairPercent = 5;
     private volatile boolean autopilotAutoRestock = true;
     private volatile boolean autopilotAutoLog = true;
     private final EnumSet<ContainerCategory> enabledContainers = EnumSet.allOf(ContainerCategory.class);
@@ -678,6 +679,15 @@ public final class ChunkVaultSettings {
         save();
     }
 
+    public int autopilotElytraRepairPercent() {
+        return autopilotElytraRepairPercent;
+    }
+
+    public void setAutopilotElytraRepairPercent(int value) {
+        this.autopilotElytraRepairPercent = Math.max(3, Math.min(20, value));
+        save();
+    }
+
     public boolean autopilotAutoRestock() {
         return autopilotAutoRestock;
     }
@@ -805,6 +815,7 @@ public final class ChunkVaultSettings {
             autopilotElytraSpeed = rawElytraSpd <= 18 ? 18 : (rawElytraSpd >= 29 ? 29 : 24);
             autopilotElytraAutoSwap = Boolean.parseBoolean(p.getProperty("autopilotElytraAutoSwap", "true"));
             autopilotBaritoneRepair = Boolean.parseBoolean(p.getProperty("autopilotBaritoneRepair", "true"));
+            autopilotElytraRepairPercent = Math.max(3, Math.min(20, Integer.parseInt(p.getProperty("autopilotElytraRepairPercent", "5"))));
             autopilotAutoRestock = Boolean.parseBoolean(p.getProperty("autopilotAutoRestock", "true"));
             autopilotAutoLog = Boolean.parseBoolean(p.getProperty("autopilotAutoLog", "true"));
             enabledContainers.clear();
@@ -871,6 +882,7 @@ public final class ChunkVaultSettings {
         p.setProperty("autopilotElytraSpeed", Integer.toString(autopilotElytraSpeed));
         p.setProperty("autopilotElytraAutoSwap", Boolean.toString(autopilotElytraAutoSwap));
         p.setProperty("autopilotBaritoneRepair", Boolean.toString(autopilotBaritoneRepair));
+        p.setProperty("autopilotElytraRepairPercent", Integer.toString(autopilotElytraRepairPercent));
         p.setProperty("autopilotAutoRestock", Boolean.toString(autopilotAutoRestock));
         p.setProperty("autopilotAutoLog", Boolean.toString(autopilotAutoLog));
         for (ContainerCategory c : ContainerCategory.values()) {

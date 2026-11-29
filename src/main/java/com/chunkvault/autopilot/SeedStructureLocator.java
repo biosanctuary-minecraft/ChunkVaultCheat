@@ -26,7 +26,7 @@ import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.StructurePiece;
 import net.minecraft.world.level.levelgen.structure.structures.EndCityPieces;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager;
-import net.minecraft.world.level.levelgen.synth.NormalNoise;
+import net.minecraft.util.Mth;
 import net.minecraft.world.level.storage.LevelStorageSource;
 
 import java.nio.file.Files;
@@ -79,11 +79,13 @@ public final class SeedStructureLocator {
         final long seed;
         final NoiseBasedChunkGenerator generator;
         final RandomState randomState;
+        final VanillaSimplex2D islandNoise;
 
-        EndEngine(long seed, NoiseBasedChunkGenerator generator, RandomState randomState) {
+        EndEngine(long seed, NoiseBasedChunkGenerator generator, RandomState randomState, VanillaSimplex2D islandNoise) {
             this.seed = seed;
             this.generator = generator;
             this.randomState = randomState;
+            this.islandNoise = islandNoise;
         }
     }
 
@@ -142,6 +144,10 @@ public final class SeedStructureLocator {
         }
         int done = scanDone.get();
         return Math.max(0, Math.min(99, (int) ((done * 100L) / tot)));
+    }
+
+    public String lastError() {
+        return lastError == null ? "" : lastError;
     }
 
     public String scanStatusText() {
@@ -253,7 +259,6 @@ public final class SeedStructureLocator {
         if (!key.equals(priorityKey)) {
             priorityKey = key;
             if (key.equals(pendingKey) && scanning.get()) {
-                // Скан именно этой области уже идёт — не перезапускаем, просто повышаем приоритет.
                 return null;
             }
             pendingKey = key;
@@ -341,9 +346,6 @@ public final class SeedStructureLocator {
             System.err.println("[ChunkVault] SeedStructureLocator scan failed: " + t);
             t.printStackTrace();
         } finally {
-            // Сбрасываем флаги только если этот скан всё ещё актуальный.
-            // Отменённый (устаревший) скан не должен затирать pendingKey/priorityKey
-            // нового скана с тем же ключом, иначе скан перезапускается бесконечно.
             if (gen == generation.get()) {
                 if (key.equals(pendingKey)) {
                     pendingKey = null;
@@ -400,29 +402,27 @@ public final class SeedStructureLocator {
         if (cur != null && cur.seed == seed) {
             return cur;
         }
+        LegacyRandomSource islandRand = new LegacyRandomSource(seed);
+        islandRand.consumeCount(17292);
+        VanillaSimplex2D islandNoise = new VanillaSimplex2D(islandRand);
+        NoiseBasedChunkGenerator generator = null;
+        RandomState randomState = null;
         try {
-            HolderLookup.RegistryLookup<NoiseGeneratorSettings> noiseSettingsLookup =
-                    vanillaLookup.lookupOrThrow(Registries.NOISE_SETTINGS);
-            Holder<NoiseGeneratorSettings> endSettings =
-                    noiseSettingsLookup.getOrThrow(NoiseGeneratorSettings.END);
-            HolderLookup.RegistryLookup<NormalNoise.NoiseParameters> noises =
-                    vanillaLookup.lookupOrThrow(Registries.NOISE);
-            HolderLookup.RegistryLookup<Biome> biomes =
-                    vanillaLookup.lookupOrThrow(Registries.BIOME);
-            RandomState randomState = RandomState.create(endSettings.value(), noises, seed);
-            NoiseBasedChunkGenerator generator = new NoiseBasedChunkGenerator(
-                    TheEndBiomeSource.create(biomes),
-                    endSettings
-            );
-            EndEngine created = new EndEngine(seed, generator, randomState);
-            this.endEngine = created;
-            return created;
-        } catch (Throwable t) {
-            lastError = t.getClass().getSimpleName();
-            System.err.println("[ChunkVault] Failed to build End noise engine: " + t);
-            t.printStackTrace();
-            return null;
+            var nsOpt = vanillaLookup.lookup(Registries.NOISE_SETTINGS);
+            var nOpt = vanillaLookup.lookup(Registries.NOISE);
+            var bOpt = vanillaLookup.lookup(Registries.BIOME);
+            if (nsOpt.isPresent() && nOpt.isPresent() && bOpt.isPresent()) {
+                Holder<NoiseGeneratorSettings> endSettings = nsOpt.get().getOrThrow(NoiseGeneratorSettings.END);
+                randomState = RandomState.create(endSettings.value(), nOpt.get(), seed);
+                generator = new NoiseBasedChunkGenerator(TheEndBiomeSource.create(bOpt.get()), endSettings);
+            }
+        } catch (Throwable ignored) {
+            generator = null;
+            randomState = null;
         }
+        EndEngine created = new EndEngine(seed, generator, randomState, islandNoise);
+        this.endEngine = created;
+        return created;
     }
 
     private List<PredictedStructure> scanEndCities(EndEngine engine, CacheKey key, long gen) {
@@ -554,19 +554,130 @@ public final class SeedStructureLocator {
         }
         int bx = (cx << 4) + 7;
         int bz = (cz << 4) + 7;
-        int h1 = engine.generator.getFirstOccupiedHeight(bx, bz, Heightmap.Types.WORLD_SURFACE_WG, END_HEIGHT, engine.randomState);
+        if (engine.generator != null && engine.randomState != null) {
+            int h1 = engine.generator.getFirstOccupiedHeight(bx, bz, Heightmap.Types.WORLD_SURFACE_WG, END_HEIGHT, engine.randomState);
+            if (h1 < 60) {
+                return h1;
+            }
+            int h2 = engine.generator.getFirstOccupiedHeight(bx, bz + dz, Heightmap.Types.WORLD_SURFACE_WG, END_HEIGHT, engine.randomState);
+            if (h2 < 60) {
+                return h2;
+            }
+            int h3 = engine.generator.getFirstOccupiedHeight(bx + dx, bz, Heightmap.Types.WORLD_SURFACE_WG, END_HEIGHT, engine.randomState);
+            if (h3 < 60) {
+                return h3;
+            }
+            int h4 = engine.generator.getFirstOccupiedHeight(bx + dx, bz + dz, Heightmap.Types.WORLD_SURFACE_WG, END_HEIGHT, engine.randomState);
+            return Math.min(Math.min(h1, h2), Math.min(h3, h4));
+        }
+        int h1 = approxEndSurfaceY(engine.islandNoise, bx, bz);
         if (h1 < 60) {
             return h1;
         }
-        int h2 = engine.generator.getFirstOccupiedHeight(bx, bz + dz, Heightmap.Types.WORLD_SURFACE_WG, END_HEIGHT, engine.randomState);
+        int h2 = approxEndSurfaceY(engine.islandNoise, bx, bz + dz);
         if (h2 < 60) {
             return h2;
         }
-        int h3 = engine.generator.getFirstOccupiedHeight(bx + dx, bz, Heightmap.Types.WORLD_SURFACE_WG, END_HEIGHT, engine.randomState);
+        int h3 = approxEndSurfaceY(engine.islandNoise, bx + dx, bz);
         if (h3 < 60) {
             return h3;
         }
-        int h4 = engine.generator.getFirstOccupiedHeight(bx + dx, bz + dz, Heightmap.Types.WORLD_SURFACE_WG, END_HEIGHT, engine.randomState);
+        int h4 = approxEndSurfaceY(engine.islandNoise, bx + dx, bz + dz);
         return Math.min(Math.min(h1, h2), Math.min(h3, h4));
+    }
+
+    private static int approxEndSurfaceY(VanillaSimplex2D noise, int bx, int bz) {
+        int x = Math.floorDiv(bx, 8);
+        int z = Math.floorDiv(bz, 8);
+        int i = x / 2;
+        int j = z / 2;
+        int k = x % 2;
+        int l = z % 2;
+        float f = 100.0f - Mth.sqrt((float) (x * x + z * z)) * 8.0f;
+        f = Mth.clamp(f, -100.0f, 80.0f);
+        for (int m = -12; m <= 12; m++) {
+            for (int n = -12; n <= 12; n++) {
+                long o = i + m;
+                long p = j + n;
+                if (o * o + p * p > 4096L && noise.getValue((double) o, (double) p) < -0.9) {
+                    float q = (Mth.abs((float) o) * 3439.0f + Mth.abs((float) p) * 147.0f) % 13.0f + 9.0f;
+                    float r = (float) (k - m * 2);
+                    float s = (float) (l - n * 2);
+                    float t = 100.0f - Mth.sqrt(r * r + s * s) * q;
+                    t = Mth.clamp(t, -100.0f, 80.0f);
+                    f = Math.max(f, t);
+                }
+            }
+        }
+        return f >= 15.0f ? 60 : 0;
+    }
+
+    private static final class VanillaSimplex2D {
+        private static final int[][] GRADIENT = {
+                {1, 1}, {-1, 1}, {1, -1}, {-1, -1},
+                {1, 0}, {-1, 0}, {1, 0}, {-1, 0},
+                {0, 1}, {0, -1}, {0, 1}, {0, -1},
+                {1, 1}, {0, -1}, {-1, 1}, {0, -1}
+        };
+        private static final double SQRT_3 = Math.sqrt(3.0);
+        private static final double F2 = 0.5 * (SQRT_3 - 1.0);
+        private static final double G2 = (3.0 - SQRT_3) / 6.0;
+
+        private final int[] p = new int[256];
+        private final double xo;
+        private final double yo;
+
+        VanillaSimplex2D(LegacyRandomSource rand) {
+            this.xo = rand.nextDouble() * 256.0;
+            this.yo = rand.nextDouble() * 256.0;
+            rand.nextDouble();
+            for (int i = 0; i < 256; i++) {
+                p[i] = i;
+            }
+            for (int i = 0; i < 256; i++) {
+                int j = rand.nextInt(256 - i);
+                int tmp = p[i];
+                p[i] = p[j + i];
+                p[j + i] = tmp;
+            }
+        }
+
+        private int p(int i) {
+            return p[i & 255];
+        }
+
+        private static double getCornerNoise(int gradIdx, double x, double y) {
+            double t = 0.5 - x * x - y * y;
+            if (t < 0.0) {
+                return 0.0;
+            }
+            t *= t;
+            int[] g = GRADIENT[gradIdx & 15];
+            return t * t * (g[0] * x + g[1] * y);
+        }
+
+        double getValue(double x, double y) {
+            double s = (x + y) * F2;
+            int i = Mth.floor(x + s);
+            int j = Mth.floor(y + s);
+            double t = (i + j) * G2;
+            double x0 = x - (i - t);
+            double y0 = y - (j - t);
+            int i1 = x0 > y0 ? 1 : 0;
+            int j1 = x0 > y0 ? 0 : 1;
+            double x1 = x0 - i1 + G2;
+            double y1 = y0 - j1 + G2;
+            double x2 = x0 - 1.0 + 2.0 * G2;
+            double y2 = y0 - 1.0 + 2.0 * G2;
+            int ii = i & 255;
+            int jj = j & 255;
+            int gi0 = p(ii + p(jj)) % 12;
+            int gi1 = p(ii + i1 + p(jj + j1)) % 12;
+            int gi2 = p(ii + 1 + p(jj + 1)) % 12;
+            double n0 = getCornerNoise(gi0, x0, y0);
+            double n1 = getCornerNoise(gi1, x1, y1);
+            double n2 = getCornerNoise(gi2, x2, y2);
+            return 70.0 * (n0 + n1 + n2);
+        }
     }
 }

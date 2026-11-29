@@ -174,7 +174,7 @@ public class SettingsScreen extends Screen {
             case TAB_RECORDING -> 9;
             case TAB_WORLD -> 3;
             case TAB_MINIMAP -> 6 + HUD_ITEMS.length;
-            case TAB_AUTOPILOT -> 29;
+            case TAB_AUTOPILOT -> 30;
             case TAB_HOTKEYS -> hotkeyEntries.size();
             default -> 0;
         };
@@ -744,6 +744,11 @@ public class SettingsScreen extends Screen {
                 Lang.s("autopilot.set.auto_log"), Lang.s("autopilot.set.auto_log.desc"),
                 s.autopilotAutoLog() ? Lang.s("common.on") : Lang.s("common.off"),
                 s.autopilotAutoLog(), true);
+
+        int repPct = s.autopilotElytraRepairPercent();
+        drawStepperRow(g, 29, contentRight, mouseX, mouseY, 0xFF55FF99,
+                Lang.s("autopilot.set.elytra_repair_pct"), Lang.s("autopilot.set.elytra_repair_pct.desc"),
+                repPct + "%", true, repPct > 3, repPct < 20);
     }
 
     private void drawHotkeysTab(GuiGraphicsExtractor g, int contentRight, int mouseX, int mouseY) {
@@ -1222,7 +1227,7 @@ public class SettingsScreen extends Screen {
                     }
                 }
                 case TAB_AUTOPILOT -> {
-                    if (idx >= 1 && idx <= 4) {
+                    if ((idx >= 1 && idx <= 4) || idx == 29) {
                         int bx1 = contentRight - 6;
                         int bx0 = bx1 - BADGE_W;
                         int dir = (btn == InputConstants.MOUSE_BUTTON_RIGHT || (mx >= bx0 && mx < bx0 + STEP_BTN_W)) ? -1 : 1;
@@ -1232,6 +1237,7 @@ public class SettingsScreen extends Screen {
                             case 2 -> s.setAutopilotHeightOverworld(s.autopilotHeightOverworld() + dir * 4);
                             case 3 -> s.setAutopilotHeightEnd(s.autopilotHeightEnd() + dir * 4);
                             case 4 -> s.setAutopilotHeightNether(s.autopilotHeightNether() + dir * 2);
+                            case 29 -> s.setAutopilotElytraRepairPercent(s.autopilotElytraRepairPercent() + dir);
                             default -> {}
                         }
                         return true;
