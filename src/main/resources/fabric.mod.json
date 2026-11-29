@@ -1,27 +1,26 @@
 {
   "schemaVersion": 1,
-  "id": "friendlocator",
+  "id": "chunkvault",
   "version": "${version}",
-  "name": "MateSync",
-  "description": "Координаты друзей на любом сервере: запросы дружбы, метки в мире, HUD, плавная синхронизация.",
+  "name": "ChunkVault",
+  "description": "Client-side world recorder, map, container database, and autopilot.",
   "authors": [
-    "yourname"
+    "ChunkVault"
   ],
   "license": "MIT",
   "environment": "client",
   "entrypoints": {
     "client": [
-      "com.example.friendlocator.FriendLocatorClient",
       "com.chunkvault.ChunkVaultClient"
     ]
   },
+  "mixins": [
+    "chunkvault.mixins.json"
+  ],
   "depends": {
     "fabricloader": ">=0.19.0",
     "minecraft": "~26.2",
     "java": ">=25",
     "fabric-api": "*"
-  },
-  "mixins": [
-    "chunkvault.mixins.json"
-  ]
+  }
 }
