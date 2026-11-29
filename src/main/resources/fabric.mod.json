@@ -4,16 +4,24 @@
   "version": "${version}",
   "name": "MateSync",
   "description": "Координаты друзей на любом сервере: запросы дружбы, метки в мире, HUD, плавная синхронизация.",
-  "authors": ["yourname"],
+  "authors": [
+    "yourname"
+  ],
   "license": "MIT",
   "environment": "client",
   "entrypoints": {
-    "client": ["com.example.friendlocator.FriendLocatorClient"]
+    "client": [
+      "com.example.friendlocator.FriendLocatorClient",
+      "com.chunkvault.ChunkVaultClient"
+    ]
   },
   "depends": {
     "fabricloader": ">=0.19.0",
     "minecraft": "~26.2",
     "java": ">=25",
     "fabric-api": "*"
-  }
+  },
+  "mixins": [
+    "chunkvault.mixins.json"
+  ]
 }
