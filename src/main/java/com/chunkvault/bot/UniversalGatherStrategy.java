@@ -20,8 +20,11 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Universal {@link GatherStrategy} for any vanilla block or item: builds a dependency plan via
@@ -29,6 +32,8 @@ import java.util.Map;
  * with fuel -> workstation auto-crafting & placement -> 2x2 / 3x3 crafting -> deposit to base buffer).
  */
 public final class UniversalGatherStrategy implements GatherStrategy {
+
+    private static final int MAX_REPLAN_ATTEMPTS = 8;
 
     private enum Phase {
         IDLE,
@@ -66,6 +71,10 @@ public final class UniversalGatherStrategy implements GatherStrategy {
     private BlockPos pendingEscapePos;
     private BlockPos pendingPlacePos;
 
+    private final Set<String> excludedStorageItems = new HashSet<>();
+    private boolean storageAllowed = true;
+    private int replanAttempts;
+
     private int mineGoalInvCount;
     private boolean mineBaritoneStarted;
     private int mineIdleTicks;
@@ -101,18 +110,12 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         targetCount = Math.max(1, request.targetCount());
         initialTargetInvCount = BotInventoryHelper.countItemById(mc.player, targetItemId);
 
-        Map<String, Integer> inv = BotInventoryHelper.snapshotInventoryCounts(mc.player);
         String storageMode = ctx.settings().botBaseStorageMode();
-        Map<String, Integer> storage = "OFF".equals(storageMode)
-                ? Map.of()
-                : StorageService.get().countItemsInBaseStorage(mc.level);
-        BaseAreaStore.BaseState base = BaseAreaStore.state();
-        String baseDim = base.baseDimension != null ? base.baseDimension : "minecraft:overworld";
-        boolean hasSilk = BotInventoryHelper.hasSilkTouchPickaxe(mc.player);
-        boolean hasTable = findWorkstationPos(mc, base.craftingTables, Blocks.CRAFTING_TABLE, baseDim) != null;
-        boolean hasFurnace = findWorkstationPos(mc, base.furnaces, Blocks.FURNACE, baseDim) != null;
-        boolean hasSmithingTable = findWorkstationPos(mc, base.smithingTables, Blocks.SMITHING_TABLE, baseDim) != null;
-        ResourcePlanner.Capabilities caps = new ResourcePlanner.Capabilities(hasSilk, hasTable, hasFurnace, hasSmithingTable);
+        storageAllowed = !"OFF".equals(storageMode);
+
+        Map<String, Integer> inv = BotInventoryHelper.snapshotInventoryCounts(mc.player);
+        Map<String, Integer> storage = buildFilteredStorageMap(mc);
+        ResourcePlanner.Capabilities caps = snapshotCapabilities(mc);
 
         plan = ResourcePlanner.plan(targetItemId, targetCount, inv, storage, caps);
         if (!plan.isFeasible()) {
@@ -134,11 +137,13 @@ public final class UniversalGatherStrategy implements GatherStrategy {
                     "Взять ресурсы со склада базы (" + itemName + ")?",
                     "Разрешить = взять со склада | Отклонить = добыть с нуля",
                     () -> {
+                        storageAllowed = true;
                         chat(mc, "§b[ChunkVault] " + Lang.s("bot.univ.plan", itemName, targetCount, plan.summarize()));
                         stepIndex = 0;
                         advanceToNextStep(ctx);
                     },
                     () -> {
+                        storageAllowed = false;
                         plan = ResourcePlanner.plan(targetItemId, targetCount, inv, Map.of(), caps);
                         if (!plan.isFeasible()) {
                             String missing = plan.unobtainable().isEmpty()
@@ -341,8 +346,8 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         List<BlockPos> chests = StorageService.get().findBaseStorageChests(
                 mc, s -> !s.isEmpty() && s.is(target), 0);
         if (chests.isEmpty()) {
-            failStep(mc, "На складе базы не найден сундук с предметом: "
-                    + VanillaRecipeCatalog.get().displayName(fetch.itemId()) + " (нужно " + fetch.count() + ")");
+            tryReplanWithoutStorageItem(mc, ctx, fetch.itemId(), 0, fetch.count(),
+                    "на складе базы не найден сундук с предметом");
             return;
         }
 
@@ -600,6 +605,70 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         phase = Phase.FAILED;
     }
 
+    private void tryReplanWithoutStorageItem(
+            Minecraft mc,
+            BotContext ctx,
+            String failedItemId,
+            int taken,
+            int needed,
+            String reason
+    ) {
+        String itemName = VanillaRecipeCatalog.get().displayName(failedItemId);
+        String details = (reason != null && !reason.isEmpty()) ? " — " + reason : "";
+        boolean invFull = reason != null && reason.contains("инвентарь полон");
+
+        if (invFull || replanAttempts >= MAX_REPLAN_ATTEMPTS || !excludedStorageItems.add(failedItemId)) {
+            failStep(mc, "Не удалось забрать со склада: " + itemName
+                    + " (взято " + taken + "/" + needed + ")" + details);
+            return;
+        }
+
+        Map<String, Integer> inv = BotInventoryHelper.snapshotInventoryCounts(mc.player);
+        Map<String, Integer> storage = buildFilteredStorageMap(mc);
+        ResourcePlanner.Capabilities caps = snapshotCapabilities(mc);
+        ResourcePlanner.CraftingPlan replanned = ResourcePlanner.plan(targetItemId, targetCount, inv, storage, caps);
+
+        if (!replanned.isFeasible()) {
+            String unobtainable = replanned.unobtainable().isEmpty()
+                    ? itemName
+                    : VanillaRecipeCatalog.get().displayName(replanned.unobtainable().get(0));
+            failStep(mc, "Не удалось забрать со склада: " + itemName
+                    + " (взято " + taken + "/" + needed + ")" + details
+                    + "; добыть с нуля невозможно (нет: " + unobtainable + ")");
+            return;
+        }
+
+        replanAttempts++;
+        plan = replanned;
+        stepIndex = 0;
+        pendingTravelDest = null;
+        pendingEscapePos = null;
+        pendingPlacePos = null;
+        chat(mc, "§e[ChunkVault] Не удалось забрать со склада " + itemName
+                + " (" + taken + "/" + needed + ")" + details
+                + " -> переплан: " + plan.summarize());
+        advanceToNextStep(ctx);
+    }
+
+    private Map<String, Integer> buildFilteredStorageMap(Minecraft mc) {
+        if (!storageAllowed || mc == null || mc.level == null) {
+            return Map.of();
+        }
+        Map<String, Integer> storage = new HashMap<>(StorageService.get().countItemsInBaseStorage(mc.level));
+        storage.keySet().removeAll(excludedStorageItems);
+        return storage;
+    }
+
+    private ResourcePlanner.Capabilities snapshotCapabilities(Minecraft mc) {
+        BaseAreaStore.BaseState base = BaseAreaStore.state();
+        String baseDim = base.baseDimension != null ? base.baseDimension : "minecraft:overworld";
+        boolean hasSilk = BotInventoryHelper.hasSilkTouchPickaxe(mc.player);
+        boolean hasTable = findWorkstationPos(mc, base.craftingTables, Blocks.CRAFTING_TABLE, baseDim) != null;
+        boolean hasFurnace = findWorkstationPos(mc, base.furnaces, Blocks.FURNACE, baseDim) != null;
+        boolean hasSmithingTable = findWorkstationPos(mc, base.smithingTables, Blocks.SMITHING_TABLE, baseDim) != null;
+        return new ResourcePlanner.Capabilities(hasSilk, hasTable, hasFurnace, hasSmithingTable);
+    }
+
     // --- Step Tickers ---
 
     private void tickTransitDim(Minecraft mc, BotContext ctx) {
@@ -666,12 +735,9 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         if (currentStep() instanceof ResourcePlanner.FetchFromBase fetch) {
             int taken = fetcher.getTakenCount();
             if (st != BotStorageFetcher.State.DONE || taken < fetch.count()) {
-                String itemName = VanillaRecipeCatalog.get().displayName(fetch.itemId());
                 String reason = fetcher.failReason();
-                String details = (reason != null && !reason.isEmpty()) ? " — " + reason : "";
                 fetcher.reset();
-                failStep(mc, "Не удалось забрать со склада: " + itemName
-                        + " (взято " + taken + "/" + fetch.count() + ")" + details);
+                tryReplanWithoutStorageItem(mc, ctx, fetch.itemId(), taken, fetch.count(), reason);
                 return;
             }
         }
@@ -900,6 +966,9 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         CombatGuard.reset();
         plan = null;
         stepIndex = 0;
+        excludedStorageItems.clear();
+        storageAllowed = true;
+        replanAttempts = 0;
         mineBaritoneStarted = false;
         mineIdleTicks = 0;
         stateTicks = 0;
