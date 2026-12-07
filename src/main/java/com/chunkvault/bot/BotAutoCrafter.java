@@ -5,11 +5,11 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.inventory.CraftingMenu;
-import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.BlockHitResult;
@@ -17,11 +17,12 @@ import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * Multiplayer-safe multi-tick crafting state machine supporting both 2x2 {@link InventoryMenu}
+ * Multiplayer-safe multi-tick crafting state machine supporting both 2x2 {@link net.minecraft.world.inventory.InventoryMenu}
  * and 3x3 {@link CraftingMenu} crafting tables.
  */
 public final class BotAutoCrafter {
@@ -58,6 +59,7 @@ public final class BotAutoCrafter {
     private int openAttempts;
     private int resultCountBefore;
     private boolean pathIssued;
+    private String failReason = "";
 
     public BotAutoCrafter(Minecraft mc) {
         this.mc = mc;
@@ -84,6 +86,7 @@ public final class BotAutoCrafter {
         openAttempts = 0;
         resultCountBefore = 0;
         pathIssued = false;
+        failReason = "";
     }
 
     public boolean isFinished() {
@@ -92,6 +95,10 @@ public final class BotAutoCrafter {
 
     public State state() {
         return state;
+    }
+
+    public String failReason() {
+        return failReason;
     }
 
     public void start(
@@ -104,11 +111,11 @@ public final class BotAutoCrafter {
     ) {
         reset();
         if (recipe == null || batches <= 0 || mc.player == null) {
-            state = State.FAILED;
+            fail("некорректные параметры крафта");
             return;
         }
         if (requiresTable && tablePos == null) {
-            state = State.FAILED;
+            fail("не найден верстак для крафта " + outputDisplayName(recipe));
             return;
         }
         this.recipe = recipe;
@@ -122,7 +129,7 @@ public final class BotAutoCrafter {
         for (Map.Entry<Integer, String> e : this.slotItemIds.entrySet()) {
             Item item = BotInventoryHelper.itemById(e.getValue());
             if (item == null) {
-                state = State.FAILED;
+                fail("неизвестный ингредиент: " + e.getValue());
                 return;
             }
             int idx = e.getKey();
@@ -131,7 +138,7 @@ public final class BotAutoCrafter {
                 int r = idx / recipe.width();
                 int c = idx % recipe.width();
                 if (r >= gridWidth || c >= gridWidth) {
-                    state = State.FAILED;
+                    fail("рецепт " + outputDisplayName(recipe) + " не помещается в сетку " + gridWidth + "x" + gridWidth);
                     return;
                 }
                 menuSlot = 1 + r * gridWidth + c;
@@ -142,7 +149,15 @@ public final class BotAutoCrafter {
         }
 
         if (placements.isEmpty()) {
-            state = State.FAILED;
+            fail("пустой список ингредиентов для " + outputDisplayName(recipe));
+            return;
+        }
+
+        // Pre-flight check: verify the player actually has ingredients for at least 1 batch
+        // before walking to or opening the crafting table.
+        String missingPrecheck = checkMissingInPlayerInventory();
+        if (missingPrecheck != null) {
+            fail(missingPrecheck);
             return;
         }
 
@@ -158,7 +173,7 @@ public final class BotAutoCrafter {
 
     public State tick() {
         if (mc.player == null || mc.level == null || mc.gameMode == null) {
-            state = State.FAILED;
+            fail("клиент или мир недоступен");
             return state;
         }
         if (state == State.IDLE || isFinished()) return state;
@@ -212,9 +227,7 @@ public final class BotAutoCrafter {
             }
         }
         if (stateTicks > 600) {
-            BotDirectWalker.stop();
-            BaritoneBridge.stop();
-            transition(State.FAILED);
+            fail("не удалось дойти до верстака");
         }
     }
 
@@ -248,7 +261,7 @@ public final class BotAutoCrafter {
             if (openAttempts < 4) {
                 transition(State.OPEN_TABLE);
             } else {
-                transition(State.FAILED);
+                fail("не удалось открыть верстак");
             }
         }
     }
@@ -256,7 +269,15 @@ public final class BotAutoCrafter {
     private void tickClearGrid() {
         AbstractContainerMenu menu = activeCraftMenu();
         if (menu == null) {
-            transition(requiresTable ? State.OPEN_TABLE : State.FAILED);
+            if (requiresTable) {
+                transition(State.OPEN_TABLE);
+            } else {
+                fail("меню крафта недоступно");
+            }
+            return;
+        }
+        if (stateTicks > 60) {
+            fail("не удалось очистить сетку крафта (инвентарь полон)");
             return;
         }
         int gridEnd = requiresTable ? 9 : 4;
@@ -267,7 +288,7 @@ public final class BotAutoCrafter {
                 cooldown = clickDelayTicks;
                 return;
             }
-            transition(State.FAILED);
+            fail("инвентарь полон, некуда положить предмет с курсора");
             return;
         }
         for (int s = 1; s <= gridEnd; s++) {
@@ -285,7 +306,7 @@ public final class BotAutoCrafter {
 
         currentWave = computeSafeWave(menu);
         if (currentWave <= 0) {
-            transition(State.FAILED);
+            fail(describeMissingInMenu(menu));
             return;
         }
         placementIdx = 0;
@@ -294,19 +315,8 @@ public final class BotAutoCrafter {
     }
 
     private int computeSafeWave(AbstractContainerMenu menu) {
-        Map<Item, Integer> neededPerBatch = new HashMap<>();
-        for (GridPlacement p : placements) {
-            neededPerBatch.merge(p.item(), 1, Integer::sum);
-        }
-        int invStart = requiresTable ? 10 : 9;
-        int invEnd = menu.slots.size();
-        Map<Item, Integer> available = new HashMap<>();
-        for (int s = invStart; s < invEnd; s++) {
-            ItemStack st = menu.getSlot(s).getItem();
-            if (!st.isEmpty()) {
-                available.merge(st.getItem(), st.getCount(), Integer::sum);
-            }
-        }
+        Map<Item, Integer> neededPerBatch = neededPerBatch();
+        Map<Item, Integer> available = countAvailableInMenu(menu);
         int maxByOut = Math.max(1, 64 / Math.max(1, recipe.outputCount()));
         int wave = Math.min(remainingBatches, Math.min(16, maxByOut));
         for (Map.Entry<Item, Integer> e : neededPerBatch.entrySet()) {
@@ -320,7 +330,7 @@ public final class BotAutoCrafter {
     private void tickPlaceSlot() {
         AbstractContainerMenu menu = activeCraftMenu();
         if (menu == null) {
-            transition(State.FAILED);
+            fail("меню крафта закрылось во время раскладки");
             return;
         }
         if (placementIdx >= placements.size()) {
@@ -331,6 +341,8 @@ public final class BotAutoCrafter {
                     cooldown = clickDelayTicks;
                     return;
                 }
+                fail("инвентарь полон, некуда вернуть остаток с курсора");
+                return;
             }
             transition(State.WAIT_RESULT);
             return;
@@ -355,14 +367,14 @@ public final class BotAutoCrafter {
                 cooldown = clickDelayTicks;
                 return;
             }
-            transition(State.FAILED);
+            fail("инвентарь полон, некуда убрать лишний предмет с курсора");
             return;
         }
 
         if (carried.isEmpty()) {
             int srcSlot = findInvMenuSlotForItem(menu, gp.item());
             if (srcSlot < 0) {
-                transition(State.FAILED);
+                fail("не хватает ингредиента для " + outputDisplayName(recipe) + ": " + itemDisplayName(gp.item()));
                 return;
             }
             mc.gameMode.handleContainerInput(menu.containerId, srcSlot, 0, ContainerInput.PICKUP, mc.player);
@@ -378,14 +390,14 @@ public final class BotAutoCrafter {
         placedForSlot++;
         cooldown = clickDelayTicks;
         if (stateTicks > 300) {
-            transition(State.FAILED);
+            fail("таймаут раскладки ингредиентов для " + outputDisplayName(recipe));
         }
     }
 
     private void tickWaitResult() {
         AbstractContainerMenu menu = activeCraftMenu();
         if (menu == null) {
-            transition(State.FAILED);
+            fail("меню крафта закрылось в ожидании результата");
             return;
         }
         ItemStack out = menu.getSlot(0).getItem();
@@ -397,7 +409,7 @@ public final class BotAutoCrafter {
             return;
         }
         if (stateTicks > 30) {
-            transition(State.FAILED);
+            fail("результат крафта не появился для " + outputDisplayName(recipe));
         }
     }
 
@@ -405,16 +417,21 @@ public final class BotAutoCrafter {
         if (stateTicks < 2) return;
         int nowCount = BotInventoryHelper.countItemById(mc.player, recipe.outputItemId());
         int gained = Math.max(0, nowCount - resultCountBefore);
-        int craftedBatches = gained > 0
-                ? Math.max(1, gained / Math.max(1, recipe.outputCount()))
-                : currentWave;
+        if (gained <= 0 && stateTicks < 15) {
+            return;
+        }
+        if (gained <= 0) {
+            fail("не удалось забрать результат крафта " + outputDisplayName(recipe) + " (инвентарь полон?)");
+            return;
+        }
+        int craftedBatches = Math.max(1, gained / Math.max(1, recipe.outputCount()));
         remainingBatches = Math.max(0, remainingBatches - craftedBatches);
         transition(remainingBatches > 0 ? State.CLEAR_GRID : State.CLEANUP);
     }
 
     private void tickCleanup() {
         AbstractContainerMenu menu = activeCraftMenu();
-        if (menu != null) {
+        if (menu != null && stateTicks <= 60) {
             if (!menu.getCarried().isEmpty()) {
                 int empty = findEmptyInvMenuSlot(menu);
                 if (empty >= 0) {
@@ -447,9 +464,17 @@ public final class BotAutoCrafter {
         return p.containerMenu == p.inventoryMenu ? p.inventoryMenu : null;
     }
 
+    private int invStart() {
+        return requiresTable ? 10 : 9;
+    }
+
+    private int invEnd(AbstractContainerMenu menu) {
+        return requiresTable ? menu.slots.size() : Math.min(45, menu.slots.size());
+    }
+
     private int findInvMenuSlotForItem(AbstractContainerMenu menu, Item item) {
-        int start = requiresTable ? 10 : 9;
-        int end = menu.slots.size();
+        int start = invStart();
+        int end = invEnd(menu);
         int best = -1;
         int bestCount = 0;
         for (int s = start; s < end; s++) {
@@ -463,14 +488,87 @@ public final class BotAutoCrafter {
     }
 
     private int findEmptyInvMenuSlot(AbstractContainerMenu menu) {
-        int start = requiresTable ? 10 : 9;
-        int end = menu.slots.size();
+        int start = invStart();
+        int end = invEnd(menu);
         for (int s = start; s < end; s++) {
             if (menu.getSlot(s).getItem().isEmpty()) {
                 return s;
             }
         }
         return -1;
+    }
+
+    private Map<Item, Integer> neededPerBatch() {
+        Map<Item, Integer> needed = new LinkedHashMap<>();
+        for (GridPlacement p : placements) {
+            needed.merge(p.item(), 1, Integer::sum);
+        }
+        return needed;
+    }
+
+    private Map<Item, Integer> countAvailableInMenu(AbstractContainerMenu menu) {
+        int start = invStart();
+        int end = invEnd(menu);
+        Map<Item, Integer> available = new HashMap<>();
+        for (int s = start; s < end; s++) {
+            ItemStack st = menu.getSlot(s).getItem();
+            if (!st.isEmpty()) {
+                available.merge(st.getItem(), st.getCount(), Integer::sum);
+            }
+        }
+        return available;
+    }
+
+    private String checkMissingInPlayerInventory() {
+        if (mc.player == null) return "игрок недоступен";
+        Map<Item, Integer> available = new HashMap<>();
+        var inv = mc.player.getInventory();
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = inv.getItem(i);
+            if (!st.isEmpty()) {
+                available.merge(st.getItem(), st.getCount(), Integer::sum);
+            }
+        }
+        return formatMissingIngredients(available);
+    }
+
+    private String describeMissingInMenu(AbstractContainerMenu menu) {
+        String msg = formatMissingIngredients(countAvailableInMenu(menu));
+        return msg != null ? msg : "не хватает ингредиентов для " + outputDisplayName(recipe);
+    }
+
+    private String formatMissingIngredients(Map<Item, Integer> available) {
+        List<String> missing = new ArrayList<>();
+        for (Map.Entry<Item, Integer> e : neededPerBatch().entrySet()) {
+            int need = e.getValue();
+            int have = available.getOrDefault(e.getKey(), 0);
+            if (have < need) {
+                missing.add(itemDisplayName(e.getKey()) + " (" + have + "/" + need + ")");
+            }
+        }
+        if (missing.isEmpty()) return null;
+        return "не хватает ингредиентов для " + outputDisplayName(recipe) + ": " + String.join(", ", missing);
+    }
+
+    private static String outputDisplayName(VanillaRecipeCatalog.RecipeDef recipe) {
+        if (recipe == null || recipe.outputItemId() == null) return "?";
+        return VanillaRecipeCatalog.get().displayName(recipe.outputItemId());
+    }
+
+    private static String itemDisplayName(Item item) {
+        if (item == null) return "?";
+        String id = BuiltInRegistries.ITEM.getKey(item).toString();
+        return VanillaRecipeCatalog.get().displayName(id);
+    }
+
+    private void fail(String reason) {
+        this.failReason = reason != null ? reason : "";
+        BotDirectWalker.stop();
+        BaritoneBridge.stop();
+        if (mc.player != null && mc.player.containerMenu != mc.player.inventoryMenu) {
+            mc.player.closeContainer();
+        }
+        transition(State.FAILED);
     }
 
     private void transition(State next) {
