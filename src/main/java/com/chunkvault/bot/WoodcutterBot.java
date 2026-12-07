@@ -356,7 +356,7 @@ public final class WoodcutterBot {
 
         if (state != State.FLYING_TO_FOREST && state != State.FLYING_HOME) {
             MaintenanceService.get().tickOffhandTotem(mc, cfg);
-            if (CombatGuard.isCombatPaused(mc, cfg)) {
+            if (state == State.CHOPPING && CombatGuard.isCombatPaused(mc, cfg)) {
                 if (!combatPaused) {
                     combatPaused = true;
                     BotBlockBreaker.stop(mc);
@@ -1851,7 +1851,7 @@ public final class WoodcutterBot {
 
     private BlockPos findNearestSafeLog(ChunkVaultSettings cfg) {
         long now = System.currentTimeMillis();
-        Iterator<Map.Entry<BlockPos, Long>> it = unreachableLogs.entrySet().iterator();
+        Iterator> it = unreachableLogs.entrySet().iterator();
         while (it.hasNext()) {
             if (it.next().getValue() <= now) it.remove();
         }
