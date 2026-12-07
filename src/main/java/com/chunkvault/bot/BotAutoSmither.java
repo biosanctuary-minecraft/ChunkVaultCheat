@@ -4,6 +4,7 @@ import com.chunkvault.autopilot.BaritoneBridge;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.inventory.SmithingMenu;
@@ -11,6 +12,9 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Multiplayer-safe multi-tick Smithing Table helper ({@link SmithingMenu})
@@ -47,6 +51,7 @@ public final class BotAutoSmither {
     private int stateTicks;
     private int openAttempts;
     private boolean pathIssued;
+    private String failReason = "";
 
     public BotAutoSmither(Minecraft mc) {
         this.mc = mc;
@@ -70,6 +75,7 @@ public final class BotAutoSmither {
         stateTicks = 0;
         openAttempts = 0;
         pathIssued = false;
+        failReason = "";
     }
 
     public boolean isFinished() {
@@ -78,6 +84,10 @@ public final class BotAutoSmither {
 
     public State state() {
         return state;
+    }
+
+    public String failReason() {
+        return failReason;
     }
 
     public void start(
@@ -91,7 +101,7 @@ public final class BotAutoSmither {
     ) {
         reset();
         if (mc.player == null || tablePos == null || count <= 0) {
-            state = State.FAILED;
+            fail("некорректные параметры кузнечного стола");
             return;
         }
         this.templateItem = BotInventoryHelper.itemById(templateItemId);
@@ -99,18 +109,29 @@ public final class BotAutoSmither {
         this.additionItem = BotInventoryHelper.itemById(additionItemId);
         this.outputItemId = outputItemId;
         if (this.templateItem == null || this.baseItem == null || this.additionItem == null || this.outputItemId == null) {
-            state = State.FAILED;
+            fail("неизвестный предмет для кузнечного стола");
             return;
         }
         this.remainingCount = count;
         this.tablePos = tablePos.immutable();
         this.clickDelayTicks = Math.max(1, clickDelayTicks);
+
+        // Pre-flight check: verify all 3 inputs exist before walking to the smithing table.
+        List<String> missing = new ArrayList<>();
+        if (countInPlayerInv(this.templateItem) < 1) missing.add(itemDisplayName(this.templateItem));
+        if (countInPlayerInv(this.baseItem) < 1) missing.add(itemDisplayName(this.baseItem));
+        if (countInPlayerInv(this.additionItem) < 1) missing.add(itemDisplayName(this.additionItem));
+        if (!missing.isEmpty()) {
+            fail("не хватает предметов для улучшения: " + String.join(", ", missing));
+            return;
+        }
+
         transition(State.WALK_TO_TABLE);
     }
 
     public State tick() {
         if (mc.player == null || mc.level == null || mc.gameMode == null) {
-            state = State.FAILED;
+            fail("клиент или мир недоступен");
             return state;
         }
         if (state == State.IDLE || isFinished()) return state;
@@ -126,9 +147,9 @@ public final class BotAutoSmither {
             case OPEN_TABLE -> tickOpenTable();
             case WAIT_OPEN -> tickWaitOpen();
             case CLEAR_INPUTS -> tickClearInputs();
-            case PLACE_TEMPLATE -> tickPlaceSingle(SmithingMenu.TEMPLATE_SLOT, templateItem, State.PLACE_BASE);
-            case PLACE_BASE -> tickPlaceSingle(SmithingMenu.BASE_SLOT, baseItem, State.PLACE_ADDITION);
-            case PLACE_ADDITION -> tickPlaceSingle(SmithingMenu.ADDITIONAL_SLOT, additionItem, State.WAIT_RESULT);
+            case PLACE_TEMPLATE -> tickPlaceSingle(SmithingMenu.TEMPLATE_SLOT, templateItem, false, State.PLACE_BASE);
+            case PLACE_BASE -> tickPlaceSingle(SmithingMenu.BASE_SLOT, baseItem, true, State.PLACE_ADDITION);
+            case PLACE_ADDITION -> tickPlaceSingle(SmithingMenu.ADDITIONAL_SLOT, additionItem, false, State.WAIT_RESULT);
             case WAIT_RESULT -> tickWaitResult();
             case TAKE_RESULT -> tickTakeResult();
             case CLOSE -> tickClose();
@@ -166,9 +187,7 @@ public final class BotAutoSmither {
             }
         }
         if (stateTicks > 600) {
-            BotDirectWalker.stop();
-            BaritoneBridge.stop();
-            transition(State.FAILED);
+            fail("не удалось дойти до кузнечного стола");
         }
     }
 
@@ -202,7 +221,7 @@ public final class BotAutoSmither {
             if (openAttempts < 4) {
                 transition(State.OPEN_TABLE);
             } else {
-                transition(State.FAILED);
+                fail("не удалось открыть кузнечный стол");
             }
         }
     }
@@ -212,8 +231,12 @@ public final class BotAutoSmither {
             transition(State.OPEN_TABLE);
             return;
         }
+        if (stateTicks > 60) {
+            fail("не удалось очистить слоты кузнечного стола (инвентарь полон)");
+            return;
+        }
         if (!returnCarried(menu)) {
-            transition(State.FAILED);
+            fail("инвентарь полон, некуда убрать предмет с курсора");
             return;
         }
         if (!menu.getCarried().isEmpty()) return;
@@ -228,14 +251,22 @@ public final class BotAutoSmither {
         transition(remainingCount > 0 ? State.PLACE_TEMPLATE : State.CLOSE);
     }
 
-    private void tickPlaceSingle(int targetSlot, Item item, State nextState) {
+    private void tickPlaceSingle(int targetSlot, Item item, boolean preferUnenchanted, State nextState) {
         if (!(mc.player.containerMenu instanceof SmithingMenu menu)) {
-            transition(State.FAILED);
+            fail("меню кузнечного стола закрылось во время раскладки");
+            return;
+        }
+        if (stateTicks > 100) {
+            fail("таймаут раскладки предмета: " + itemDisplayName(item));
             return;
         }
         ItemStack inSlot = menu.getSlot(targetSlot).getItem();
         if (!inSlot.isEmpty() && inSlot.is(item)) {
-            if (returnCarried(menu) && menu.getCarried().isEmpty()) {
+            if (!returnCarried(menu)) {
+                fail("инвентарь полон, некуда вернуть остаток с курсора");
+                return;
+            }
+            if (menu.getCarried().isEmpty()) {
                 transition(nextState);
             }
             return;
@@ -248,13 +279,15 @@ public final class BotAutoSmither {
 
         ItemStack carried = menu.getCarried();
         if (!carried.isEmpty() && !carried.is(item)) {
-            returnCarried(menu);
+            if (!returnCarried(menu)) {
+                fail("инвентарь полон, некуда убрать лишний предмет с курсора");
+            }
             return;
         }
         if (carried.isEmpty()) {
-            int src = findSmithingInvSlot(menu, item);
+            int src = findSmithingInvSlot(menu, item, preferUnenchanted);
             if (src < 0) {
-                transition(State.FAILED);
+                fail("не хватает предмета в инвентаре: " + itemDisplayName(item));
                 return;
             }
             mc.gameMode.handleContainerInput(menu.containerId, src, 0, ContainerInput.PICKUP, mc.player);
@@ -269,11 +302,11 @@ public final class BotAutoSmither {
 
     private void tickWaitResult() {
         if (!(mc.player.containerMenu instanceof SmithingMenu menu)) {
-            transition(State.FAILED);
+            fail("меню кузнечного стола закрылось в ожидании результата");
             return;
         }
         if (!returnCarried(menu)) {
-            transition(State.FAILED);
+            fail("инвентарь полон, некуда вернуть остаток с курсора");
             return;
         }
         if (!menu.getCarried().isEmpty()) return;
@@ -288,7 +321,7 @@ public final class BotAutoSmither {
             return;
         }
         if (stateTicks > 30) {
-            transition(State.FAILED);
+            fail("результат улучшения не появился на кузнечном столе");
         }
     }
 
@@ -296,13 +329,22 @@ public final class BotAutoSmither {
         if (stateTicks < 2) return;
         int nowCount = BotInventoryHelper.countItemById(mc.player, outputItemId);
         int gained = Math.max(0, nowCount - resultCountBefore);
-        remainingCount = Math.max(0, remainingCount - Math.max(1, gained));
+        if (gained <= 0 && stateTicks < 15) {
+            return;
+        }
+        if (gained <= 0) {
+            fail("не удалось забрать результат улучшения (инвентарь полон?)");
+            return;
+        }
+        remainingCount = Math.max(0, remainingCount - gained);
         transition(remainingCount > 0 ? State.CLEAR_INPUTS : State.CLOSE);
     }
 
     private void tickClose() {
-        if (mc.player.containerMenu instanceof SmithingMenu menu) {
-            returnCarried(menu);
+        if (mc.player.containerMenu instanceof SmithingMenu menu && stateTicks <= 60) {
+            if (returnCarried(menu) && !menu.getCarried().isEmpty()) {
+                return;
+            }
             for (int s = 0; s <= SmithingMenu.ADDITIONAL_SLOT; s++) {
                 if (!menu.getSlot(s).getItem().isEmpty()) {
                     mc.gameMode.handleContainerInput(menu.containerId, s, 0, ContainerInput.QUICK_MOVE, mc.player);
@@ -318,7 +360,20 @@ public final class BotAutoSmither {
     }
 
     private boolean returnCarried(SmithingMenu menu) {
-        if (menu.getCarried().isEmpty()) return true;
+        ItemStack carried = menu.getCarried();
+        if (carried.isEmpty()) return true;
+        // First try merging back into an existing partial stack of the same item.
+        if (carried.isStackable()) {
+            for (int s = 4; s < menu.slots.size(); s++) {
+                ItemStack st = menu.getSlot(s).getItem();
+                if (!st.isEmpty() && ItemStack.isSameItemSameComponents(st, carried)
+                        && st.getCount() < st.getMaxStackSize()) {
+                    mc.gameMode.handleContainerInput(menu.containerId, s, 0, ContainerInput.PICKUP, mc.player);
+                    cooldown = clickDelayTicks;
+                    return true;
+                }
+            }
+        }
         for (int s = 4; s < menu.slots.size(); s++) {
             if (menu.getSlot(s).getItem().isEmpty()) {
                 mc.gameMode.handleContainerInput(menu.containerId, s, 0, ContainerInput.PICKUP, mc.player);
@@ -329,14 +384,45 @@ public final class BotAutoSmither {
         return false;
     }
 
-    private static int findSmithingInvSlot(SmithingMenu menu, Item item) {
+    private static int findSmithingInvSlot(SmithingMenu menu, Item item, boolean preferUnenchanted) {
+        int fallback = -1;
         for (int s = 4; s < menu.slots.size(); s++) {
             ItemStack st = menu.getSlot(s).getItem();
             if (!st.isEmpty() && st.is(item)) {
-                return s;
+                if (!preferUnenchanted || !st.isEnchanted()) {
+                    return s;
+                }
+                if (fallback < 0) fallback = s;
             }
         }
-        return -1;
+        return fallback;
+    }
+
+    private int countInPlayerInv(Item item) {
+        if (mc.player == null || item == null) return 0;
+        var inv = mc.player.getInventory();
+        int total = 0;
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = inv.getItem(i);
+            if (!st.isEmpty() && st.is(item)) total += st.getCount();
+        }
+        return total;
+    }
+
+    private static String itemDisplayName(Item item) {
+        if (item == null) return "?";
+        String id = BuiltInRegistries.ITEM.getKey(item).toString();
+        return VanillaRecipeCatalog.get().displayName(id);
+    }
+
+    private void fail(String reason) {
+        this.failReason = reason != null ? reason : "";
+        BotDirectWalker.stop();
+        BaritoneBridge.stop();
+        if (mc.player != null && mc.player.containerMenu != mc.player.inventoryMenu) {
+            mc.player.closeContainer();
+        }
+        transition(State.FAILED);
     }
 
     private void transition(State next) {
