@@ -10,11 +10,9 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.Item;
-import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.AABB;
@@ -109,10 +107,11 @@ public final class UniversalGatherStrategy implements GatherStrategy {
                 ? Map.of()
                 : StorageService.get().countItemsInBaseStorage(mc.level);
         BaseAreaStore.BaseState base = BaseAreaStore.state();
+        String baseDim = base.baseDimension != null ? base.baseDimension : "minecraft:overworld";
         boolean hasSilk = BotInventoryHelper.hasSilkTouchPickaxe(mc.player);
-        boolean hasTable = findWorkstationPos(mc, base.craftingTables, Blocks.CRAFTING_TABLE) != null;
-        boolean hasFurnace = findWorkstationPos(mc, base.furnaces, Blocks.FURNACE) != null;
-        boolean hasSmithingTable = findWorkstationPos(mc, base.smithingTables, Blocks.SMITHING_TABLE) != null;
+        boolean hasTable = findWorkstationPos(mc, base.craftingTables, Blocks.CRAFTING_TABLE, baseDim) != null;
+        boolean hasFurnace = findWorkstationPos(mc, base.furnaces, Blocks.FURNACE, baseDim) != null;
+        boolean hasSmithingTable = findWorkstationPos(mc, base.smithingTables, Blocks.SMITHING_TABLE, baseDim) != null;
         ResourcePlanner.Capabilities caps = new ResourcePlanner.Capabilities(hasSilk, hasTable, hasFurnace, hasSmithingTable);
 
         plan = ResourcePlanner.plan(targetItemId, targetCount, inv, storage, caps);
@@ -225,15 +224,18 @@ public final class UniversalGatherStrategy implements GatherStrategy {
             case ESCAPE_BASE_ZONE -> tickEscapeBaseZone(mc, cfg, ctx);
             case MINE_STEP -> tickMineStep(mc, cfg, ctx);
             case PLACE_WORKSTATION -> tickPlaceWorkstation(mc, cfg, ctx);
-            case CRAFT_STEP -> tickCraftStep(ctx);
-            case SMELT_STEP -> tickSmeltStep(ctx);
-            case SMITH_STEP -> tickSmithStep(ctx);
+            case CRAFT_STEP -> tickCraftStep(mc, ctx);
+            case SMELT_STEP -> tickSmeltStep(mc, ctx);
+            case SMITH_STEP -> tickSmithStep(mc, ctx);
             case DEPOSIT_STEP -> tickDepositStep(mc);
             default -> {}
         }
 
         if (phase == Phase.DONE) return BotTask.Status.SUCCEEDED;
-        if (phase == Phase.FAILED) return BotTask.Status.FAILED;
+        if (phase == Phase.FAILED) {
+            closeOpenMenu(mc);
+            return BotTask.Status.FAILED;
+        }
         return BotTask.Status.RUNNING;
     }
 
@@ -323,23 +325,24 @@ public final class UniversalGatherStrategy implements GatherStrategy {
                 stateTicks = 0;
                 return;
             }
-            stepIndex++;
-            advanceToNextStep(ctx);
+            failStep(mc, "Не удалось перейти в измерение базы (" + baseDim + ") за ресурсом: "
+                    + VanillaRecipeCatalog.get().displayName(fetch.itemId()));
             return;
         }
 
         Item target = BotInventoryHelper.itemById(fetch.itemId());
         if (target == null) {
-            stepIndex++;
-            advanceToNextStep(ctx);
+            failStep(mc, "Неизвестный предмет для забора со склада: " + fetch.itemId());
             return;
         }
 
+        // maxDistance = 0 (unlimited within base zones) so chests are still found
+        // when exiting a Nether portal > 256 blocks away from the base.
         List<BlockPos> chests = StorageService.get().findBaseStorageChests(
-                mc, s -> !s.isEmpty() && s.is(target), 256);
+                mc, s -> !s.isEmpty() && s.is(target), 0);
         if (chests.isEmpty()) {
-            stepIndex++;
-            advanceToNextStep(ctx);
+            failStep(mc, "На складе базы не найден сундук с предметом: "
+                    + VanillaRecipeCatalog.get().displayName(fetch.itemId()) + " (нужно " + fetch.count() + ")");
             return;
         }
 
@@ -401,7 +404,8 @@ public final class UniversalGatherStrategy implements GatherStrategy {
                 stateTicks = 0;
                 return;
             }
-            phase = Phase.FAILED;
+            failStep(mc, "Не удалось перейти в измерение базы для установки: "
+                    + VanillaRecipeCatalog.get().displayName(place.blockItemId()));
             return;
         }
 
@@ -426,9 +430,9 @@ public final class UniversalGatherStrategy implements GatherStrategy {
 
     private void beginCraftStep(Minecraft mc, ChunkVaultSettings cfg, BotContext ctx, ResourcePlanner.CraftItem craft) {
         BaseAreaStore.BaseState base = BaseAreaStore.state();
+        String baseDim = base.baseDimension != null ? base.baseDimension : "minecraft:overworld";
         BlockPos tablePos = null;
         if (craft.requiresTable()) {
-            String baseDim = base.baseDimension != null ? base.baseDimension : "minecraft:overworld";
             String curDim = mc.level.dimension().identifier().toString();
             if (!curDim.equals(baseDim)) {
                 if (ctx.travel().startPortalTransit(mc, baseDim, null)) {
@@ -437,12 +441,13 @@ public final class UniversalGatherStrategy implements GatherStrategy {
                     stateTicks = 0;
                     return;
                 }
-                phase = Phase.FAILED;
+                failStep(mc, "Не удалось перейти в измерение базы к верстаку");
                 return;
             }
-            tablePos = findWorkstationPos(mc, base.craftingTables, Blocks.CRAFTING_TABLE);
+            tablePos = findWorkstationPos(mc, base.craftingTables, Blocks.CRAFTING_TABLE, baseDim);
             if (tablePos == null) {
-                phase = Phase.FAILED;
+                failStep(mc, "Не найден верстак на базе для крафта "
+                        + VanillaRecipeCatalog.get().displayName(craft.recipe().outputItemId()));
                 return;
             }
             if (TravelService.chooseTravelMode(mc, cfg, tablePos, false) == TravelService.TravelMode.ELYTRA_FLIGHT
@@ -456,6 +461,12 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         }
 
         crafter.start(craft.recipe(), craft.batches(), craft.requiresTable(), craft.slotItemIds(), tablePos, cfg.botChestClickDelay());
+        if (crafter.state() == BotAutoCrafter.State.FAILED) {
+            String reason = crafter.failReason();
+            crafter.reset();
+            failStep(mc, "Ошибка крафта: " + (reason.isEmpty() ? VanillaRecipeCatalog.get().displayName(craft.recipe().outputItemId()) : reason));
+            return;
+        }
         phase = Phase.CRAFT_STEP;
         stateTicks = 0;
     }
@@ -471,12 +482,12 @@ public final class UniversalGatherStrategy implements GatherStrategy {
                 stateTicks = 0;
                 return;
             }
-            phase = Phase.FAILED;
+            failStep(mc, "Не удалось перейти в измерение базы к печи");
             return;
         }
-        BlockPos furnacePos = findWorkstationPos(mc, base.furnaces, Blocks.FURNACE);
+        BlockPos furnacePos = findWorkstationPos(mc, base.furnaces, Blocks.FURNACE, baseDim);
         if (furnacePos == null) {
-            phase = Phase.FAILED;
+            failStep(mc, "Не найдена печь на базе");
             return;
         }
         if (TravelService.chooseTravelMode(mc, cfg, furnacePos, false) == TravelService.TravelMode.ELYTRA_FLIGHT
@@ -505,12 +516,12 @@ public final class UniversalGatherStrategy implements GatherStrategy {
                 stateTicks = 0;
                 return;
             }
-            phase = Phase.FAILED;
+            failStep(mc, "Не удалось перейти в измерение базы к кузнечному столу");
             return;
         }
-        BlockPos smithingPos = findWorkstationPos(mc, base.smithingTables, Blocks.SMITHING_TABLE);
+        BlockPos smithingPos = findWorkstationPos(mc, base.smithingTables, Blocks.SMITHING_TABLE, baseDim);
         if (smithingPos == null) {
-            phase = Phase.FAILED;
+            failStep(mc, "Не найден кузнечный стол на базе");
             return;
         }
         if (TravelService.chooseTravelMode(mc, cfg, smithingPos, false) == TravelService.TravelMode.ELYTRA_FLIGHT
@@ -581,6 +592,14 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         phase = Phase.DONE;
     }
 
+    private void failStep(Minecraft mc, String message) {
+        closeOpenMenu(mc);
+        if (message != null && !message.isEmpty()) {
+            chat(mc, "§c[ChunkVault] " + message);
+        }
+        phase = Phase.FAILED;
+    }
+
     // --- Step Tickers ---
 
     private void tickTransitDim(Minecraft mc, BotContext ctx) {
@@ -641,11 +660,23 @@ public final class UniversalGatherStrategy implements GatherStrategy {
     }
 
     private void tickFetchStep(Minecraft mc, ChunkVaultSettings cfg, BotContext ctx) {
-        fetcher.tick();
-        if (fetcher.isFinished()) {
-            stepIndex++;
-            advanceToNextStep(ctx);
+        BotStorageFetcher.State st = fetcher.tick();
+        if (!fetcher.isFinished()) return;
+
+        if (currentStep() instanceof ResourcePlanner.FetchFromBase fetch) {
+            int taken = fetcher.getTakenCount();
+            if (st != BotStorageFetcher.State.DONE || taken < fetch.count()) {
+                String itemName = VanillaRecipeCatalog.get().displayName(fetch.itemId());
+                String reason = fetcher.failReason();
+                String details = (reason != null && !reason.isEmpty()) ? " — " + reason : "";
+                fetcher.reset();
+                failStep(mc, "Не удалось забрать со склада: " + itemName
+                        + " (взято " + taken + "/" + fetch.count() + ")" + details);
+                return;
+            }
         }
+        stepIndex++;
+        advanceToNextStep(ctx);
     }
 
     private void tickEscapeBaseZone(Minecraft mc, ChunkVaultSettings cfg, BotContext ctx) {
@@ -704,7 +735,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
                 if (b != null) blocks.add(b);
             }
             if (blocks.isEmpty()) {
-                phase = Phase.FAILED;
+                failStep(mc, "Не найдены блоки для добычи: " + VanillaRecipeCatalog.get().displayName(mine.itemId()));
                 return;
             }
             BaritoneBridge.saveAndApplyAllowBreak(true);
@@ -715,7 +746,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
                 mineIdleTicks = 0;
             } else {
                 BaritoneBridge.restoreAllMiningSettings();
-                phase = Phase.FAILED;
+                failStep(mc, "Baritone не смог запустить добычу: " + VanillaRecipeCatalog.get().displayName(mine.itemId()));
             }
             return;
         }
@@ -773,14 +804,16 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         if (pendingPlacePos == null) {
             pendingPlacePos = findPlacementSpotNearPlayer(mc.level, mc.player);
             if (pendingPlacePos == null) {
-                phase = Phase.FAILED;
+                failStep(mc, "Нет свободного места для установки: "
+                        + VanillaRecipeCatalog.get().displayName(place.blockItemId()));
                 return;
             }
         }
 
         int itemSlot = BotInventoryHelper.findItemSlotById(mc.player, place.blockItemId());
         if (itemSlot < 0) {
-            phase = Phase.FAILED;
+            failStep(mc, "В инвентаре нет блока для установки: "
+                    + VanillaRecipeCatalog.get().displayName(place.blockItemId()));
             return;
         }
         int hotbar = itemSlot < 9 ? itemSlot : BotInventoryHelper.findSpareHotbarSlot(mc.player.getInventory());
@@ -802,37 +835,42 @@ public final class UniversalGatherStrategy implements GatherStrategy {
             placeAttempts++;
         }
         if (placeAttempts > 6 || placeTicks > 100) {
-            phase = Phase.FAILED;
+            failStep(mc, "Не удалось установить блок: "
+                    + VanillaRecipeCatalog.get().displayName(place.blockItemId()));
         }
     }
 
-    private void tickCraftStep(BotContext ctx) {
+    private void tickCraftStep(Minecraft mc, BotContext ctx) {
         BotAutoCrafter.State st = crafter.tick();
         if (!crafter.isFinished()) return;
         if (st == BotAutoCrafter.State.FAILED) {
-            phase = Phase.FAILED;
+            String reason = crafter.failReason();
+            crafter.reset();
+            failStep(mc, "Ошибка крафта: " + (reason.isEmpty() ? "неизвестная причина" : reason));
             return;
         }
         stepIndex++;
         advanceToNextStep(ctx);
     }
 
-    private void tickSmeltStep(BotContext ctx) {
+    private void tickSmeltStep(Minecraft mc, BotContext ctx) {
         BotAutoSmelter.State st = smelter.tick();
         if (!smelter.isFinished()) return;
         if (st == BotAutoSmelter.State.FAILED) {
-            phase = Phase.FAILED;
+            smelter.reset();
+            failStep(mc, "Ошибка переплавки в печи");
             return;
         }
         stepIndex++;
         advanceToNextStep(ctx);
     }
 
-    private void tickSmithStep(BotContext ctx) {
+    private void tickSmithStep(Minecraft mc, BotContext ctx) {
         BotAutoSmither.State st = smither.tick();
         if (!smither.isFinished()) return;
         if (st == BotAutoSmither.State.FAILED) {
-            phase = Phase.FAILED;
+            smither.reset();
+            failStep(mc, "Ошибка улучшения на кузнечном столе");
             return;
         }
         stepIndex++;
@@ -843,7 +881,8 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         BotChestDepositor.State st = depositor.tick();
         if (!depositor.isFinished()) return;
         if (st == BotChestDepositor.State.FAILED) {
-            phase = Phase.FAILED;
+            depositor.reset();
+            failStep(mc, "Не удалось сложить результат в сундук склада");
             return;
         }
         finishDone(mc);
@@ -874,8 +913,15 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         BotDirectWalker.stop();
         BaritoneBridge.stop();
         BaritoneBridge.restoreAllMiningSettings();
+        closeOpenMenu(mc);
         if (mc != null) {
             TravelService.get().resetPortalTransit();
+        }
+    }
+
+    private static void closeOpenMenu(Minecraft mc) {
+        if (mc != null && mc.player != null && mc.player.containerMenu != mc.player.inventoryMenu) {
+            mc.player.closeContainer();
         }
     }
 
@@ -905,15 +951,22 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         }
     }
 
-    private static BlockPos findWorkstationPos(Minecraft mc, List<BlockPos> saved, Block expectedBlock) {
+    private static BlockPos findWorkstationPos(Minecraft mc, List<BlockPos> saved, Block expectedBlock, String baseDim) {
         if (mc == null || mc.level == null || mc.player == null) return null;
+        String curDim = mc.level.dimension().identifier().toString();
+        String effectiveBaseDim = baseDim != null ? baseDim : "minecraft:overworld";
+        boolean inBaseDim = curDim.equals(effectiveBaseDim);
         if (saved != null) {
             for (BlockPos p : saved) {
                 if (p == null) continue;
-                if (!mc.level.isLoaded(p) || mc.level.getBlockState(p).is(expectedBlock)) {
+                // Do not validate Overworld workstation coordinates against Nether/End chunks.
+                if (!inBaseDim || !mc.level.isLoaded(p) || mc.level.getBlockState(p).is(expectedBlock)) {
                     return p;
                 }
             }
+        }
+        if (!inBaseDim) {
+            return null;
         }
         return findNearbyBlock(mc.level, mc.player.blockPosition(), expectedBlock, 20);
     }
