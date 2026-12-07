@@ -7,7 +7,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -217,6 +216,12 @@ public final class ResourcePlanner {
         }
 
         try {
+            // Smithing templates: never consume the last seed copy.
+            // If total stock (inv + base) <= needed, duplicate first so at least 1 seed always remains.
+            if (itemId.endsWith("_smithing_template")) {
+                return resolveSmithingTemplate(itemId, needed, ctx, depth, allowConsumeExisting);
+            }
+
             int remaining = needed;
             if (allowConsumeExisting) {
                 int inInv = ctx.inv.getOrDefault(itemId, 0);
@@ -239,11 +244,6 @@ public final class ResourcePlanner {
 
             if (remaining <= 0) {
                 return true;
-            }
-
-            // Smithing templates cannot be crafted from scratch, only duplicated from >= 1 existing seed
-            if (itemId.endsWith("_smithing_template")) {
-                return duplicateSmithingTemplate(itemId, remaining, ctx, depth + 1);
             }
 
             // 1. Direct raw gathering (with Silk Touch check already applied inside rawSourceFor)
@@ -316,6 +316,56 @@ public final class ResourcePlanner {
         } finally {
             ctx.visiting.remove(itemId);
         }
+    }
+
+    private static boolean resolveSmithingTemplate(
+            String templateId,
+            int needed,
+            PlanContext ctx,
+            int depth,
+            boolean allowConsumeExisting
+    ) {
+        int inInv = allowConsumeExisting ? ctx.inv.getOrDefault(templateId, 0) : 0;
+        int inBase = allowConsumeExisting ? ctx.base.getOrDefault(templateId, 0) : 0;
+        int totalAvailable = inInv + inBase;
+
+        // If we have strictly more than needed, consume without touching the last reserve copy.
+        if (totalAvailable >= needed + 1) {
+            int remaining = needed;
+            if (inInv > 0) {
+                int used = Math.min(inInv, remaining);
+                ctx.inv.put(templateId, inInv - used);
+                remaining -= used;
+            }
+            if (remaining > 0 && inBase > 0) {
+                int taken = Math.min(inBase, remaining);
+                ctx.base.put(templateId, inBase - taken);
+                ctx.steps.add(new FetchFromBase(templateId, taken));
+                ctx.cost += taken * 0.5;
+            }
+            return true;
+        }
+
+        // Cannot duplicate without at least 1 seed template.
+        if (!ctx.seedTemplates.contains(templateId) || totalAvailable <= 0) {
+            ctx.unobtainable.add(templateId);
+            return false;
+        }
+
+        // Pull all available base copies into inventory so the seed is physically present for crafting.
+        if (inBase > 0) {
+            ctx.base.put(templateId, 0);
+            ctx.steps.add(new FetchFromBase(templateId, inBase));
+            ctx.cost += inBase * 0.5;
+        }
+
+        // Duplicate enough times so that after spending `needed`, 1 seed copy remains in inventory.
+        int extraNeeded = (needed + 1) - totalAvailable;
+        if (!duplicateSmithingTemplate(templateId, extraNeeded, ctx, depth + 1)) {
+            return false;
+        }
+        ctx.inv.put(templateId, 1);
+        return true;
     }
 
     private static boolean applyRecipe(
@@ -601,7 +651,7 @@ public final class ResourcePlanner {
         List<MineResource> sortedMines = new ArrayList<>(mines.values());
         sortedMines.sort(Comparator.comparingInt(m -> dimOrder(m.dimension())));
 
-        // Ensure template duplications always happen before any SmithItem consumes the seed template
+        // Ensure template duplications run after required workstations/smelts and strictly before any SmithItem
         List<PlanStep> templateDups = new ArrayList<>();
         List<PlanStep> normalExec = new ArrayList<>();
         for (PlanStep s : execution) {
@@ -612,10 +662,10 @@ public final class ResourcePlanner {
             }
         }
         if (!templateDups.isEmpty()) {
-            int insertIdx = 0;
+            int insertIdx = normalExec.size();
             for (int i = 0; i < normalExec.size(); i++) {
-                if (normalExec.get(i) instanceof PlaceWorkstation p && "minecraft:crafting_table".equals(p.blockItemId())) {
-                    insertIdx = i + 1;
+                if (normalExec.get(i) instanceof SmithItem) {
+                    insertIdx = i;
                     break;
                 }
             }
