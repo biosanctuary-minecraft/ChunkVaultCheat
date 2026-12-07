@@ -189,6 +189,16 @@ public class BotScreen extends Screen {
                             0xFF1F9D53,
                             () -> Minecraft.getInstance().setScreenAndShow(new GatherCatalogScreen(this))
                     ));
+                    rows.add(new CycleRow(
+                            "Склад базы",
+                            "AUTO — брать со склада | ASK — спрашивать | OFF — добывать с нуля",
+                            s::botBaseStorageMode,
+                            () -> {
+                                String cur = s.botBaseStorageMode();
+                                s.setBotBaseStorageMode("AUTO".equals(cur) ? "ASK" : ("ASK".equals(cur) ? "OFF" : "AUTO"));
+                            },
+                            0xFF28557A
+                    ));
                     List<GatherRequest> q = GathererBot.get().queue();
                     rows.add(new DoubleActionRow(
                             Lang.s("bot.gather.queue", q.size()),
@@ -518,8 +528,8 @@ public class BotScreen extends Screen {
                             Lang.s("bot.builder.actions"),
                             bld.lastError().isEmpty()
                                     ? (bld.totalMissing() == 0 && bld.totalNeeded() > 0
-                                            ? Lang.s("bot.builder.all_ok")
-                                            : Lang.s("bot.builder.actions.desc"))
+                                    ? Lang.s("bot.builder.all_ok")
+                                    : Lang.s("bot.builder.actions.desc"))
                                     : bld.lastError(),
                             Lang.s("bot.builder.gather_missing"), 0xFF1F7A4D,
                             () -> {
