@@ -199,6 +199,7 @@ public final class ChunkVaultSettings {
     private volatile boolean botAskIfNoTotems = true;
     private volatile boolean botPauseForCombat = true;
     private volatile double botCombatPauseRange = 4.8;
+    private volatile String botBaseStorageMode = "AUTO";
     private final EnumSet<ContainerCategory> enabledContainers = EnumSet.allOf(ContainerCategory.class);
     private final EnumSet<MinimapHudItem> enabledHudItems = defaultHudItems();
 
@@ -1154,6 +1155,19 @@ public final class ChunkVaultSettings {
         save();
     }
 
+    public String botBaseStorageMode() {
+        return botBaseStorageMode;
+    }
+
+    public void setBotBaseStorageMode(String mode) {
+        if ("ASK".equals(mode) || "OFF".equals(mode)) {
+            this.botBaseStorageMode = mode;
+        } else {
+            this.botBaseStorageMode = "AUTO";
+        }
+        save();
+    }
+
     public void resetMinimapLayout() {
         this.minimapX = 0.0;
         this.minimapY = 0.0;
@@ -1317,6 +1331,8 @@ public final class ChunkVaultSettings {
             botAskIfNoTotems = Boolean.parseBoolean(p.getProperty("botAskIfNoTotems", "true"));
             botPauseForCombat = Boolean.parseBoolean(p.getProperty("botPauseForCombat", "true"));
             botCombatPauseRange = Math.max(3.0, Math.min(8.0, Double.parseDouble(p.getProperty("botCombatPauseRange", "4.8"))));
+            String bsm = p.getProperty("botBaseStorageMode", "AUTO");
+            botBaseStorageMode = ("ASK".equals(bsm) || "OFF".equals(bsm)) ? bsm : "AUTO";
             enabledContainers.clear();
             for (ContainerCategory c : ContainerCategory.values()) {
                 if (Boolean.parseBoolean(p.getProperty("container." + c.key(), "true"))) {
@@ -1428,6 +1444,7 @@ public final class ChunkVaultSettings {
         p.setProperty("botAskIfNoTotems", Boolean.toString(botAskIfNoTotems));
         p.setProperty("botPauseForCombat", Boolean.toString(botPauseForCombat));
         p.setProperty("botCombatPauseRange", Double.toString(botCombatPauseRange));
+        p.setProperty("botBaseStorageMode", botBaseStorageMode);
         for (ContainerCategory c : ContainerCategory.values()) {
             p.setProperty("container." + c.key(), Boolean.toString(enabledContainers.contains(c)));
         }
