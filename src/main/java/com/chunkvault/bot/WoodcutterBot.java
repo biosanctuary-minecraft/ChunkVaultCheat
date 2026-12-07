@@ -30,7 +30,6 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -1851,10 +1850,7 @@ public final class WoodcutterBot {
 
     private BlockPos findNearestSafeLog(ChunkVaultSettings cfg) {
         long now = System.currentTimeMillis();
-        Iterator> it = unreachableLogs.entrySet().iterator();
-        while (it.hasNext()) {
-            if (it.next().getValue() <= now) it.remove();
-        }
+        unreachableLogs.entrySet().removeIf(e -> e.getValue() <= now);
 
         BlockPos playerPos = mc.player.blockPosition();
         int r = cfg.botScanRadius();
