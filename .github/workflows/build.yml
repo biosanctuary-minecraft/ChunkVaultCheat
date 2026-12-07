@@ -2,7 +2,7 @@ name: Build ChunkVault
 
 on:
   push:
-    branches: [ "stable" ]
+    branches: [ "3.0" ]
   pull_request:
   workflow_dispatch:
 
