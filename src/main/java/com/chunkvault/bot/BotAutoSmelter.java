@@ -4,6 +4,7 @@ import com.chunkvault.autopilot.BaritoneBridge;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.inventory.AbstractFurnaceMenu;
 import net.minecraft.world.inventory.ContainerInput;
@@ -47,6 +48,7 @@ public final class BotAutoSmelter {
     private int openAttempts;
     private int idleSmeltTicks;
     private boolean pathIssued;
+    private String failReason = "";
 
     public BotAutoSmelter(Minecraft mc) {
         this.mc = mc;
@@ -73,6 +75,7 @@ public final class BotAutoSmelter {
         openAttempts = 0;
         idleSmeltTicks = 0;
         pathIssued = false;
+        failReason = "";
     }
 
     public boolean isFinished() {
@@ -81,6 +84,10 @@ public final class BotAutoSmelter {
 
     public State state() {
         return state;
+    }
+
+    public String failReason() {
+        return failReason;
     }
 
     public int producedCount() {
@@ -99,13 +106,13 @@ public final class BotAutoSmelter {
     ) {
         reset();
         if (mc.player == null || furnacePos == null || inputItemId == null || outputItemId == null || targetCount <= 0) {
-            state = State.FAILED;
+            fail("некорректные параметры переплавки");
             return;
         }
         this.inputItem = BotInventoryHelper.itemById(inputItemId);
         this.fuelItem = BotInventoryHelper.itemById(fuelItemId != null ? fuelItemId : "minecraft:coal");
         if (this.inputItem == null || this.fuelItem == null) {
-            state = State.FAILED;
+            fail("неизвестный предмет для печи");
             return;
         }
         this.inputItemId = inputItemId;
@@ -121,7 +128,7 @@ public final class BotAutoSmelter {
 
     public State tick() {
         if (mc.player == null || mc.level == null || mc.gameMode == null) {
-            state = State.FAILED;
+            fail("клиент или мир недоступен");
             return state;
         }
         if (state == State.IDLE || isFinished()) return state;
@@ -174,9 +181,7 @@ public final class BotAutoSmelter {
             }
         }
         if (stateTicks > 600) {
-            BotDirectWalker.stop();
-            BaritoneBridge.stop();
-            transition(State.FAILED);
+            fail("не удалось дойти до печи");
         }
     }
 
@@ -210,7 +215,7 @@ public final class BotAutoSmelter {
             if (openAttempts < 4) {
                 transition(State.OPEN_FURNACE);
             } else {
-                transition(State.FAILED);
+                fail("не удалось открыть печь");
             }
         }
     }
@@ -218,6 +223,11 @@ public final class BotAutoSmelter {
     private void tickLoadInput() {
         if (!(mc.player.containerMenu instanceof AbstractFurnaceMenu menu)) {
             transition(State.OPEN_FURNACE);
+            return;
+        }
+        if (stateTicks > 120) {
+            returnCarried(menu);
+            transition(State.LOAD_FUEL);
             return;
         }
         ItemStack inSlot = menu.getSlot(AbstractFurnaceMenu.INGREDIENT_SLOT).getItem();
@@ -229,22 +239,33 @@ public final class BotAutoSmelter {
             return;
         }
         if (inSlot.getCount() >= desiredInFurnace) {
-            returnCarried(menu);
-            transition(State.LOAD_FUEL);
+            if (!returnCarried(menu)) {
+                fail("инвентарь полон, некуда вернуть остаток с курсора");
+                return;
+            }
+            if (menu.getCarried().isEmpty()) {
+                transition(State.LOAD_FUEL);
+            }
             return;
         }
 
         int need = desiredInFurnace - inSlot.getCount();
         ItemStack carried = menu.getCarried();
         if (!carried.isEmpty() && !carried.is(inputItem)) {
-            returnCarried(menu);
+            if (!returnCarried(menu)) {
+                fail("инвентарь полон, некуда убрать лишний предмет с курсора");
+            }
             return;
         }
         if (carried.isEmpty()) {
             int src = findFurnaceInvSlot(menu, inputItem);
             if (src < 0) {
                 if (inSlot.isEmpty() && !menu.isLit() && menu.getSlot(AbstractFurnaceMenu.RESULT_SLOT).getItem().isEmpty()) {
-                    transition(producedCount() >= targetCount ? State.CLOSE : State.FAILED);
+                    if (producedCount() >= targetCount) {
+                        transition(State.CLOSE);
+                    } else {
+                        fail("не хватает сырья для печи: " + itemDisplayName(inputItem));
+                    }
                 } else {
                     transition(State.LOAD_FUEL);
                 }
@@ -262,15 +283,17 @@ public final class BotAutoSmelter {
                     ContainerInput.PICKUP, mc.player);
         }
         cooldown = clickDelayTicks;
-        if (stateTicks > 200) {
-            returnCarried(menu);
-            transition(State.LOAD_FUEL);
-        }
     }
 
     private void tickLoadFuel() {
         if (!(mc.player.containerMenu instanceof AbstractFurnaceMenu menu)) {
             transition(State.OPEN_FURNACE);
+            return;
+        }
+        if (stateTicks > 120) {
+            returnCarried(menu);
+            idleSmeltTicks = 0;
+            transition(State.WAIT_SMELT);
             return;
         }
         ItemStack fuelSlot = menu.getSlot(AbstractFurnaceMenu.FUEL_SLOT).getItem();
@@ -284,21 +307,29 @@ public final class BotAutoSmelter {
         int neededFuelTotal = Math.max(1, (remainingToSmelt + 7) / 8);
         int wantInSlot = Math.min(fuelTargetCount, neededFuelTotal);
         if (fuelSlot.getCount() >= wantInSlot || (menu.isLit() && remainingToSmelt <= 8)) {
-            returnCarried(menu);
-            idleSmeltTicks = 0;
-            transition(State.WAIT_SMELT);
+            if (!returnCarried(menu)) {
+                fail("инвентарь полон, некуда вернуть остаток топлива с курсора");
+                return;
+            }
+            if (menu.getCarried().isEmpty()) {
+                idleSmeltTicks = 0;
+                transition(State.WAIT_SMELT);
+            }
             return;
         }
 
         int need = wantInSlot - fuelSlot.getCount();
         ItemStack carried = menu.getCarried();
         if (!carried.isEmpty() && !carried.is(fuelItem)) {
-            returnCarried(menu);
+            if (!returnCarried(menu)) {
+                fail("инвентарь полон, некуда убрать лишний предмет с курсора");
+            }
             return;
         }
         if (carried.isEmpty()) {
             int src = findFurnaceInvSlot(menu, fuelItem);
             if (src < 0) {
+                idleSmeltTicks = 0;
                 transition(State.WAIT_SMELT);
                 return;
             }
@@ -325,7 +356,12 @@ public final class BotAutoSmelter {
             }
             return;
         }
-        returnCarried(menu);
+        if (!menu.getCarried().isEmpty()) {
+            if (!returnCarried(menu)) {
+                fail("инвентарь полон, некуда убрать предмет с курсора");
+            }
+            return;
+        }
         ItemStack result = menu.getSlot(AbstractFurnaceMenu.RESULT_SLOT).getItem();
         if (!result.isEmpty()) {
             mc.gameMode.handleContainerInput(menu.containerId, AbstractFurnaceMenu.RESULT_SLOT, 0,
@@ -341,23 +377,33 @@ public final class BotAutoSmelter {
         }
 
         ItemStack inSlot = menu.getSlot(AbstractFurnaceMenu.INGREDIENT_SLOT).getItem();
+        ItemStack fuelSlot = menu.getSlot(AbstractFurnaceMenu.FUEL_SLOT).getItem();
         if (inSlot.isEmpty() && !menu.isLit() && BotInventoryHelper.countItemById(mc.player, inputItemId) > 0) {
             transition(State.LOAD_INPUT);
             return;
         }
-        if (inSlot.isEmpty() && !menu.isLit()) {
+        if (!menu.isLit() && fuelSlot.isEmpty() && BotInventoryHelper.countItemById(mc.player, fuelItemId) > 0) {
+            transition(State.LOAD_FUEL);
+            return;
+        }
+        // Furnace is not burning and cannot progress (either no input or no fuel left).
+        if (!menu.isLit() && (inSlot.isEmpty() || fuelSlot.isEmpty())) {
             idleSmeltTicks++;
             if (idleSmeltTicks > 40) {
+                if (inSlot.isEmpty()) {
+                    failReason = "закончилось сырьё (" + itemDisplayName(inputItem) + "), переплавлено "
+                            + producedCount() + "/" + targetCount;
+                } else {
+                    failReason = "закончилось топливо (" + itemDisplayName(fuelItem) + "), переплавлено "
+                            + producedCount() + "/" + targetCount;
+                }
                 transition(State.CLOSE);
             }
             return;
         }
-        if (!menu.isLit() && menu.getSlot(AbstractFurnaceMenu.FUEL_SLOT).getItem().isEmpty()
-                && BotInventoryHelper.countItemById(mc.player, fuelItemId) > 0) {
-            transition(State.LOAD_FUEL);
-            return;
-        }
+        idleSmeltTicks = 0;
         if (stateTicks > 24000) {
+            failReason = "таймаут переплавки (" + producedCount() + "/" + targetCount + ")";
             transition(State.CLOSE);
         }
     }
@@ -366,18 +412,39 @@ public final class BotAutoSmelter {
         if (mc.player.containerMenu != mc.player.inventoryMenu) {
             mc.player.closeContainer();
         }
-        transition(producedCount() > 0 ? State.DONE : State.FAILED);
+        if (producedCount() >= targetCount) {
+            failReason = "";
+            transition(State.DONE);
+        } else {
+            if (failReason.isEmpty()) {
+                failReason = "переплавлено недостаточно (" + producedCount() + "/" + targetCount + ")";
+            }
+            transition(State.FAILED);
+        }
     }
 
-    private void returnCarried(AbstractFurnaceMenu menu) {
-        if (menu.getCarried().isEmpty()) return;
+    private boolean returnCarried(AbstractFurnaceMenu menu) {
+        ItemStack carried = menu.getCarried();
+        if (carried.isEmpty()) return true;
+        if (carried.isStackable()) {
+            for (int s = 3; s < menu.slots.size(); s++) {
+                ItemStack st = menu.getSlot(s).getItem();
+                if (!st.isEmpty() && ItemStack.isSameItemSameComponents(st, carried)
+                        && st.getCount() < st.getMaxStackSize()) {
+                    mc.gameMode.handleContainerInput(menu.containerId, s, 0, ContainerInput.PICKUP, mc.player);
+                    cooldown = clickDelayTicks;
+                    return true;
+                }
+            }
+        }
         for (int s = 3; s < menu.slots.size(); s++) {
             if (menu.getSlot(s).getItem().isEmpty()) {
                 mc.gameMode.handleContainerInput(menu.containerId, s, 0, ContainerInput.PICKUP, mc.player);
                 cooldown = clickDelayTicks;
-                return;
+                return true;
             }
         }
+        return false;
     }
 
     private static int findFurnaceInvSlot(AbstractFurnaceMenu menu, Item item) {
@@ -388,6 +455,22 @@ public final class BotAutoSmelter {
             }
         }
         return -1;
+    }
+
+    private static String itemDisplayName(Item item) {
+        if (item == null) return "?";
+        String id = BuiltInRegistries.ITEM.getKey(item).toString();
+        return VanillaRecipeCatalog.get().displayName(id);
+    }
+
+    private void fail(String reason) {
+        this.failReason = reason != null ? reason : "";
+        BotDirectWalker.stop();
+        BaritoneBridge.stop();
+        if (mc.player != null && mc.player.containerMenu != mc.player.inventoryMenu) {
+            mc.player.closeContainer();
+        }
+        transition(State.FAILED);
     }
 
     private void transition(State next) {
