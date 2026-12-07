@@ -17,7 +17,7 @@ import java.util.List;
 import java.util.function.Predicate;
 
 /**
- * Walks to candidate storage chests and pulls matching items (e.g. Elytra, rockets).
+ * Walks to candidate storage chests and pulls matching items (e.g. Elytra, rockets, crafting ingredients).
  */
 public final class BotStorageFetcher {
     public enum State {
@@ -51,6 +51,7 @@ public final class BotStorageFetcher {
     private BlockPos lastWalkPos;
     private int openAttempts;
     private final List<BlockPos> failedChests = new ArrayList<>();
+    private String failReason = "";
 
     public BotStorageFetcher(Minecraft mc) {
         this.mc = mc;
@@ -59,6 +60,7 @@ public final class BotStorageFetcher {
     public void start(List<BlockPos> candidateChests, Predicate<ItemStack> itemMatcher, int desiredCount, int clickDelayTicks) {
         reset();
         if (mc.player == null || candidateChests == null || candidateChests.isEmpty()) {
+            failReason = "нет сундуков-кандидатов";
             state = State.NOT_FOUND;
             return;
         }
@@ -75,6 +77,7 @@ public final class BotStorageFetcher {
         if (mc.player != null && mc.player.containerMenu != mc.player.inventoryMenu) {
             mc.player.closeContainer();
         }
+        BaritoneBridge.stop();
         chests.clear();
         state = State.IDLE;
         chestIndex = 0;
@@ -89,10 +92,23 @@ public final class BotStorageFetcher {
         lastWalkPos = null;
         openAttempts = 0;
         failedChests.clear();
+        failReason = "";
     }
 
     public List<BlockPos> getFailedChests() {
         return List.copyOf(failedChests);
+    }
+
+    public State state() {
+        return state;
+    }
+
+    public int getDesiredCount() {
+        return desiredCount;
+    }
+
+    public String failReason() {
+        return failReason;
     }
 
     private boolean isValidLoadedContainer(BlockPos pos) {
@@ -104,12 +120,17 @@ public final class BotStorageFetcher {
         return Math.max(0, countMatchingInPlayer() - initialCount);
     }
 
+    public boolean isFulfilled() {
+        return getTakenCount() >= desiredCount;
+    }
+
     public boolean isFinished() {
         return state == State.DONE || state == State.NOT_FOUND || state == State.FAILED;
     }
 
     public State tick() {
         if (mc.player == null || mc.level == null || mc.gameMode == null) {
+            failReason = "клиент или мир недоступен";
             state = State.FAILED;
             return state;
         }
@@ -118,6 +139,7 @@ public final class BotStorageFetcher {
         if (getTakenCount() >= desiredCount) {
             if (mc.player.containerMenu != mc.player.inventoryMenu) mc.player.closeContainer();
             BaritoneBridge.stop();
+            failReason = "";
             state = State.DONE;
             return state;
         }
@@ -125,7 +147,7 @@ public final class BotStorageFetcher {
         if (chestIndex >= chests.size()) {
             if (mc.player.containerMenu != mc.player.inventoryMenu) mc.player.closeContainer();
             BaritoneBridge.stop();
-            state = getTakenCount() > 0 ? State.DONE : State.NOT_FOUND;
+            finishOutOfChests();
             return state;
         }
 
@@ -151,14 +173,29 @@ public final class BotStorageFetcher {
             openAttempts = 0;
             return;
         }
+        double distXZ = Math.hypot(mc.player.getX() - targetChest.getX(), mc.player.getZ() - targetChest.getZ());
         if (stateTicks == 1) {
-            if (Math.hypot(mc.player.getX() - targetChest.getX(), mc.player.getZ() - targetChest.getZ()) > 160.0
-                    || !isValidLoadedContainer(targetChest)) {
+            if (distXZ > 512.0) {
+                failReason = "сундук слишком далеко (" + Math.round(distXZ) + " бл.)";
+                failedChests.add(targetChest);
+                advanceToNextChest();
+                return;
+            }
+            if (mc.level.isLoaded(targetChest) && !isValidLoadedContainer(targetChest)) {
+                failReason = "на координатах склада нет контейнера";
                 failedChests.add(targetChest);
                 advanceToNextChest();
                 return;
             }
         }
+        if (mc.level.isLoaded(targetChest) && !isValidLoadedContainer(targetChest)) {
+            BaritoneBridge.stop();
+            failReason = "на координатах склада нет контейнера";
+            failedChests.add(targetChest);
+            advanceToNextChest();
+            return;
+        }
+
         BlockPos curPos = mc.player.blockPosition();
         if (lastWalkPos == null) {
             lastWalkPos = curPos;
@@ -177,6 +214,7 @@ public final class BotStorageFetcher {
         } else if (!BaritoneBridge.isBusy()) {
             if (pathAttempts >= 2 || noMoveTicks >= 20) {
                 BaritoneBridge.stop();
+                failReason = "не удалось дойти до сундука";
                 failedChests.add(targetChest);
                 advanceToNextChest();
                 return;
@@ -188,6 +226,7 @@ public final class BotStorageFetcher {
         }
         if (noMoveTicks > 140 || stateTicks > 600) {
             BaritoneBridge.stop();
+            failReason = "таймаут пути к сундуку";
             failedChests.add(targetChest);
             advanceToNextChest();
         }
@@ -226,6 +265,7 @@ public final class BotStorageFetcher {
         }
         if (stateTicks > 25) {
             if (openAttempts >= 2) {
+                failReason = "сундук не открылся";
                 if (chestIndex < chests.size()) failedChests.add(chests.get(chestIndex));
                 advanceToNextChest();
             } else {
@@ -253,6 +293,7 @@ public final class BotStorageFetcher {
             if (currentCount <= prevClickCount) {
                 stalledClicks++;
                 if (stalledClicks >= 2) {
+                    failReason = "инвентарь полон или перенос отклонён сервером";
                     mc.player.closeContainer();
                     state = State.CLOSING;
                     stateTicks = 0;
@@ -265,6 +306,7 @@ public final class BotStorageFetcher {
 
         if (getTakenCount() >= desiredCount) {
             mc.player.closeContainer();
+            failReason = "";
             state = State.DONE;
             return;
         }
@@ -280,6 +322,9 @@ public final class BotStorageFetcher {
         }
 
         if (slotToTake == -1) {
+            if (failReason.isEmpty()) {
+                failReason = "предмет отсутствует в сундуке (возможно, внутри шалкера или кэш устарел)";
+            }
             mc.player.closeContainer();
             state = State.CLOSING;
             stateTicks = 0;
@@ -310,9 +355,24 @@ public final class BotStorageFetcher {
         lastWalkPos = null;
         openAttempts = 0;
         if (chestIndex >= chests.size()) {
-            state = getTakenCount() > 0 ? State.DONE : State.NOT_FOUND;
+            finishOutOfChests();
         } else {
             state = State.WALKING_TO_CHEST;
+        }
+    }
+
+    private void finishOutOfChests() {
+        int taken = getTakenCount();
+        if (taken > 0) {
+            if (taken < desiredCount && failReason.isEmpty()) {
+                failReason = "в сундуках оказалось меньше предметов, чем нужно";
+            }
+            state = State.DONE;
+        } else {
+            if (failReason.isEmpty()) {
+                failReason = "предмет не найден в сундуках склада";
+            }
+            state = State.NOT_FOUND;
         }
     }
 
