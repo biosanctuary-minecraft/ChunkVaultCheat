@@ -405,7 +405,17 @@ public final class BaseAreaStore {
 
         private boolean addUniquePos(List<BlockPos> list, BlockPos pos, String dim) {
             if (pos == null) return false;
-            if (dim != null) baseDimension = dim;
+            boolean hasAnyBaseObj = !beds.isEmpty() || manualBedPos != null
+                        || !depositChests.isEmpty() || !bufferChests.isEmpty() || !gearChests.isEmpty()
+                    || !craftingTables.isEmpty() || !furnaces.isEmpty()
+                    || !smithingTables.isEmpty() || !enderChests.isEmpty();
+            if (dim != null) {
+                if (!hasAnyBaseObj || baseDimension == null || baseDimension.isEmpty()) {
+                    baseDimension = dim;
+                } else if (!dim.equals(baseDimension)) {
+                    return false;
+                }
+            }
             BlockPos imm = pos.immutable();
             if (list.contains(imm)) return false;
             list.add(imm);
@@ -674,6 +684,9 @@ public final class BaseAreaStore {
             readPosList(p, "furnace", furnaces);
             readPosList(p, "smithingTable", smithingTables);
             readPosList(p, "enderChest", enderChests);
+            if ("minecraft:the_nether".equals(baseDimension) && (!beds.isEmpty() || manualBedPos != null)) {
+                baseDimension = "minecraft:overworld";
+            }
 
             int pc = Math.max(0, parseInt(p.getProperty("portalCount"), 0));
             for (int i = 0; i < pc; i++) {
