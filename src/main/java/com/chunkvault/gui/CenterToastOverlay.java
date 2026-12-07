@@ -59,7 +59,7 @@ public final class CenterToastOverlay {
         int screenW = mc.getWindow().getGuiScaledWidth();
         int screenH = mc.getWindow().getGuiScaledHeight();
         int x = (screenW - font.width(text)) / 2;
-        int y = screenH / 2 + 28;
+        int y = Math.min(screenH - 64, screenH / 2 + 56);
         g.text(font, text, x, y, color, true);
     }
 }

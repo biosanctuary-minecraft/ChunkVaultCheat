@@ -306,6 +306,9 @@ public final class AreaPlan {
     }
 
     public static TrimResult trimProjectToArea() {
+        if (ProjectMap.isLoading()) {
+            return new TrimResult(0, 0);
+        }
         RecordingState.get().awaitFinished();
         Path dir;
         String dim;
@@ -434,21 +437,12 @@ public final class AreaPlan {
             }
         }
 
-        Map<Long, MapCache.ChunkColors> recordedMap = ProjectMap.forDimension(dim);
         int x0 = b.minCx();
         int x1 = b.maxCx();
         int z0 = b.minCz();
         int z1 = b.maxCz();
         long total = (long) (x1 - x0 + 1) * (long) (z1 - z0 + 1);
-        long recorded = 0L;
-
-        for (long key : recordedMap.keySet()) {
-            int cx = MapCache.keyX(key);
-            int cz = MapCache.keyZ(key);
-            if (cx >= x0 && cx <= x1 && cz >= z0 && cz <= z1) {
-                recorded++;
-            }
-        }
+        long recorded = ProjectMap.countChunksInBounds(dim, x0, x1, z0, z1);
 
         long remaining = Math.max(0L, total - recorded);
         boolean hasMissing = false;
@@ -456,100 +450,11 @@ public final class AreaPlan {
         int nearestCz = 0;
 
         if (remaining > 0L) {
-            int startCx = Math.max(x0, Math.min(x1, playerCx));
-            int startCz = Math.max(z0, Math.min(z1, playerCz));
-            if (!recordedMap.containsKey(MapCache.key(startCx, startCz))) {
+            long nearest = ProjectMap.findNearestMissingInBounds(dim, x0, x1, z0, z1, playerCx, playerCz, null);
+            if (nearest != Long.MIN_VALUE) {
                 hasMissing = true;
-                nearestCx = startCx;
-                nearestCz = startCz;
-            } else {
-                long baseDx = Math.abs((long) startCx - playerCx);
-                long baseDz = Math.abs((long) startCz - playerCz);
-                long bestDistSq = Long.MAX_VALUE;
-                int maxRing = Math.max(
-                        Math.max(startCx - x0, x1 - startCx),
-                        Math.max(startCz - z0, z1 - startCz)
-                );
-                for (int r = 1; r <= maxRing; r++) {
-                    if (hasMissing) {
-                        long minRingDistSq = Math.min(
-                                (baseDx + r) * (baseDx + r) + baseDz * baseDz,
-                                baseDx * baseDx + (baseDz + r) * (baseDz + r)
-                        );
-                        if (minRingDistSq >= bestDistSq) {
-                            break;
-                        }
-                    }
-                    int rx0 = Math.max(x0, startCx - r);
-                    int rx1 = Math.min(x1, startCx + r);
-                    int rz0 = Math.max(z0, startCz - r);
-                    int rz1 = Math.min(z1, startCz + r);
-
-                    if (startCz - r >= z0) {
-                        int cz = startCz - r;
-                        for (int cx = rx0; cx <= rx1; cx++) {
-                            if (!recordedMap.containsKey(MapCache.key(cx, cz))) {
-                                long dx = cx - playerCx;
-                                long dz = cz - playerCz;
-                                long d2 = dx * dx + dz * dz;
-                                if (d2 < bestDistSq) {
-                                    bestDistSq = d2;
-                                    nearestCx = cx;
-                                    nearestCz = cz;
-                                    hasMissing = true;
-                                }
-                            }
-                        }
-                    }
-                    if (startCz + r <= z1) {
-                        int cz = startCz + r;
-                        for (int cx = rx0; cx <= rx1; cx++) {
-                            if (!recordedMap.containsKey(MapCache.key(cx, cz))) {
-                                long dx = cx - playerCx;
-                                long dz = cz - playerCz;
-                                long d2 = dx * dx + dz * dz;
-                                if (d2 < bestDistSq) {
-                                    bestDistSq = d2;
-                                    nearestCx = cx;
-                                    nearestCz = cz;
-                                    hasMissing = true;
-                                }
-                            }
-                        }
-                    }
-                    if (startCx - r >= x0) {
-                        int cx = startCx - r;
-                        for (int cz = rz0 + 1; cz <= rz1 - 1; cz++) {
-                            if (!recordedMap.containsKey(MapCache.key(cx, cz))) {
-                                long dx = cx - playerCx;
-                                long dz = cz - playerCz;
-                                long d2 = dx * dx + dz * dz;
-                                if (d2 < bestDistSq) {
-                                    bestDistSq = d2;
-                                    nearestCx = cx;
-                                    nearestCz = cz;
-                                    hasMissing = true;
-                                }
-                            }
-                        }
-                    }
-                    if (startCx + r <= x1) {
-                        int cx = startCx + r;
-                        for (int cz = rz0 + 1; cz <= rz1 - 1; cz++) {
-                            if (!recordedMap.containsKey(MapCache.key(cx, cz))) {
-                                long dx = cx - playerCx;
-                                long dz = cz - playerCz;
-                                long d2 = dx * dx + dz * dz;
-                                if (d2 < bestDistSq) {
-                                    bestDistSq = d2;
-                                    nearestCx = cx;
-                                    nearestCz = cz;
-                                    hasMissing = true;
-                                }
-                            }
-                        }
-                    }
-                }
+                nearestCx = MapCache.keyX(nearest);
+                nearestCz = MapCache.keyZ(nearest);
             }
         }
 

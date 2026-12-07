@@ -16,6 +16,7 @@ public final class SimpleRegionFile implements AutoCloseable {
 
     private static final int SECTOR_BYTES = 4096;
     private static final int HEADER_SECTORS = 2;
+    private static final byte[] ZERO_PAD = new byte[SECTOR_BYTES];
 
     private final RandomAccessFile raf;
     private final int[] offsets = new int[1024];
@@ -34,8 +35,14 @@ public final class SimpleRegionFile implements AutoCloseable {
 
     private void loadExistingHeader() throws IOException {
         raf.seek(0);
+        byte[] header = new byte[SECTOR_BYTES];
+        raf.readFully(header);
         for (int i = 0; i < 1024; i++) {
-            int packed = raf.readInt();
+            int p = i << 2;
+            int packed = ((header[p] & 0xFF) << 24)
+                    | ((header[p + 1] & 0xFF) << 16)
+                    | ((header[p + 2] & 0xFF) << 8)
+                    | (header[p + 3] & 0xFF);
             offsets[i] = packed;
             int offset = packed >>> 8;
             int count = packed & 0xFF;
@@ -127,7 +134,7 @@ public final class SimpleRegionFile implements AutoCloseable {
     }
 
     public synchronized void writeChunk(int localX, int localZ, byte[] uncompressedNbt) throws IOException {
-        ByteArrayOutputStream compressed = new ByteArrayOutputStream();
+        ByteArrayOutputStream compressed = new ByteArrayOutputStream(Math.max(1024, uncompressedNbt.length / 3));
         Deflater deflater = new Deflater(Deflater.BEST_SPEED);
         try (DeflaterOutputStream dos = new DeflaterOutputStream(compressed, deflater)) {
             dos.write(uncompressedNbt);
@@ -160,9 +167,9 @@ public final class SimpleRegionFile implements AutoCloseable {
         raf.writeByte(2);
         raf.write(payload);
 
-        long pad = (long) sectors * SECTOR_BYTES - (4L + totalLen);
+        int pad = sectors * SECTOR_BYTES - (4 + totalLen);
         if (pad > 0) {
-            raf.write(new byte[(int) pad]);
+            raf.write(ZERO_PAD, 0, pad);
         }
 
         int packed = (sectorStart << 8) | (sectors & 0xFF);

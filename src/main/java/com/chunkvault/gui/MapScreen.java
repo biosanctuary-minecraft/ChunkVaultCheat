@@ -7,15 +7,19 @@ import com.chunkvault.autopilot.GhastAutopilot;
 import com.chunkvault.autopilot.RoutePlanner;
 import com.chunkvault.autopilot.SeedStructureLocator;
 import com.chunkvault.autopilot.StructureTargetType;
+import com.chunkvault.bot.BaseScanner;
+import com.chunkvault.bot.WoodcutterBot;
 import com.chunkvault.Lang;
 import com.chunkvault.save.ContainerDatabase;
 import com.chunkvault.save.MapPngExporter;
 import com.chunkvault.state.AreaPlan;
 import com.chunkvault.state.AutoRecord;
+import com.chunkvault.state.BaseAreaStore;
 import com.chunkvault.state.ChunkVaultSettings;
 import com.chunkvault.state.MapPinFilter;
 import com.chunkvault.state.PreviewModeState;
 import com.chunkvault.state.RecordingState;
+import com.chunkvault.state.WaypointStore;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -56,6 +60,11 @@ public class MapScreen extends Screen {
 
     private record PinGroup(ContainerDatabase.ContainerEntry top, int count, int sxDev, int syDev) {}
 
+    private record CtxMenuItem(String id, String label, int accentColor) {}
+
+    private static final int CTX_ITEM_H = 18;
+    private static final int CTX_HEADER_H = 28;
+
     private final long openedAtMs = System.currentTimeMillis();
 
     private double centerX;
@@ -76,7 +85,7 @@ public class MapScreen extends Screen {
 
     private int[] visCx = new int[512];
     private int[] visCz = new int[512];
-    private MapCache.ChunkColors[] visCol = new MapCache.ChunkColors[512];
+    private int[][] visCol = new int[512][];
     private int visCount;
 
     private int btnX0;
@@ -93,8 +102,34 @@ public class MapScreen extends Screen {
     private int areaX1;
     private int setX0;
     private int setX1;
+    private int baseBtnX0;
+    private int baseBtnX1;
+    private int botBtnX0;
+    private int botBtnX1;
     private String toast;
     private long toastUntil;
+
+    private boolean basePanelOpen;
+    private boolean selectingBaseArea;
+    private boolean draggingBaseArea;
+    private int baseStartBx, baseStartBz, baseEndBx, baseEndBz;
+    private int baseBarY0, baseBarY1;
+    private int bbSelectX0, bbSelectX1;
+    private int bbCoordsX0, bbCoordsX1;
+    private int bbR50X0, bbR50X1;
+    private int bbScanX0, bbScanX1;
+    private int bbProtX0, bbProtX1;
+    private int bbBotX0, bbBotX1;
+    private int bbClearX0, bbClearX1;
+
+    public MapScreen startBaseSelection() {
+        this.basePanelOpen = true;
+        this.selectingBaseArea = true;
+        this.draggingBaseArea = false;
+        this.areaPanelOpen = false;
+        this.selectingArea = false;
+        return this;
+    }
 
     private int pinBtnX0;
     private int pinBtnY0;
@@ -189,11 +224,22 @@ public class MapScreen extends Screen {
     private double dragStartY;
 
     private PinGroup hoveredPin;
+    private WaypointStore.Waypoint hoveredWaypoint;
+    private WaypointStore.Waypoint ctxWaypoint;
     private SeedStructureLocator.PredictedStructure hoveredStructure;
     private boolean hoveredStructureVisited;
     private int focusX;
     private int focusZ;
     private long focusUntil;
+
+    private boolean ctxMenuOpen;
+    private int ctxBlockX;
+    private int ctxBlockZ;
+    private int ctxMenuX0;
+    private int ctxMenuY0;
+    private int ctxMenuW;
+    private int ctxMenuH;
+    private final List<CtxMenuItem> ctxItems = new ArrayList<>();
 
     private int[] zoneX0 = new int[256];
     private int[] zoneX1 = new int[256];
@@ -377,13 +423,16 @@ public class MapScreen extends Screen {
         }
 
         String dimensionId = level.dimension().identifier().toString();
-        var cache = ProjectMap.forDimension(dimensionId);
         boolean hasProject = ProjectMap.isOpen();
         if (!hasProject && filterPanelOpen) {
             filterPanelOpen = false;
             unfocusFilterSearch();
         }
         boolean showAreaBar = hasProject && (selectingArea || (areaPanelOpen && AreaPlan.isActive()));
+        boolean showBaseBar = selectingBaseArea || basePanelOpen;
+        if (showBaseBar) {
+            showAreaBar = false;
+        }
         boolean showDimBtn = hasProject && areaPanelOpen && AreaPlan.isActive();
 
         pinBtnX1 = hasProject ? this.width - 8 : 0;
@@ -462,7 +511,7 @@ public class MapScreen extends Screen {
             updateZone(mc, level, player);
         }
 
-        MapTextures.beginFrame(frame, dimensionId, cache);
+        MapTextures.beginFrame(frame, dimensionId);
         boolean useTex = MapTextures.available();
 
         double halfW = (mapW / 2.0) / scale;
@@ -472,42 +521,36 @@ public class MapScreen extends Screen {
         int minCz = (int) Math.floor((centerZ - halfH) / 16.0);
         int maxCz = (int) Math.floor((centerZ + halfH) / 16.0);
         visCount = 0;
-        int detail = 1;
 
         if (!useTex && hasProject) {
-            long area = (long) (maxCx - minCx + 1) * (long) (maxCz - minCz + 1);
-            if (area <= cache.size() * 2L) {
-                for (int cz = minCz; cz <= maxCz; cz++) {
-                    for (int cx = minCx; cx <= maxCx; cx++) {
-                        MapCache.ChunkColors c = cache.get(MapCache.key(cx, cz));
-                        if (c != null) {
-                            addVisible(cx, cz, c);
+            int rMinX = minCx >> 4;
+            int rMaxX = maxCx >> 4;
+            int rMinZ = minCz >> 4;
+            int rMaxZ = maxCz >> 4;
+            var regKeys = ProjectMap.regionKeys(dimensionId);
+            for (int rz = rMinZ; rz <= rMaxZ; rz++) {
+                int baseCz = rz << 4;
+                for (int rx = rMinX; rx <= rMaxX; rx++) {
+                    if (!regKeys.contains(MapCache.key(rx, rz))) {
+                        continue;
+                    }
+                    ProjectMap.RegionTile tile = ProjectMap.getRegionTile(dimensionId, rx, rz, true);
+                    if (tile == null) {
+                        continue;
+                    }
+                    int baseCx = rx << 4;
+                    for (int lz = 0; lz < 16; lz++) {
+                        int cz = baseCz + lz;
+                        if (cz < minCz || cz > maxCz) continue;
+                        for (int lx = 0; lx < 16; lx++) {
+                            int cx = baseCx + lx;
+                            if (cx < minCx || cx > maxCx) continue;
+                            int[] px = tile.getChunk(lx, lz);
+                            if (px != null) {
+                                addVisible(cx, cz, px);
+                            }
                         }
                     }
-                }
-            } else {
-                for (var entry : cache.entrySet()) {
-                    int cx = MapCache.keyX(entry.getKey());
-                    int cz = MapCache.keyZ(entry.getKey());
-                    if (cx >= minCx && cx <= maxCx && cz >= minCz && cz <= maxCz) {
-                        addVisible(cx, cz, entry.getValue());
-                    }
-                }
-            }
-
-            long[] totals = new long[4];
-            for (int i = 0; i < visCount; i++) {
-                MapCache.ChunkColors c = visCol[i];
-                totals[0] += c.mesh16().count;
-                totals[1] += c.mesh8().count;
-                totals[2] += c.mesh4().count;
-                totals[3] += c.mesh2().count;
-            }
-            int[] levels = {16, 8, 4, 2};
-            for (int i = 0; i < levels.length; i++) {
-                if (ppcDev / levels[i] >= 1.0 && totals[i] <= RECT_BUDGET) {
-                    detail = levels[i];
-                    break;
                 }
             }
         }
@@ -526,38 +569,45 @@ public class MapScreen extends Screen {
         }
 
         if (useTex && hasProject) {
-            drawTerrainTextured(g, dimensionId, cache, mapCX, mapCY, minCx, maxCx, minCz, maxCz);
+            drawTerrainTextured(g, dimensionId, mapCX, mapCY, minCx, maxCx, minCz, maxCz);
         }
 
         for (int i = 0; i < visCount; i++) {
             int cx = visCx[i];
             int cz = visCz[i];
-            MapCache.ChunkColors colors = visCol[i];
+            int[] px = visCol[i];
             double sx = (mapCX + (cx * 16.0 - centerX) * scale) * dev;
             double sy = (mapCY + (cz * 16.0 - centerZ) * scale) * dev;
-
-            if (detail == 1) {
-                if (colors.avg != 0) {
-                    fillDev(g, sx, sy, sx + ppcDev, sy + ppcDev, colors.avg);
-                }
-            } else {
-                MapCache.Mesh mesh = detail == 16 ? colors.mesh16() : detail == 8 ? colors.mesh8()
-                        : detail == 4 ? colors.mesh4() : colors.mesh2();
-                double cell = ppcDev / detail;
-                for (int k = 0; k < mesh.count; k++) {
-                    int p = mesh.rects[k];
-                    int rx = p & 0xFF;
-                    int rz = (p >> 8) & 0xFF;
-                    int rw = (p >> 16) & 0xFF;
-                    int rh = (p >>> 24) & 0xFF;
-                    fillDev(g, sx + rx * cell, sy + rz * cell, sx + (rx + rw) * cell, sy + (rz + rh) * cell,
-                            mesh.colors[k]);
-                }
+            int avg = MapCache.averageColor(px);
+            if (avg != 0) {
+                fillDev(g, sx, sy, sx + ppcDev, sy + ppcDev, avg);
             }
         }
 
         if (hasProject && AreaPlan.isActive() && dimensionId.equals(AreaPlan.dimension())) {
-            drawPlannedAreaDev(g, cache, player, mapCX, mapCY, minCx, maxCx, minCz, maxCz);
+            drawPlannedAreaDev(g, player, mapCX, mapCY, minCx, maxCx, minCz, maxCz);
+        }
+
+        if (BaseAreaStore.state().showBaseOnMap) {
+            drawBaseZonesDev(g, dimensionId, mapCX, mapCY);
+            drawBaseObjectsDev(g, dimensionId, mapCX, mapCY);
+        }
+
+        if (selectingBaseArea && draggingBaseArea) {
+            int bxMin = Math.min(baseStartBx, baseEndBx);
+            int bxMax = Math.max(baseStartBx, baseEndBx);
+            int bzMin = Math.min(baseStartBz, baseEndBz);
+            int bzMax = Math.max(baseStartBz, baseEndBz);
+            int px0 = (int) Math.round((mapCX + (bxMin - centerX) * scale) * dev);
+            int px1 = (int) Math.round((mapCX + ((bxMax + 1) - centerX) * scale) * dev);
+            int py0 = (int) Math.round((mapCY + (bzMin - centerZ) * scale) * dev);
+            int py1 = (int) Math.round((mapCY + ((bzMax + 1) - centerZ) * scale) * dev);
+            fillI(g, px0, py0, px1, py1, 0x3850E088);
+            int t = Math.max(2, (int) Math.round(dev));
+            fillI(g, px0, py0, px1, py0 + t, 0xFF50E088);
+            fillI(g, px0, py1 - t, px1, py1, 0xFF50E088);
+            fillI(g, px0, py0, px0 + t, py1, 0xFF50E088);
+            fillI(g, px1 - t, py0, px1, py1, 0xFF50E088);
         }
 
         if (selectingArea && draggingArea) {
@@ -655,12 +705,25 @@ public class MapScreen extends Screen {
                 && AreaPlan.isActive() && dimensionId.equals(AreaPlan.dimension())) {
             drawRouteOverlay(g, mapCX, mapCY, pcx, pcy, dev);
         }
+        ElytraAutopilot elytra = ElytraAutopilot.get();
+        long now = System.currentTimeMillis();
+        if (elytra.isGotoMode() && dimensionId.equals(elytra.gotoDimension())) {
+            drawGotoOverlay(g, mapCX, mapCY, pcx, pcy, dev, elytra.gotoTarget(), elytra.isGotoLandOnArrival(), now);
+        }
+        if (ctxMenuOpen) {
+            int cxDev = (int) Math.round((mapCX + (ctxBlockX + 0.5 - centerX) * scale) * dev);
+            int czDev = (int) Math.round((mapCY + (ctxBlockZ + 0.5 - centerZ) * scale) * dev);
+            int arm = Math.max(4, (int) Math.round(5.0 * dev));
+            int t = Math.max(1, (int) Math.round(dev));
+            fillI(g, cxDev - arm, czDev - t / 2, cxDev + arm + 1, czDev + t / 2 + 1, 0xFF38D8FF);
+            fillI(g, cxDev - t / 2, czDev - arm, cxDev + t / 2 + 1, czDev + arm + 1, 0xFF38D8FF);
+        }
         hoveredStructure = null;
         hoveredStructureVisited = false;
         if (hasProject && ChunkVaultSettings.get().autopilotShowStructuresOnMap()
                 && ChunkVaultSettings.get().autopilotStructureSeedSet()
                 && ChunkVaultSettings.get().autopilotStructureType().requiredDimension().equals(dimensionId)) {
-            drawPredictedStructures(g, cache, dimensionId, mapCX, mapCY, minCx, maxCx, minCz, maxCz, mouseX, mouseY, inMap);
+            drawPredictedStructures(g, dimensionId, mapCX, mapCY, minCx, maxCx, minCz, maxCz, mouseX, mouseY, inMap);
         }
         drawArrow(g, pcx, pcy, -Math.sin(yaw), Math.cos(yaw), 3.2 * dev + 5.0);
 
@@ -669,7 +732,11 @@ public class MapScreen extends Screen {
             drawContainerPins(g, dimensionId, mapCX, mapCY, minCx, maxCx, minCz, maxCz, mouseX, mouseY, inMap);
         }
 
-        long now = System.currentTimeMillis();
+        hoveredWaypoint = null;
+        if (!selectingArea) {
+            drawWaypointsDev(g, dimensionId, mapCX, mapCY, mouseX, mouseY, inMap);
+        }
+
         if (focusUntil > now) {
             int fxDev = (int) Math.round((mapCX + (focusX + 0.5 - centerX) * scale) * dev);
             int fyDev = (int) Math.round((mapCY + (focusZ + 0.5 - centerZ) * scale) * dev);
@@ -684,6 +751,19 @@ public class MapScreen extends Screen {
         }
 
         g.pose().popMatrix();
+
+        if (!selectingArea) {
+            drawWaypointLabels(g, dimensionId, mapCX, mapCY);
+        }
+        if (BaseAreaStore.state().showBaseOnMap) {
+            drawBaseZoneLabels(g, dimensionId, mapCX, mapCY);
+        }
+        if (selectingBaseArea && draggingBaseArea) {
+            int wBlocks = Math.abs(baseEndBx - baseStartBx) + 1;
+            int hBlocks = Math.abs(baseEndBz - baseStartBz) + 1;
+            g.centeredText(this.font, Lang.s("base.drag_size", wBlocks, hBlocks),
+                    this.width / 2, Math.max(TOP_BAR + 26, mouseY - 14), 0xFF50E088);
+        }
 
         if (selectingArea && draggingArea) {
             int wChunks = Math.abs(areaEndCx - areaStartCx) + 1;
@@ -770,20 +850,34 @@ public class MapScreen extends Screen {
 
         setX0 = endX + 5;
         setX1 = drawTopButton(g, setX0, Lang.s("button.settings"), 0xFF4E5F82, 0xFF6B7FA8, mouseX, mouseY);
+
+        baseBtnX0 = setX1 + 5;
+        boolean baseHighlighted = basePanelOpen || selectingBaseArea || !BaseAreaStore.zonesForDimension(dimensionId).isEmpty();
+        baseBtnX1 = drawTopButton(g, baseBtnX0, Lang.s("button.base"),
+                baseHighlighted ? 0xFF1F7A4D : 0xFF3A4B5C,
+                baseHighlighted ? 0xFF2AA367 : 0xFF4E647A, mouseX, mouseY);
+
+        botBtnX0 = baseBtnX1 + 5;
+        boolean botActive = WoodcutterBot.get().isActive();
+        botBtnX1 = drawTopButton(g, botBtnX0, Lang.s("button.bot"),
+                botActive ? 0xFF5A3D82 : 0xFF444F68,
+                botActive ? 0xFF7B4FD6 : 0xFF5A6888, mouseX, mouseY);
+
         if (PreviewModeState.isInPreviewWorld() && PreviewModeState.canReturnToServer()) {
-            backSrvX0 = setX1 + 5;
+            backSrvX0 = botBtnX1 + 5;
             backSrvX1 = drawTopButton(g, backSrvX0, Lang.s("button.back_server"), 0xFF2B6B8A, 0xFF3B8EB5, mouseX, mouseY);
         } else {
             backSrvX0 = 0;
             backSrvX1 = 0;
         }
+        int rightTopBtnX1 = backSrvX1 > backSrvX0 ? backSrvX1 : botBtnX1;
 
         String status;
         int statusColor;
         if (recording) {
             status = Lang.s("map.status.recording", manager.chunksSaved(), manager.entitiesSeen());
             statusColor = 0xFFFF7070;
-            if (this.width - this.font.width(status) - 8 <= setX1 + 8) {
+            if (this.width - this.font.width(status) - 8 <= rightTopBtnX1 + 8) {
                 status = "● " + manager.chunksSaved() + " / " + manager.entitiesSeen();
             }
         } else if (hasProject) {
@@ -794,7 +888,7 @@ public class MapScreen extends Screen {
             statusColor = 0;
         }
         int statusX = this.width - this.font.width(status) - 8;
-        if (!status.isEmpty() && statusX > setX1 + 6) {
+        if (!status.isEmpty() && statusX > rightTopBtnX1 + 6) {
             g.text(this.font, status, statusX, 7, statusColor, true);
         }
 
@@ -804,10 +898,37 @@ public class MapScreen extends Screen {
             areaBarY0 = 0;
             areaBarY1 = 0;
         }
+        if (showBaseBar) {
+            drawBaseBar(g, dimensionId, mouseX, mouseY);
+        } else {
+            baseBarY0 = 0;
+            baseBarY1 = 0;
+        }
 
         if (!hasProject) {
             g.centeredText(this.font, Lang.s("map.hint_no_project"),
                     this.width / 2, this.height / 2 - 4, 0xFF808090);
+        } else if (ProjectMap.isLoading()) {
+            String loadText = ProjectMap.loadingStatusText();
+            int pct = ProjectMap.loadingPercent();
+            int bw = Math.max(180, this.font.width(loadText) + 24);
+            int bh = pct >= 0 ? 32 : 20;
+            int bx0 = (this.width - bw) / 2;
+            int by0 = (showAreaBar ? areaBarY1 : TOP_BAR) + 10;
+            g.fill(bx0 - 1, by0 - 1, bx0 + bw + 1, by0 + bh + 1, 0xFF38D8FF);
+            g.fill(bx0, by0, bx0 + bw, by0 + bh, 0xEA121620);
+            g.centeredText(this.font, loadText, this.width / 2, by0 + 6, 0xFFFFFFFF);
+            if (pct >= 0) {
+                int barX0 = bx0 + 10;
+                int barX1 = bx0 + bw - 10;
+                int barY0 = by0 + 20;
+                int barY1 = by0 + 25;
+                g.fill(barX0, barY0, barX1, barY1, 0xFF1F2636);
+                int fillW = (int) Math.round((barX1 - barX0) * (Math.max(0, Math.min(100, pct)) / 100.0));
+                if (fillW > 0) {
+                    g.fill(barX0, barY0, barX0 + fillW, barY1, 0xFF38D8FF);
+                }
+            }
         }
 
         String info = Lang.s("map.you", (int) Math.floor(player.getX()),
@@ -859,6 +980,13 @@ public class MapScreen extends Screen {
             drawSimpleTooltip(g,
                     List.of(Lang.s(hoveredColor.langKey()), Lang.s("map.filter.color_hint")),
                     List.of(0xFFFFFFFF, 0xFF9AA0B0), mouseX, mouseY);
+        } else if (hoveredWaypoint != null) {
+            int dist = (int) Math.round(Math.hypot(hoveredWaypoint.x() + 0.5 - playerX, hoveredWaypoint.z() + 0.5 - playerZ));
+            String coordsLine = "X:" + hoveredWaypoint.x() + "  Y:" + hoveredWaypoint.y() + "  Z:" + hoveredWaypoint.z()
+                    + "  •  " + formatShortDist(dist);
+            drawSimpleTooltip(g,
+                    List.of(hoveredWaypoint.name(), coordsLine, Lang.s("wp.tip_hint")),
+                    List.of(hoveredWaypoint.color(), 0xFFCCCCCC, 0xFF70FF90), mouseX, mouseY);
         } else if (hoveredPin != null) {
             drawPinTooltip(g, hoveredPin, mouseX, mouseY);
         } else if (hoveredStructure != null) {
@@ -870,7 +998,232 @@ public class MapScreen extends Screen {
             int titleCol = hoveredStructureVisited ? 0xFF70E090 : 0xFFFF77FF;
             int subCol = hoveredStructureVisited ? 0xFF9AA0B0 : 0xFFFFD070;
             drawSimpleTooltip(g, List.of(title, coordsLine), List.of(titleCol, subCol), mouseX, mouseY);
+        } else if (!ctxMenuOpen && inMap && !draggingArea) {
+            int bx = (int) Math.floor(centerX + (mouseX - mapCX) / scale);
+            int bz = (int) Math.floor(centerZ + (mouseY - mapCY) / scale);
+            int dist = (int) Math.round(Math.hypot(bx + 0.5 - playerX, bz + 0.5 - playerZ));
+            drawCursorCoordBadge(g, mouseX, mouseY, bx, bz, dist);
         }
+
+        if (ctxMenuOpen) {
+            drawContextMenu(g, mouseX, mouseY, playerX, playerZ);
+        }
+    }
+
+    private void drawWaypointsDev(GuiGraphicsExtractor g, String dimensionId,
+                                  double mapCX, double mapCY, int mouseX, int mouseY, boolean inMap) {
+        List<WaypointStore.Waypoint> wps = WaypointStore.forDimension(dimensionId);
+        if (wps.isEmpty()) {
+            return;
+        }
+        int r = Math.max(4, (int) Math.round(5.0 * dev));
+        int borderW = Math.max(1, (int) Math.round(1.5 * dev));
+        int hitR = Math.max(r + borderW + 3, (int) Math.round(7.5 * dev));
+        int pad = r + borderW + 6;
+        double mxDev = mouseX * dev;
+        double myDev = mouseY * dev;
+        WaypointStore.Waypoint best = null;
+        double bestDistSq = Double.MAX_VALUE;
+        for (int i = 0; i < wps.size(); i++) {
+            WaypointStore.Waypoint wp = wps.get(i);
+            if (!wp.visible()) {
+                continue;
+            }
+            int sx = (int) Math.round((mapCX + (wp.x() + 0.5 - centerX) * scale) * dev);
+            int sy = (int) Math.round((mapCY + (wp.z() + 0.5 - centerZ) * scale) * dev);
+            if (sx < clipX0 - pad || sx > clipX1 + pad || sy < clipY0 - pad || sy > clipY1 + pad) {
+                continue;
+            }
+            if (inMap && Math.abs(mxDev - sx) <= hitR && Math.abs(myDev - sy) <= hitR) {
+                double dx = mxDev - sx;
+                double dy = myDev - sy;
+                double d2 = dx * dx + dy * dy;
+                if (d2 < bestDistSq) {
+                    bestDistSq = d2;
+                    best = wp;
+                }
+            }
+            drawDiamondDev(g, sx, sy, r, borderW, 0xFF0A0C12, wp.color());
+            int dotR = Math.max(1, (int) Math.round(dev));
+            fillI(g, sx - dotR, sy - dotR, sx + dotR + 1, sy + dotR + 1, 0xFFFFFFFF);
+        }
+        if (best != null) {
+            int sx = (int) Math.round((mapCX + (best.x() + 0.5 - centerX) * scale) * dev);
+            int sy = (int) Math.round((mapCY + (best.z() + 0.5 - centerZ) * scale) * dev);
+            drawDiamondDev(g, sx, sy, r + 1, borderW, 0xFFFFFFFF, best.color());
+            hoveredWaypoint = best;
+        }
+    }
+
+    private void drawWaypointLabels(GuiGraphicsExtractor g, String dimensionId, double mapCX, double mapCY) {
+        List<WaypointStore.Waypoint> wps = WaypointStore.forDimension(dimensionId);
+        if (wps.isEmpty()) {
+            return;
+        }
+        for (int i = 0; i < wps.size(); i++) {
+            WaypointStore.Waypoint wp = wps.get(i);
+            if (!wp.visible()) {
+                continue;
+            }
+            int sx = (int) Math.round(mapCX + (wp.x() + 0.5 - centerX) * scale);
+            int sy = (int) Math.round(mapCY + (wp.z() + 0.5 - centerZ) * scale);
+            if (sx < -60 || sx > this.width + 60 || sy < TOP_BAR - 20 || sy > this.height - BOTTOM_BAR + 20) {
+                continue;
+            }
+            String lbl = wp.name();
+            int tw = this.font.width(lbl);
+            int lx = sx - tw / 2;
+            int ly = sy + 8;
+            g.fill(lx - 3, ly - 1, lx + tw + 3, ly + 9, 0xB80B0D14);
+            g.text(this.font, lbl, lx, ly, wp.color(), true);
+        }
+    }
+
+    private void drawGotoOverlay(GuiGraphicsExtractor g, double mapCX, double mapCY,
+                                 double pcx, double pcy, double dev,
+                                 BlockPos target, boolean land, long now) {
+        if (target == null) {
+            return;
+        }
+        double gx = (mapCX + (target.getX() + 0.5 - centerX) * scale) * dev;
+        double gy = (mapCY + (target.getZ() + 0.5 - centerZ) * scale) * dev;
+        int lineW = Math.max(2, (int) Math.round(1.5 * dev));
+        int lineCol = land ? 0xCCF0B840 : 0xCC38D8FF;
+        drawDevLine(g, pcx, pcy, gx, gy, lineW, lineCol);
+
+        int ix = (int) Math.round(gx);
+        int iy = (int) Math.round(gy);
+        boolean pulse = ((now / 260) & 1) == 0;
+        int r = Math.max(4, (int) Math.round((pulse ? 6.0 : 5.0) * dev));
+        int borderW = Math.max(1, (int) Math.round(1.5 * dev));
+        int fillCol = land ? 0xFFFFC040 : 0xFF38D8FF;
+        drawDiamondDev(g, ix, iy, r, borderW, 0xFFFFFFFF, fillCol);
+        int dotR = Math.max(1, (int) Math.round(dev));
+        fillI(g, ix - dotR, iy - dotR, ix + dotR + 1, iy + dotR + 1, 0xFF0B0E16);
+    }
+
+    private void drawCursorCoordBadge(GuiGraphicsExtractor g, int mouseX, int mouseY, int bx, int bz, int dist) {
+        String coordsPart = "X: " + bx + "  Z: " + bz;
+        String distPart = "  •  " + formatShortDist(dist);
+        int wCoords = this.font.width(coordsPart);
+        int wTotal = wCoords + this.font.width(distPart);
+        int padX = 6;
+        int badgeW = wTotal + padX * 2;
+        int badgeH = 14;
+
+        int x0 = Math.max(6, Math.min(this.width - badgeW - 6, mouseX - badgeW / 2));
+        int y0 = mouseY - badgeH - 10;
+        if (y0 < TOP_BAR + 4) {
+            y0 = mouseY + 14;
+        }
+        y0 = Math.max(TOP_BAR + 4, Math.min(this.height - BOTTOM_BAR - badgeH - 4, y0));
+
+        g.fill(x0 - 1, y0 - 1, x0 + badgeW + 1, y0 + badgeH + 1, 0xAA38D8FF);
+        g.fill(x0, y0, x0 + badgeW, y0 + badgeH, 0xDC10141E);
+        g.text(this.font, coordsPart, x0 + padX, y0 + 3, 0xFFFFFFFF, true);
+        g.text(this.font, distPart, x0 + padX + wCoords, y0 + 3, 0xFF38D8FF, true);
+    }
+
+    private void openContextMenu(double mx, double my) {
+        unfocusFilterSearch();
+        ctxWaypoint = null;
+        if (hoveredWaypoint != null) {
+            ctxWaypoint = hoveredWaypoint;
+            ctxBlockX = hoveredWaypoint.x();
+            ctxBlockZ = hoveredWaypoint.z();
+        } else if (hoveredPin != null) {
+            ctxBlockX = hoveredPin.top().x();
+            ctxBlockZ = hoveredPin.top().z();
+        } else if (hoveredStructure != null) {
+            ctxBlockX = hoveredStructure.blockX();
+            ctxBlockZ = hoveredStructure.blockZ();
+        } else {
+            double mapCX = this.width / 2.0;
+            double mapCY = TOP_BAR + (this.height - TOP_BAR - BOTTOM_BAR) / 2.0;
+            ctxBlockX = (int) Math.floor(centerX + (mx - mapCX) / scale);
+            ctxBlockZ = (int) Math.floor(centerZ + (my - mapCY) / scale);
+        }
+
+        ctxItems.clear();
+        ctxItems.add(new CtxMenuItem("fly", Lang.s("map.ctx.fly_here"), 0xFF38D8FF));
+        ctxItems.add(new CtxMenuItem("fly_land", Lang.s("map.ctx.fly_land"), 0xFFFFD070));
+        if (ctxWaypoint != null) {
+            ctxItems.add(new CtxMenuItem("edit_wp", Lang.s("map.ctx.edit_waypoint"), ctxWaypoint.color()));
+            ctxItems.add(new CtxMenuItem("delete_wp", Lang.s("map.ctx.delete_waypoint"), 0xFFFF6060));
+        } else {
+            ctxItems.add(new CtxMenuItem("add_wp", Lang.s("map.ctx.add_waypoint"), 0xFF55FFAA));
+        }
+        ctxItems.add(new CtxMenuItem("base_r64", Lang.s("map.ctx.base_here"), 0xFF50E088));
+        ctxItems.add(new CtxMenuItem("forest_here", Lang.s("map.ctx.forest_here"), 0xFF70FF90));
+        ctxItems.add(new CtxMenuItem("copy", Lang.s("map.ctx.copy_coords"), 0xFF9AA8C0));
+        ctxItems.add(new CtxMenuItem("center", Lang.s("map.ctx.center_player"), 0xFF70FF90));
+        if (ElytraAutopilot.get().isActive() || GhastAutopilot.get().isActive()) {
+            ctxItems.add(new CtxMenuItem("stop", Lang.s("map.ctx.stop_flight"), 0xFFFF6060));
+        }
+
+        String headerTitle = "X: " + ctxBlockX + "  Z: " + ctxBlockZ;
+        var player = Minecraft.getInstance().player;
+        int dist = player != null
+                ? (int) Math.round(Math.hypot(ctxBlockX + 0.5 - player.getX(), ctxBlockZ + 0.5 - player.getZ()))
+                : 0;
+        String headerSub = Lang.s("map.ctx.chunk_dist", ctxBlockX >> 4, ctxBlockZ >> 4, formatShortDist(dist));
+        int maxW = Math.max(this.font.width(headerTitle) + 14, this.font.width(headerSub) + 14);
+        for (CtxMenuItem item : ctxItems) {
+            maxW = Math.max(maxW, this.font.width(item.label()) + 24);
+        }
+        ctxMenuW = Math.max(158, maxW);
+        ctxMenuH = CTX_HEADER_H + ctxItems.size() * CTX_ITEM_H + 4;
+
+        int x0 = (int) Math.round(mx) + 2;
+        if (x0 + ctxMenuW > this.width - 6) {
+            x0 = (int) Math.round(mx) - ctxMenuW - 2;
+        }
+        int y0 = (int) Math.round(my) + 2;
+        if (y0 + ctxMenuH > this.height - BOTTOM_BAR - 4) {
+            y0 = (int) Math.round(my) - ctxMenuH - 2;
+        }
+        ctxMenuX0 = Math.max(6, Math.min(this.width - ctxMenuW - 6, x0));
+        ctxMenuY0 = Math.max(TOP_BAR + 4, Math.min(this.height - BOTTOM_BAR - ctxMenuH - 4, y0));
+        ctxMenuOpen = true;
+    }
+
+    private void drawContextMenu(GuiGraphicsExtractor g, int mouseX, int mouseY, double playerX, double playerZ) {
+        int x0 = ctxMenuX0;
+        int y0 = ctxMenuY0;
+        int w = ctxMenuW;
+        int h = ctxMenuH;
+
+        g.fill(x0 + 3, y0 + 3, x0 + w + 3, y0 + h + 3, 0x70000000);
+        g.fill(x0 - 1, y0 - 1, x0 + w + 1, y0 + h + 1, 0xFF38D8FF);
+        g.fill(x0, y0, x0 + w, y0 + h, 0xF4121620);
+        g.fill(x0, y0, x0 + w, y0 + CTX_HEADER_H, 0xFF1A202E);
+        g.fill(x0, y0 + CTX_HEADER_H, x0 + w, y0 + CTX_HEADER_H + 1, 0xFF2D3548);
+
+        String headerTitle = "X: " + ctxBlockX + "  Z: " + ctxBlockZ;
+        int dist = (int) Math.round(Math.hypot(ctxBlockX + 0.5 - playerX, ctxBlockZ + 0.5 - playerZ));
+        String headerSub = Lang.s("map.ctx.chunk_dist", ctxBlockX >> 4, ctxBlockZ >> 4, formatShortDist(dist));
+        g.text(this.font, headerTitle, x0 + 7, y0 + 4, 0xFF38D8FF, true);
+        g.text(this.font, headerSub, x0 + 7, y0 + 15, 0xFF9AA0B0, false);
+
+        for (int i = 0; i < ctxItems.size(); i++) {
+            CtxMenuItem item = ctxItems.get(i);
+            int ry0 = y0 + CTX_HEADER_H + 2 + i * CTX_ITEM_H;
+            int ry1 = ry0 + CTX_ITEM_H;
+            boolean hov = mouseX >= x0 + 1 && mouseX < x0 + w - 1 && mouseY >= ry0 && mouseY < ry1;
+            if (hov) {
+                g.fill(x0 + 1, ry0, x0 + w - 1, ry1, 0xFF253046);
+                g.fill(x0 + 1, ry0, x0 + 3, ry1, item.accentColor());
+            }
+            g.fill(x0 + 7, ry0 + 7, x0 + 11, ry0 + 11, item.accentColor());
+            g.text(this.font, item.label(), x0 + 16, ry0 + 5, hov ? 0xFFFFFFFF : 0xFFD8DEE9, hov);
+        }
+    }
+
+    private static String formatShortDist(int meters) {
+        if (meters < 1000) {
+            return Lang.s("hud.dist_m", meters);
+        }
+        return Lang.s("hud.dist_km", String.format(Locale.ROOT, "%.1f", meters / 1000.0));
     }
 
     private void drawZoomButtonIcon(GuiGraphicsExtractor g, int x0, int y0, int x1, int y1,
@@ -1295,7 +1648,7 @@ public class MapScreen extends Screen {
         }
     }
 
-    private void drawPlannedAreaDev(GuiGraphicsExtractor g, Map<Long, MapCache.ChunkColors> cache,
+    private void drawPlannedAreaDev(GuiGraphicsExtractor g,
                                     LocalPlayer player, double mapCX, double mapCY,
                                     int minCx, int maxCx, int minCz, int maxCz) {
         int aMinX = AreaPlan.minCx();
@@ -1484,6 +1837,184 @@ public class MapScreen extends Screen {
         }
     }
 
+    private void drawBaseZonesDev(GuiGraphicsExtractor g, String dimensionId, double mapCX, double mapCY) {
+        List<BaseAreaStore.BaseZone> zones = BaseAreaStore.zonesForDimension(dimensionId);
+        if (zones.isEmpty()) return;
+        int t = Math.max(2, (int) Math.round(dev));
+        for (BaseAreaStore.BaseZone z : zones) {
+            int bx0 = (int) Math.round((mapCX + (z.minX() - centerX) * scale) * dev);
+            int bx1 = (int) Math.round((mapCX + ((z.maxX() + 1) - centerX) * scale) * dev);
+            int by0 = (int) Math.round((mapCY + (z.minZ() - centerZ) * scale) * dev);
+            int by1 = (int) Math.round((mapCY + ((z.maxZ() + 1) - centerZ) * scale) * dev);
+            if (bx1 < clipX0 || bx0 > clipX1 || by1 < clipY0 || by0 > clipY1) continue;
+            int fill = z.enabled() ? 0x3340D080 : 0x1E667788;
+            int border = z.enabled() ? (z.protectBreak() ? 0xEE50E088 : 0xCC70C8FF) : 0x99667788;
+            fillI(g, bx0, by0, bx1, by1, fill);
+            fillI(g, bx0, by0, bx1, by0 + t, border);
+            fillI(g, bx0, by1 - t, bx1, by1, border);
+            fillI(g, bx0, by0, bx0 + t, by1, border);
+            fillI(g, bx1 - t, by0, bx1, by1, border);
+        }
+    }
+
+    private void drawBaseZoneLabels(GuiGraphicsExtractor g, String dimensionId, double mapCX, double mapCY) {
+        for (BaseAreaStore.BaseZone z : BaseAreaStore.zonesForDimension(dimensionId)) {
+            int sx0 = (int) Math.round(mapCX + (z.minX() - centerX) * scale);
+            int sx1 = (int) Math.round(mapCX + ((z.maxX() + 1) - centerX) * scale);
+            int sy0 = (int) Math.round(mapCY + (z.minZ() - centerZ) * scale);
+            if (sx1 - sx0 < 28 || sy0 < TOP_BAR + 2 || sy0 > this.height - BOTTOM_BAR - 12) continue;
+            String label = this.font.plainSubstrByWidth(z.name(), Math.max(24, (sx1 - sx0) - 6));
+            g.text(this.font, label, sx0 + 4, sy0 + 3, z.enabled() ? 0xFF7CE8A8 : 0xFFAAB4C4, true);
+        }
+    }
+
+    private void drawBaseObjectsDev(GuiGraphicsExtractor g, String dimensionId, double mapCX, double mapCY) {
+        BaseAreaStore.BaseState base = BaseAreaStore.state();
+        int r = Math.max(2, (int) Math.round(2.8 * dev));
+
+        if (base.pinnedNoPortalEnabled && base.pinnedNoPortalCenter != null && dimensionId.equals(base.pinnedNoPortalDim)) {
+            int rad = base.pinnedNoPortalRadius;
+            BlockPos c = base.pinnedNoPortalCenter;
+            int rx0 = (int) Math.round((mapCX + (c.getX() - rad - centerX) * scale) * dev);
+            int rx1 = (int) Math.round((mapCX + (c.getX() + rad - centerX) * scale) * dev);
+            int ry0 = (int) Math.round((mapCY + (c.getZ() - rad - centerZ) * scale) * dev);
+            int ry1 = (int) Math.round((mapCY + (c.getZ() + rad - centerZ) * scale) * dev);
+            int t = Math.max(1, (int) Math.round(dev));
+            fillI(g, rx0, ry0, rx1, ry0 + t, 0xAAE060FF);
+            fillI(g, rx0, ry1 - t, rx1, ry1, 0xAAE060FF);
+            fillI(g, rx0, ry0, rx0 + t, ry1, 0xAAE060FF);
+            fillI(g, rx1 - t, ry0, rx1, ry1, 0xAAE060FF);
+        }
+
+        if (dimensionId.equals(base.baseDimension)) {
+            for (BlockPos p : base.beds) drawBaseDot(g, mapCX, mapCY, p, r, 0xFFFF6688);
+            if (base.manualBedPos != null) drawBaseDot(g, mapCX, mapCY, base.manualBedPos, r + 1, 0xFFFF3366);
+            for (BlockPos p : base.gearChests) drawBaseDot(g, mapCX, mapCY, p, r, 0xFFFFC840);
+            for (BlockPos p : base.bufferChests) drawBaseDot(g, mapCX, mapCY, p, r, 0xFF38D8FF);
+            for (BlockPos p : base.craftingTables) drawBaseDot(g, mapCX, mapCY, p, r - 1, 0xFF60D8FF);
+            for (BlockPos p : base.enderChests) drawBaseDot(g, mapCX, mapCY, p, r, 0xFFAA66FF);
+        }
+
+        for (BaseAreaStore.PortalEntry pe : base.portals) {
+            if (dimensionId.equals(pe.dimension())) {
+                drawDiamondDev(g,
+                        (int) Math.round((mapCX + (pe.pos().getX() + 0.5 - centerX) * scale) * dev),
+                        (int) Math.round((mapCY + (pe.pos().getZ() + 0.5 - centerZ) * scale) * dev),
+                        r + 1, Math.max(1, (int) Math.round(dev)), 0xFFFFFFFF, 0xFFCC55FF);
+            }
+        }
+
+        BlockPos forest = BaseAreaStore.activeForestTarget != null ? BaseAreaStore.activeForestTarget : base.manualForestPos;
+        if (forest != null && "minecraft:overworld".equals(dimensionId)) {
+            drawDiamondDev(g,
+                    (int) Math.round((mapCX + (forest.getX() + 0.5 - centerX) * scale) * dev),
+                    (int) Math.round((mapCY + (forest.getZ() + 0.5 - centerZ) * scale) * dev),
+                    r + 2, Math.max(1, (int) Math.round(dev)), 0xFFFFFFFF, 0xFF50FF70);
+        }
+    }
+
+    private void drawBaseDot(GuiGraphicsExtractor g, double mapCX, double mapCY, BlockPos p, int r, int color) {
+        int sx = (int) Math.round((mapCX + (p.getX() + 0.5 - centerX) * scale) * dev);
+        int sy = (int) Math.round((mapCY + (p.getZ() + 0.5 - centerZ) * scale) * dev);
+        if (sx + r < clipX0 || sx - r > clipX1 || sy + r < clipY0 || sy - r > clipY1) return;
+        int rr = Math.max(2, r);
+        fillI(g, sx - rr - 1, sy - rr - 1, sx + rr + 1, sy + rr + 1, 0xE0000000);
+        fillI(g, sx - rr, sy - rr, sx + rr, sy + rr, color);
+    }
+
+    private void drawBaseBar(GuiGraphicsExtractor g, String dimensionId, int mouseX, int mouseY) {
+        baseBarY0 = TOP_BAR;
+        baseBarY1 = TOP_BAR + 20;
+        g.fill(0, baseBarY0, this.width, baseBarY1, 0xE8121B17);
+        g.fill(0, baseBarY1 - 1, this.width, baseBarY1, 0xFF2D5944);
+
+        bbSelectX0 = bbSelectX1 = 0;
+        bbCoordsX0 = bbCoordsX1 = 0;
+        bbR50X0 = bbR50X1 = 0;
+        bbScanX0 = bbScanX1 = 0;
+        bbProtX0 = bbProtX1 = 0;
+        bbBotX0 = bbBotX1 = 0;
+        bbClearX0 = bbClearX1 = 0;
+
+        int cy = baseBarY0 + 6;
+        int by0 = baseBarY0 + 2;
+        int by1 = baseBarY1 - 3;
+
+        if (selectingBaseArea) {
+            String cancelLabel = Lang.s("common.cancel");
+            bbClearX1 = this.width - 8;
+            bbClearX0 = bbClearX1 - this.font.width(cancelLabel) - 10;
+            drawMiniButton(g, bbClearX0, bbClearX1, by0, by1, cancelLabel,
+                    0xFF5A2A2A, 0xFF7A3838, mouseX, mouseY);
+
+            String coordsLabel = Lang.s("area.btn_coords");
+            bbCoordsX1 = bbClearX0 - 4;
+            bbCoordsX0 = bbCoordsX1 - this.font.width(coordsLabel) - 10;
+            drawMiniButton(g, bbCoordsX0, bbCoordsX1, by0, by1, coordsLabel,
+                    0xFF1F7A4D, 0xFF2AA367, mouseX, mouseY);
+
+            String hint = Lang.s("base.select_hint");
+            if (this.font.width(hint) > bbCoordsX0 - 14) {
+                hint = Lang.s("base.select_hint_short");
+            }
+            g.text(this.font, hint, 8, cy, 0xFF50E088, true);
+            return;
+        }
+
+        int rx = this.width - 8;
+
+        String clearTxt = Lang.s("base.bar.clear");
+        bbClearX1 = rx;
+        bbClearX0 = bbClearX1 - this.font.width(clearTxt) - 10;
+        drawMiniButton(g, bbClearX0, bbClearX1, by0, by1, clearTxt, 0xFF5A2A2A, 0xFF7A3838, mouseX, mouseY);
+        rx = bbClearX0 - 4;
+
+        String botTxt = Lang.s("button.bot");
+        bbBotX1 = rx;
+        bbBotX0 = bbBotX1 - this.font.width(botTxt) - 10;
+        drawMiniButton(g, bbBotX0, bbBotX1, by0, by1, botTxt, 0xFF5A3D82, 0xFF7B4FD6, mouseX, mouseY);
+        rx = bbBotX0 - 4;
+
+        BaseAreaStore.BaseState base = BaseAreaStore.state();
+        String protTxt = Lang.s("base.bar.protect", base.baseProtectBreak ? Lang.s("common.on") : Lang.s("common.off"));
+        bbProtX1 = rx;
+        bbProtX0 = bbProtX1 - this.font.width(protTxt) - 10;
+        drawMiniButton(g, bbProtX0, bbProtX1, by0, by1, protTxt,
+                base.baseProtectBreak ? 0xFF1F7A4D : 0xFF262A34,
+                base.baseProtectBreak ? 0xFF2AA367 : 0xFF363C4A, mouseX, mouseY);
+        rx = bbProtX0 - 4;
+
+        String scanTxt = Lang.s("base.bar.scan");
+        bbScanX1 = rx;
+        bbScanX0 = bbScanX1 - this.font.width(scanTxt) - 10;
+        drawMiniButton(g, bbScanX0, bbScanX1, by0, by1, scanTxt, 0xFF28557A, 0xFF3674A6, mouseX, mouseY);
+        rx = bbScanX0 - 4;
+
+        String r50Txt = Lang.s("base.btn.r50");
+        bbR50X1 = rx;
+        bbR50X0 = bbR50X1 - this.font.width(r50Txt) - 10;
+        drawMiniButton(g, bbR50X0, bbR50X1, by0, by1, r50Txt, 0xFF28557A, 0xFF3674A6, mouseX, mouseY);
+        rx = bbR50X0 - 4;
+
+        String coordsTxt = Lang.s("area.btn_coords");
+        bbCoordsX1 = rx;
+        bbCoordsX0 = bbCoordsX1 - this.font.width(coordsTxt) - 10;
+        drawMiniButton(g, bbCoordsX0, bbCoordsX1, by0, by1, coordsTxt, 0xFF2E384D, 0xFF42516E, mouseX, mouseY);
+        rx = bbCoordsX0 - 4;
+
+        String selTxt = Lang.s("base.bar.select");
+        bbSelectX1 = rx;
+        bbSelectX0 = bbSelectX1 - this.font.width(selTxt) - 10;
+        drawMiniButton(g, bbSelectX0, bbSelectX1, by0, by1, selTxt, 0xFF1F7A4D, 0xFF2AA367, mouseX, mouseY);
+
+        int zCount = BaseAreaStore.zonesForDimension(dimensionId).size();
+        String summary = Lang.s("base.bar.summary", zCount, base.beds.size(), base.portals.size());
+        int maxW = bbSelectX0 - 14;
+        if (maxW > 20) {
+            g.text(this.font, fitText(summary, maxW), 8, cy, 0xFF7CE8A8, true);
+        }
+    }
+
     private void drawMiniButton(GuiGraphicsExtractor g, int x0, int x1, int y0, int y1,
                                 String text, int bg, int bgHover, int mouseX, int mouseY) {
         boolean hover = mouseX >= x0 && mouseX < x1 && mouseY >= y0 && mouseY < y1;
@@ -1618,7 +2149,6 @@ public class MapScreen extends Screen {
     }
 
     private void drawTerrainTextured(GuiGraphicsExtractor g, String dimensionId,
-                                     Map<Long, MapCache.ChunkColors> cache,
                                      double mapCX, double mapCY, int minCx, int maxCx, int minCz, int maxCz) {
         double pxPerBlock = scale * dev;
         int lodIdx = pxPerBlock >= 0.5 ? 0 : (pxPerBlock >= 0.25 ? 1 : 2);
@@ -1646,7 +2176,7 @@ public class MapScreen extends Screen {
                 if (!regionKeys.contains(MapCache.key(rx, rz))) {
                     continue;
                 }
-                MapTextures.Lod lod = MapTextures.acquire(dimensionId, rx, rz, lodIdx, cache, frame, false);
+                MapTextures.Lod lod = MapTextures.acquire(dimensionId, rx, rz, lodIdx, frame, false);
                 if (lod == null) {
                     continue;
                 }
@@ -1716,7 +2246,7 @@ public class MapScreen extends Screen {
         return chunk instanceof LevelChunk && !(chunk instanceof EmptyLevelChunk);
     }
 
-    private void addVisible(int cx, int cz, MapCache.ChunkColors colors) {
+    private void addVisible(int cx, int cz, int[] colors) {
         if (visCount == visCx.length) {
             int n = visCount * 2;
             visCx = Arrays.copyOf(visCx, n);
@@ -1777,7 +2307,7 @@ public class MapScreen extends Screen {
         }
     }
 
-    private void drawPredictedStructures(GuiGraphicsExtractor g, Map<Long, MapCache.ChunkColors> cache,
+    private void drawPredictedStructures(GuiGraphicsExtractor g,
                                          String dimensionId, double mapCX, double mapCY,
                                          int minCx, int maxCx, int minCz, int maxCz,
                                          int mouseX, int mouseY, boolean inMap) {
@@ -1823,8 +2353,8 @@ public class MapScreen extends Screen {
             if (sxDev < clipX0 - pad || sxDev > clipX1 + pad || syDev < clipY0 - pad || syDev > clipY1 + pad) {
                 continue;
             }
-            boolean visited = cache.containsKey(MapCache.key(st.chunkX(), st.chunkZ()))
-                    || cache.containsKey(MapCache.key(st.blockX() >> 4, st.blockZ() >> 4));
+            boolean visited = ProjectMap.hasChunk(dimensionId, st.chunkX(), st.chunkZ())
+                    || ProjectMap.hasChunk(dimensionId, st.blockX() >> 4, st.blockZ() >> 4);
             if (inMap && Math.abs(mxDev - sxDev) <= hitR && Math.abs(myDev - syDev) <= hitR) {
                 double dx = mxDev - sxDev;
                 double dy = myDev - syDev;
@@ -2040,6 +2570,10 @@ public class MapScreen extends Screen {
                     ChunkVaultClient.toggleAutopilot();
                     return true;
                 }
+                if (ChunkVaultClient.matchesOpenBot(event)) {
+                    Minecraft.getInstance().setScreenAndShow(new BotScreen(this));
+                    return true;
+                }
             }
         }
         return super.keyPressed(event);
@@ -2049,6 +2583,89 @@ public class MapScreen extends Screen {
     public boolean mouseClicked(MouseButtonEvent event, boolean isDoubleClick) {
         double mx = event.x();
         double my = event.y();
+
+        if (ctxMenuOpen) {
+            if (event.button() == InputConstants.MOUSE_BUTTON_LEFT
+                    && mx >= ctxMenuX0 && mx < ctxMenuX0 + ctxMenuW
+                    && my >= ctxMenuY0 && my < ctxMenuY0 + ctxMenuH) {
+                int idx = (int) Math.floor((my - (ctxMenuY0 + CTX_HEADER_H + 2)) / CTX_ITEM_H);
+                if (idx >= 0 && idx < ctxItems.size()) {
+                    UiSound.click();
+                    String id = ctxItems.get(idx).id();
+                    ctxMenuOpen = false;
+                    switch (id) {
+                        case "fly" -> {
+                            if (ElytraAutopilot.get().startGoto(ctxBlockX, null, ctxBlockZ, false)) {
+                                Minecraft.getInstance().setScreenAndShow(null);
+                            }
+                        }
+                        case "fly_land" -> {
+                            if (ElytraAutopilot.get().startGoto(ctxBlockX, null, ctxBlockZ, true)) {
+                                Minecraft.getInstance().setScreenAndShow(null);
+                            }
+                        }
+                        case "base_r64" -> {
+                            Minecraft mc = Minecraft.getInstance();
+                            String dim = mc.level != null ? mc.level.dimension().identifier().toString() : "minecraft:overworld";
+                            BaseAreaStore.BaseZone added = BaseAreaStore.addZoneRadius(dim, null, ctxBlockX, ctxBlockZ, 64);
+                            if (added != null) {
+                                showToast(Lang.s("base.toast.added", added.name()));
+                                if (ChunkVaultSettings.get().botAutoScanBase()) {
+                                    BaseScanner.scanNow(mc, false);
+                                }
+                            }
+                        }
+                        case "forest_here" -> {
+                            Minecraft mc = Minecraft.getInstance();
+                            int wy = mc.player != null ? (int) Math.floor(mc.player.getY()) : 64;
+                            BlockPos pos = new BlockPos(ctxBlockX, wy, ctxBlockZ);
+                            BaseAreaStore.state().setManualForestPos(pos);
+                            BaseAreaStore.activeForestTarget = pos;
+                            showToast(Lang.s("bot.toast.forest_set", ctxBlockX, ctxBlockZ));
+                        }
+                        case "add_wp" -> {
+                            Minecraft mc = Minecraft.getInstance();
+                            String dim = mc.level != null ? mc.level.dimension().identifier().toString() : "minecraft:overworld";
+                            int wy = mc.player != null ? (int) Math.floor(mc.player.getY()) : 64;
+                            mc.setScreenAndShow(new WaypointEditScreen(this, dim, ctxBlockX, wy, ctxBlockZ));
+                        }
+                        case "edit_wp" -> {
+                            if (ctxWaypoint != null) {
+                                Minecraft.getInstance().setScreenAndShow(new WaypointEditScreen(this, ctxWaypoint));
+                            }
+                        }
+                        case "delete_wp" -> {
+                            if (ctxWaypoint != null) {
+                                WaypointStore.remove(ctxWaypoint.id());
+                                showToast(Lang.s("wp.deleted", ctxWaypoint.name()));
+                            }
+                        }
+                        case "copy" -> {
+                            Minecraft.getInstance().keyboardHandler.setClipboard(ctxBlockX + " " + ctxBlockZ);
+                            showToast(Lang.s("map.ctx.copied", ctxBlockX, ctxBlockZ));
+                        }
+                        case "center" -> recenterOnPlayer();
+                        case "stop" -> {
+                            ChunkVaultClient.stopAutopilot();
+                            showToast(Lang.s("autopilot.elytra.stopped"));
+                        }
+                    }
+                }
+                return true;
+            }
+            if (event.button() == InputConstants.MOUSE_BUTTON_RIGHT) {
+                boolean inAreaBar = areaBarY1 > areaBarY0 && my >= areaBarY0 && my < areaBarY1;
+                boolean inBaseBar = baseBarY1 > baseBarY0 && my >= baseBarY0 && my < baseBarY1;
+                boolean inFilter = filterPanelOpen && fpX1 > fpX0 && mx >= fpX0 && mx < fpX1 && my >= fpY0 && my < fpY1;
+                if (my >= TOP_BAR && my < this.height - BOTTOM_BAR && !inAreaBar && !inBaseBar && !inFilter) {
+                    UiSound.click();
+                    openContextMenu(mx, my);
+                    return true;
+                }
+            }
+            ctxMenuOpen = false;
+            return true;
+        }
 
         if (filterPanelOpen && fpX1 > fpX0 && mx >= fpX0 && mx < fpX1 && my >= fpY0 && my < fpY1) {
             return handleFilterPanelClick(event, isDoubleClick);
@@ -2150,6 +2767,9 @@ public class MapScreen extends Screen {
             if (areaX1 > areaX0 && mx >= areaX0 && mx < areaX1) {
                 UiSound.click();
                 trimConfirmUntil = 0;
+                basePanelOpen = false;
+                selectingBaseArea = false;
+                draggingBaseArea = false;
                 if (!AreaPlan.isActive()) {
                     selectingArea = !selectingArea;
                     areaPanelOpen = selectingArea;
@@ -2168,11 +2788,94 @@ public class MapScreen extends Screen {
                 Minecraft.getInstance().setScreenAndShow(new SettingsScreen(this));
                 return true;
             }
+            if (mx >= baseBtnX0 && mx < baseBtnX1) {
+                UiSound.click();
+                areaPanelOpen = false;
+                selectingArea = false;
+                draggingArea = false;
+                basePanelOpen = !basePanelOpen;
+                if (!basePanelOpen) {
+                    selectingBaseArea = false;
+                    draggingBaseArea = false;
+                }
+                return true;
+            }
+            if (mx >= botBtnX0 && mx < botBtnX1) {
+                UiSound.click();
+                Minecraft.getInstance().setScreenAndShow(new BotScreen(this));
+                return true;
+            }
             if (backSrvX1 > backSrvX0 && mx >= backSrvX0 && mx < backSrvX1) {
                 UiSound.click();
                 PreviewModeState.returnToServer();
                 return true;
             }
+        }
+
+        if (event.button() == InputConstants.MOUSE_BUTTON_LEFT && baseBarY1 > baseBarY0
+                && my >= baseBarY0 && my < baseBarY1) {
+            Minecraft mc = Minecraft.getInstance();
+            String dim = mc.level != null ? mc.level.dimension().identifier().toString() : "minecraft:overworld";
+            if (selectingBaseArea) {
+                if (bbCoordsX1 > bbCoordsX0 && mx >= bbCoordsX0 && mx < bbCoordsX1) {
+                    UiSound.click();
+                    mc.setScreenAndShow(new BaseAreaInputScreen(this));
+                    return true;
+                }
+                if (bbClearX1 > bbClearX0 && mx >= bbClearX0 && mx < bbClearX1) {
+                    UiSound.click();
+                    selectingBaseArea = false;
+                    draggingBaseArea = false;
+                    return true;
+                }
+                return true;
+            }
+            if (bbSelectX1 > bbSelectX0 && mx >= bbSelectX0 && mx < bbSelectX1) {
+                UiSound.click();
+                selectingBaseArea = true;
+                draggingBaseArea = false;
+                return true;
+            }
+            if (bbCoordsX1 > bbCoordsX0 && mx >= bbCoordsX0 && mx < bbCoordsX1) {
+                UiSound.click();
+                mc.setScreenAndShow(new BaseAreaInputScreen(this));
+                return true;
+            }
+            if (bbR50X1 > bbR50X0 && mx >= bbR50X0 && mx < bbR50X1) {
+                UiSound.click();
+                if (mc.player != null) {
+                    BaseAreaStore.BaseZone added = BaseAreaStore.addZoneRadius(dim, null,
+                            (int) Math.floor(mc.player.getX()),
+                            (int) Math.floor(mc.player.getZ()), 50);
+                    if (added != null) showToast(Lang.s("base.toast.added", added.name()));
+                    if (ChunkVaultSettings.get().botAutoScanBase()) BaseScanner.scanNow(mc, false);
+                }
+                return true;
+            }
+            if (bbScanX1 > bbScanX0 && mx >= bbScanX0 && mx < bbScanX1) {
+                UiSound.click();
+                BaseScanner.scanNow(mc, true);
+                return true;
+            }
+            if (bbProtX1 > bbProtX0 && mx >= bbProtX0 && mx < bbProtX1) {
+                UiSound.click();
+                boolean next = !BaseAreaStore.state().baseProtectBreak;
+                BaseAreaStore.state().setBaseProtectBreak(next);
+                showToast(Lang.s("base.bar.protect", next ? Lang.s("common.on") : Lang.s("common.off")));
+                return true;
+            }
+            if (bbBotX1 > bbBotX0 && mx >= bbBotX0 && mx < bbBotX1) {
+                UiSound.click();
+                mc.setScreenAndShow(new BotScreen(this));
+                return true;
+            }
+            if (bbClearX1 > bbClearX0 && mx >= bbClearX0 && mx < bbClearX1) {
+                UiSound.click();
+                BaseAreaStore.state().clearZonesForDimension(dim);
+                showToast(Lang.s("base.toast.cleared"));
+                return true;
+            }
+            return true;
         }
 
         if (event.button() == InputConstants.MOUSE_BUTTON_LEFT && areaBarY1 > areaBarY0
@@ -2272,6 +2975,11 @@ public class MapScreen extends Screen {
         trimConfirmUntil = 0;
 
         if (event.button() == InputConstants.MOUSE_BUTTON_RIGHT) {
+            if (selectingBaseArea) {
+                selectingBaseArea = false;
+                draggingBaseArea = false;
+                return true;
+            }
             if (selectingArea) {
                 selectingArea = false;
                 draggingArea = false;
@@ -2281,13 +2989,15 @@ public class MapScreen extends Screen {
                 return true;
             }
             boolean inAreaBar = areaBarY1 > areaBarY0 && my >= areaBarY0 && my < areaBarY1;
+            boolean inBaseBar = baseBarY1 > baseBarY0 && my >= baseBarY0 && my < baseBarY1;
             if (inAreaBar && abPilotX1 > abPilotX0 && mx >= abPilotX0 && mx < abPilotX1) {
                 UiSound.click();
                 Minecraft.getInstance().setScreenAndShow(new SettingsScreen(this, SettingsScreen.TAB_AUTOPILOT));
                 return true;
             }
-            if (my >= TOP_BAR && my < this.height - BOTTOM_BAR && !inAreaBar) {
-                recenterOnPlayer();
+            if (my >= TOP_BAR && my < this.height - BOTTOM_BAR && !inAreaBar && !inBaseBar) {
+                UiSound.click();
+                openContextMenu(mx, my);
                 return true;
             }
             return false;
@@ -2295,6 +3005,16 @@ public class MapScreen extends Screen {
 
         if (event.button() == InputConstants.MOUSE_BUTTON_LEFT
                 && my >= TOP_BAR && my < this.height - BOTTOM_BAR) {
+            if (selectingBaseArea) {
+                draggingBaseArea = true;
+                double mapCX = this.width / 2.0;
+                double mapCY = TOP_BAR + (this.height - TOP_BAR - BOTTOM_BAR) / 2.0;
+                baseStartBx = (int) Math.floor(centerX + (mx - mapCX) / scale);
+                baseStartBz = (int) Math.floor(centerZ + (my - mapCY) / scale);
+                baseEndBx = baseStartBx;
+                baseEndBz = baseStartBz;
+                return true;
+            }
             if (selectingArea && ProjectMap.isOpen()) {
                 draggingArea = true;
                 areaStartCx = screenToChunkX(mx);
@@ -2355,6 +3075,13 @@ public class MapScreen extends Screen {
 
     @Override
     public boolean mouseDragged(MouseButtonEvent event, double dragX, double dragY) {
+        if (event.button() == InputConstants.MOUSE_BUTTON_LEFT && draggingBaseArea) {
+            double mapCX = this.width / 2.0;
+            double mapCY = TOP_BAR + (this.height - TOP_BAR - BOTTOM_BAR) / 2.0;
+            baseEndBx = (int) Math.floor(centerX + (event.x() - mapCX) / scale);
+            baseEndBz = (int) Math.floor(centerZ + (event.y() - mapCY) / scale);
+            return true;
+        }
         if (event.button() == InputConstants.MOUSE_BUTTON_LEFT && draggingArea) {
             areaEndCx = screenToChunkX(event.x());
             areaEndCz = screenToChunkZ(event.y());
@@ -2375,6 +3102,28 @@ public class MapScreen extends Screen {
 
     @Override
     public boolean mouseReleased(MouseButtonEvent event) {
+        if (event.button() == InputConstants.MOUSE_BUTTON_LEFT && draggingBaseArea) {
+            draggingBaseArea = false;
+            selectingBaseArea = false;
+            double mapCX = this.width / 2.0;
+            double mapCY = TOP_BAR + (this.height - TOP_BAR - BOTTOM_BAR) / 2.0;
+            baseEndBx = (int) Math.floor(centerX + (event.x() - mapCX) / scale);
+            baseEndBz = (int) Math.floor(centerZ + (event.y() - mapCY) / scale);
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.level != null) {
+                String dim = mc.level.dimension().identifier().toString();
+                BaseAreaStore.BaseZone added = BaseAreaStore.addZoneFromBlocks(
+                        dim, null, baseStartBx, baseStartBz, baseEndBx, baseEndBz);
+                basePanelOpen = true;
+                if (added != null) {
+                    showToast(Lang.s("base.toast.added", added.name()));
+                    if (ChunkVaultSettings.get().botAutoScanBase()) {
+                        BaseScanner.scanNow(mc, false);
+                    }
+                }
+            }
+            return true;
+        }
         if (event.button() == InputConstants.MOUSE_BUTTON_LEFT && draggingArea) {
             draggingArea = false;
             selectingArea = false;
@@ -2391,6 +3140,10 @@ public class MapScreen extends Screen {
         }
         if (event.button() == InputConstants.MOUSE_BUTTON_LEFT && draggingMap) {
             draggingMap = false;
+            if (!dragged && hoveredWaypoint != null) {
+                Minecraft.getInstance().setScreenAndShow(new WaypointEditScreen(this, hoveredWaypoint));
+                return true;
+            }
             if (!dragged && hoveredPin != null && ProjectMap.isOpen()) {
                 Minecraft mc = Minecraft.getInstance();
                 if (mc.level != null) {
@@ -2411,6 +3164,7 @@ public class MapScreen extends Screen {
         if (scrollY == 0) {
             return false;
         }
+        ctxMenuOpen = false;
         if (filterPanelOpen && fpX1 > fpX0 && mouseX >= fpX0 && mouseX < fpX1 && mouseY >= fpY0 && mouseY < fpY1) {
             return true;
         }
@@ -2428,9 +3182,18 @@ public class MapScreen extends Screen {
 
     @Override
     public void onClose() {
+        if (ctxMenuOpen) {
+            ctxMenuOpen = false;
+            return;
+        }
         if (filterPanelOpen) {
             filterPanelOpen = false;
             unfocusFilterSearch();
+            return;
+        }
+        if (selectingBaseArea) {
+            selectingBaseArea = false;
+            draggingBaseArea = false;
             return;
         }
         if (selectingArea) {

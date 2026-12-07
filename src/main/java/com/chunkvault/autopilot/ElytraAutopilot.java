@@ -2,12 +2,15 @@ package com.chunkvault.autopilot;
 
 import com.chunkvault.ChunkVaultClient;
 import com.chunkvault.Lang;
+import com.chunkvault.bot.WoodcutterBot;
 import com.chunkvault.gui.ProjectMap;
 import com.chunkvault.save.ContainerContentReader;
 import com.chunkvault.state.AreaPlan;
 import com.chunkvault.state.ChunkVaultSettings;
+import com.chunkvault.state.PlayerPlacementTracker;
 import com.chunkvault.state.RecordingState;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
@@ -19,10 +22,12 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket;
 import net.minecraft.sounds.SoundEvents;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.ExperienceOrb;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.projectile.FireworkRocketEntity;
 import net.minecraft.world.inventory.ChestMenu;
@@ -59,6 +64,7 @@ public final class ElytraAutopilot {
         EMERGENCY_LAND,
         REPAIR_LANDING,
         REPAIR_MINING,
+        REPAIR_XP,
         REPAIR_SURFACE,
         REPAIR_TAKEOFF,
         RESTOCK_LANDING,
@@ -86,13 +92,59 @@ public final class ElytraAutopilot {
         CLOSE_ECHEST_RETURN,
         BREAK_ECHEST,
         PICKUP_ECHEST,
+        CRAFT_FIREWORKS,
         FINISH
     }
+
+    private enum XpRepairStep {
+        NONE,
+        DECIDE,
+        FIND_SHULKER_SPOT,
+        PLACE_SHULKER,
+        OPEN_SHULKER,
+        TAKE_XP,
+        CLOSE_SHULKER,
+        OPEN_SHULKER_RETURN,
+        PUT_XP_BACK,
+        CLOSE_SHULKER_RETURN,
+        BREAK_SHULKER,
+        PICKUP_SHULKER,
+        THROW_XP,
+        WAIT_ORBS
+    }
+
+    private enum TakeoffMode {
+        NONE,
+        CAUTIOUS_SLOPED,
+        VERTICAL_CLIMB,
+        VERTICAL_LEVEL_OUT
+    }
+
+    public enum FastLandingPhase {
+        APPROACH,
+        DIVE,
+        FLARE,
+        FINAL_GLIDE,
+        TOUCHDOWN
+    }
+
+    public record FastLandingControl(
+            FastLandingPhase nextPhase,
+            float targetPitch,
+            float pitchStep,
+            boolean steerToTarget,
+            float yawStep,
+            boolean brakingTurn,
+            boolean allowRocket
+    ) {}
 
     public static final double BORDER_MARGIN_ELYTRA = 32.0;
     public static final int MIN_DURABILITY_START = 20;
     public static final int ROCKET_RESERVE = 16;
     private static final int RESTOCK_TARGET_ROCKETS = 256;
+    private static final int XP_TARGET_PULL_COUNT = 128;
+    private static final int XP_COMBAT_HOLD_TICKS = 25;
+    private static final int XP_MAX_ACTIVE_TICKS = 2400;
 
     private static final float MAX_YAW_STEP = 8.0f;
     private static final float MAX_PITCH_STEP = 5.0f;
@@ -113,7 +165,7 @@ public final class ElytraAutopilot {
     private static final double NETHER_UP_BAND = 2.0;
     private static final double NETHER_MAX_Y = 121.0;
 
-    private static final int TAKEOFF_TIMEOUT_TICKS = 120;
+    private static final int TAKEOFF_TIMEOUT_TICKS = 160;
     private static final int TAKEOFF_BOOST_TICKS = 90;
 
     private static final ElytraAutopilot INSTANCE = new ElytraAutopilot();
@@ -124,6 +176,13 @@ public final class ElytraAutopilot {
     private volatile BlockPos landSeekTarget;
     private volatile double smoothedSpeedBps;
 
+    private volatile boolean gotoMode;
+    private volatile BlockPos gotoTarget;
+    private volatile String gotoDimension = "";
+    private volatile boolean gotoLandOnArrival;
+    private volatile boolean gotoCustomY;
+    private boolean gotoArrivalLandRequested;
+
     private boolean savedPauseValid;
     private boolean savedPauseOnLostFocus;
     private boolean ecoFpsApplied;
@@ -133,6 +192,7 @@ public final class ElytraAutopilot {
     private int pendingRestoreSlot = -1;
     private boolean glideClimbing;
     private BlockPos landingTarget;
+    private FastLandingPhase fastLandingPhase = FastLandingPhase.APPROACH;
     private boolean orbitAlertActive;
     private int avoidHoldTicks;
     private boolean ecoRecover;
@@ -178,10 +238,46 @@ public final class ElytraAutopilot {
     private int restockTotalTicks;
     private boolean restockBreakingStarted;
     private int restockShulkerSlotBeforeBreak = -1;
+    private final FireworkCrafter fireworkCrafter = new FireworkCrafter();
+    private boolean restockCraftAttempted;
 
     private int autoLogTicks;
     private boolean autoLogSaveTriggered;
     private volatile boolean autoLogSaveDone;
+    private boolean autoLogDisconnectAfterSave;
+
+    private XpRepairStep xpStep = XpRepairStep.NONE;
+    private BlockPos xpShulkerPos;
+    private boolean xpShulkerKeepPlaced;
+    private int xpStepTicks;
+    private int xpTotalTicks;
+    private boolean xpBreakingStarted;
+    private int xpThrowCooldown;
+    private int xpCombatPauseTicks;
+    private int xpLastHurtMobTs = -1;
+    private volatile boolean xpCombatPaused;
+    private boolean xpCombatPausedNotified;
+    private int xpSavedHotbarSlot = -1;
+
+    private volatile TakeoffMode takeoffMode = TakeoffMode.NONE;
+    private float takeoffYaw;
+    private double takeoffSafeY;
+    private int verticalLevelOutTicks;
+    private boolean verticalTakeoffNotified;
+
+    private volatile boolean groundWalkActive;
+    private volatile boolean groundWalkForward;
+    private volatile boolean groundWalkJump;
+
+    private int xpShulkerCountBeforePlace = -1;
+    private boolean xpShulkerPlaced;
+    private int xpBreakSlotWaitTicks;
+
+    private int restockShulkerCountBeforePlace = -1;
+    private boolean restockShulkerPlaced;
+    private int restockEchestCountBeforePlace = -1;
+    private boolean restockEchestPlaced;
+    private int restockBreakSlotWaitTicks;
 
     private ElytraAutopilot() {}
 
@@ -213,6 +309,29 @@ public final class ElytraAutopilot {
         this.landSeekTarget = null;
     }
 
+    public boolean isGotoMode() {
+        return gotoMode && gotoTarget != null;
+    }
+
+    public BlockPos gotoTarget() {
+        return gotoTarget;
+    }
+
+    public String gotoDimension() {
+        return gotoDimension;
+    }
+
+    public boolean isGotoLandOnArrival() {
+        return gotoLandOnArrival;
+    }
+
+    public int effectiveTargetY(String dim) {
+        if (gotoMode && gotoCustomY && gotoTarget != null) {
+            return gotoTarget.getY();
+        }
+        return ChunkVaultSettings.get().autopilotTargetY(dim);
+    }
+
     public double smoothedSpeedBps() {
         return smoothedSpeedBps;
     }
@@ -221,6 +340,49 @@ public final class ElytraAutopilot {
         boolean j = jumpRequested;
         jumpRequested = false;
         return j;
+    }
+
+    public boolean isGroundWalking() {
+        return isActive() && !isFlying() && groundWalkActive;
+    }
+
+    public boolean groundWalkForward() {
+        return groundWalkForward;
+    }
+
+    public boolean groundWalkJump() {
+        return groundWalkJump;
+    }
+
+    private void clearGroundWalk() {
+        groundWalkActive = false;
+        groundWalkForward = false;
+        groundWalkJump = false;
+    }
+
+    private void walkTowardPoint(LocalPlayer player, Vec3 target) {
+        if (player == null || target == null) {
+            clearGroundWalk();
+            return;
+        }
+        double dx = target.x - player.getX();
+        double dz = target.z - player.getZ();
+        double distHoriz = Math.hypot(dx, dz);
+        float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+        player.setYRot(yaw);
+
+        Vec3 eye = player.getEyePosition();
+        double dy = target.y - eye.y;
+        float pitch = (float) Math.toDegrees(-Math.atan2(dy, Math.max(0.05, distHoriz)));
+        player.setXRot(Mth.clamp(pitch, -60.0f, 65.0f));
+
+        if (distHoriz > 0.25) {
+            groundWalkActive = true;
+            groundWalkForward = true;
+            groundWalkJump = player.horizontalCollision || (target.y > player.getY() + 0.45 && player.onGround());
+        } else {
+            clearGroundWalk();
+        }
     }
 
     public double estimatedRocketsPerSecond() {
@@ -249,6 +411,7 @@ public final class ElytraAutopilot {
                 || state == State.EMERGENCY_LAND
                 || state == State.REPAIR_LANDING
                 || state == State.REPAIR_MINING
+                || state == State.REPAIR_XP
                 || state == State.REPAIR_SURFACE
                 || state == State.REPAIR_TAKEOFF
                 || state == State.RESTOCK_LANDING
@@ -271,8 +434,18 @@ public final class ElytraAutopilot {
     public boolean isRepairing() {
         return state == State.REPAIR_LANDING
                 || state == State.REPAIR_MINING
+                || state == State.REPAIR_XP
                 || state == State.REPAIR_SURFACE
                 || state == State.REPAIR_TAKEOFF;
+    }
+
+    public boolean isXpRepairPausedForCombat() {
+        return state == State.REPAIR_XP && xpCombatPaused;
+    }
+
+    public boolean isVerticalTakeoff() {
+        return (state == State.REPAIR_TAKEOFF || (state == State.FLYING && takeoffBoostTicks > 0))
+                && (takeoffMode == TakeoffMode.VERTICAL_CLIMB || takeoffMode == TakeoffMode.VERTICAL_LEVEL_OUT);
     }
 
     public boolean isRestocking() {
@@ -281,6 +454,13 @@ public final class ElytraAutopilot {
 
     public boolean isAutoLogging() {
         return state == State.AUTOLOG_LANDING || state == State.AUTOLOG_WAIT_SAVE;
+    }
+
+    public boolean isLanding() {
+        return state == State.EMERGENCY_LAND
+                || state == State.REPAIR_LANDING
+                || state == State.RESTOCK_LANDING
+                || state == State.AUTOLOG_LANDING;
     }
 
     public boolean isEnderChestExhausted() {
@@ -421,7 +601,7 @@ public final class ElytraAutopilot {
 
     public static int elytraRepairThreshold() {
         int pct = ChunkVaultSettings.get().autopilotElytraRepairPercent();
-        return Math.max(8, (int) Math.round(432.0 * pct / 100.0));
+        return Math.max(8, (int) Math.floor(432.0 * pct / 100.0));
     }
 
     public static boolean hasUsableElytra(LocalPlayer player, int minDurability) {
@@ -463,6 +643,140 @@ public final class ElytraAutopilot {
                 && hasNonSilkPickaxe(player, 30);
     }
 
+    public static int countXpBottles(LocalPlayer player) {
+        if (player == null) {
+            return 0;
+        }
+        int total = 0;
+        ItemStack off = player.getOffhandItem();
+        if (!off.isEmpty() && off.is(Items.EXPERIENCE_BOTTLE)) {
+            total += off.getCount();
+        }
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = player.getInventory().getItem(i);
+            if (!st.isEmpty() && st.is(Items.EXPERIENCE_BOTTLE)) {
+                total += st.getCount();
+            }
+        }
+        return total;
+    }
+
+    public static int findXpBottleSlot(LocalPlayer player) {
+        if (player == null) {
+            return -1;
+        }
+        int sel = player.getInventory().getSelectedSlot();
+        if (sel >= 0 && sel < 9 && player.getInventory().getItem(sel).is(Items.EXPERIENCE_BOTTLE)) {
+            return sel;
+        }
+        for (int i = 0; i < 9; i++) {
+            if (player.getInventory().getItem(i).is(Items.EXPERIENCE_BOTTLE)) {
+                return i;
+            }
+        }
+        for (int i = 9; i < 36; i++) {
+            if (player.getInventory().getItem(i).is(Items.EXPERIENCE_BOTTLE)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    public static boolean isXpBottleShulker(ItemStack stack) {
+        if (stack == null || stack.isEmpty() || !ContainerContentReader.isShulkerStack(stack)) {
+            return false;
+        }
+        ItemContainerContents contents = stack.get(DataComponents.CONTAINER);
+        if (contents == null) {
+            return false;
+        }
+        return contents.nonEmptyItemCopyStream().anyMatch(st -> st.is(Items.EXPERIENCE_BOTTLE));
+    }
+
+    public static int findXpBottleShulkerSlot(LocalPlayer player) {
+        if (player == null) {
+            return -1;
+        }
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = player.getInventory().getItem(i);
+            if (isXpBottleShulker(st)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    public static boolean hasXpRepairSource(LocalPlayer player) {
+        return countXpBottles(player) > 0 || findXpBottleShulkerSlot(player) >= 0;
+    }
+
+    public static boolean isElytraFullyRepaired(LocalPlayer player) {
+        if (player == null) {
+            return false;
+        }
+        ItemStack chest = player.getItemBySlot(EquipmentSlot.CHEST);
+        return !chest.isEmpty() && chest.is(Items.ELYTRA) && chest.getDamageValue() == 0;
+    }
+
+    public boolean canStartXpRepair(LocalPlayer player) {
+        return hasMendingElytra(player) && hasXpRepairSource(player);
+    }
+
+    public boolean canStartAnyRepair(ClientLevel level, LocalPlayer player, ChunkVaultSettings s) {
+        return canStartXpRepair(player) || canStartBaritoneRepair(level, player, s);
+    }
+
+    private static boolean isCombatWeapon(ItemStack st) {
+        return st != null && !st.isEmpty()
+                && (st.is(ItemTags.SWORDS) || st.is(ItemTags.AXES) || st.is(Items.MACE) || st.is(Items.TRIDENT));
+    }
+
+    private static int ensureItemInHotbarSafe(Minecraft mc, LocalPlayer player, int invSlot) {
+        if (invSlot < 0) {
+            return -1;
+        }
+        if (invSlot < 9) {
+            return invSlot;
+        }
+        int targetHotbar = -1;
+        for (int i = 0; i < 9; i++) {
+            if (player.getInventory().getItem(i).isEmpty()) {
+                targetHotbar = i;
+                break;
+            }
+        }
+        if (targetHotbar < 0) {
+            for (int i = 8; i >= 0; i--) {
+                ItemStack st = player.getInventory().getItem(i);
+                if (!isCombatWeapon(st)
+                        && !st.is(ItemTags.PICKAXES)
+                        && !isSafeFlightRocket(st)
+                        && !st.is(Items.TOTEM_OF_UNDYING)
+                        && !st.is(Items.WATER_BUCKET)
+                        && !st.is(Items.POWDER_SNOW_BUCKET)
+                        && !st.is(Items.BUCKET)
+                        && !ContainerContentReader.isShulkerStack(st)) {
+                    targetHotbar = i;
+                    break;
+                }
+            }
+        }
+        if (targetHotbar < 0) {
+            for (int i = 8; i >= 0; i--) {
+                ItemStack st = player.getInventory().getItem(i);
+                if (!isCombatWeapon(st) && !st.is(Items.TOTEM_OF_UNDYING)) {
+                    targetHotbar = i;
+                    break;
+                }
+            }
+        }
+        if (targetHotbar < 0) {
+            targetHotbar = 8;
+        }
+        swapInventoryAndHotbar(mc, player, invSlot, targetHotbar);
+        return targetHotbar;
+    }
+
     public boolean canStartRestock(LocalPlayer player, ChunkVaultSettings s) {
         if (!s.autopilotAutoRestock()) {
             return false;
@@ -471,14 +785,44 @@ public final class ElytraAutopilot {
                 || (!enderChestExhausted && hasEnderChest(player) && hasSilkTouchPickaxe(player, 15));
     }
 
-    public boolean start() {
-        Minecraft mc = Minecraft.getInstance();
-        LocalPlayer player = mc.player;
-        ClientLevel level = mc.level;
-        if (player == null || level == null) {
-            return false;
-        }
-        ChunkVaultSettings s = ChunkVaultSettings.get();
+    private void clearGotoState() {
+        gotoMode = false;
+        gotoTarget = null;
+        gotoDimension = "";
+        gotoLandOnArrival = false;
+        gotoCustomY = false;
+        gotoArrivalLandRequested = false;
+    }
+
+    private void resetFlightRuntimeFields() {
+        enderChestExhausted = false;
+        alertReason = "";
+        currentTarget = null;
+        landSeekTarget = null;
+        landingTarget = null;
+        orbitAlertActive = false;
+        avoidHoldTicks = 0;
+        rocketCooldown = 0;
+        deployCooldown = 0;
+        pendingRestoreSlot = -1;
+        glideClimbing = false;
+        ecoRecover = false;
+        ecoRocketsThisClimb = 0;
+        evadeTicks = 0;
+        takeoffActive = false;
+        takeoffTicks = 0;
+        takeoffBoostTicks = 0;
+        resetXpRepairState();
+        resetTakeoffPlan();
+        jumpCooldown = 0;
+        jumpRequested = false;
+        hasLastSpeedPos = false;
+        smoothedSpeedBps = 0.0;
+        flightStartMs = System.currentTimeMillis();
+        rocketsFired = 0;
+    }
+
+    private boolean prepareStartEquipment(Minecraft mc, ClientLevel level, LocalPlayer player, ChunkVaultSettings s) {
         ItemStack chest = player.getItemBySlot(EquipmentSlot.CHEST);
         if (chest.isEmpty() || !chest.is(Items.ELYTRA)) {
             if (!SafetyMonitor.trySwapSpareElytra(mc, player, 0)) {
@@ -489,10 +833,63 @@ public final class ElytraAutopilot {
         if (!hasUsableElytra(player, elytraRepairThreshold())) {
             if (s.autopilotElytraAutoSwap() && SafetyMonitor.trySwapSpareElytra(mc, player, 25)) {
                 player.sendSystemMessage(Component.literal("§e[ChunkVault] " + Lang.s("autopilot.elytra.swapped")));
-            } else if (!canStartBaritoneRepair(level, player, s)) {
+            } else if (!canStartAnyRepair(level, player, s)) {
                 player.sendSystemMessage(Component.literal("§c[ChunkVault] " + Lang.s("autopilot.elytra.low_durability")));
                 return false;
             }
+        }
+        return true;
+    }
+
+    private boolean finishStartSequence(Minecraft mc, ClientLevel level, LocalPlayer player, ChunkVaultSettings s,
+                                        boolean grounded, boolean needRepair, boolean needRestock, boolean ceilingBlocked) {
+        if (s.autopilotNoPauseBg() && !savedPauseValid) {
+            savedPauseOnLostFocus = mc.options.pauseOnLostFocus;
+            savedPauseValid = true;
+            mc.options.pauseOnLostFocus = false;
+        }
+        if (grounded && needRestock) {
+            restockUseEchest = findFireworkShulkerSlot(player) < 0;
+            beginRestockWork(player);
+            return true;
+        }
+        if (grounded && needRepair) {
+            if (canStartXpRepair(player)) {
+                beginRepairXp(mc, level, player);
+                return true;
+            }
+            if (canStartBaritoneRepair(level, player, s)) {
+                beginRepairMining(mc, level, player);
+                return true;
+            }
+        }
+        if (grounded && ceilingBlocked && !canTakeoffFromSpot(level, player) && BaritoneBridge.isAvailable()) {
+            enterRepairSurface(mc, level, player);
+            return true;
+        }
+        takeoffActive = grounded;
+        if (grounded) {
+            planTakeoff(level, player);
+        } else {
+            takeoffMode = TakeoffMode.NONE;
+        }
+        if (!player.isFallFlying() && !player.onGround() && player.getDeltaMovement().y < -0.15) {
+            sendStartFallFlying(mc, player);
+        }
+        state = State.FLYING;
+        return true;
+    }
+
+    public boolean start() {
+        Minecraft mc = Minecraft.getInstance();
+        LocalPlayer player = mc.player;
+        ClientLevel level = mc.level;
+        if (player == null || level == null) {
+            return false;
+        }
+        ChunkVaultSettings s = ChunkVaultSettings.get();
+        if (!prepareStartEquipment(mc, level, player, s)) {
+            return false;
         }
         if (!ProjectMap.isOpen() || !AreaPlan.isActive()) {
             player.sendSystemMessage(Component.literal("§c[ChunkVault] " + Lang.s("autopilot.need_area")));
@@ -528,7 +925,8 @@ public final class ElytraAutopilot {
             player.sendSystemMessage(Component.literal("§c[ChunkVault] " + Lang.s("autopilot.elytra.alert.no_rockets")));
             return false;
         }
-        if (grounded && ceilingBlocked && !needRepair && !needRestock && !BaritoneBridge.isAvailable()) {
+        if (grounded && ceilingBlocked && !needRepair && !needRestock
+                && !canTakeoffFromSpot(level, player) && !BaritoneBridge.isAvailable()) {
             player.sendSystemMessage(Component.literal("§e[ChunkVault] " + Lang.s("autopilot.elytra.takeoff_blocked")));
             return false;
         }
@@ -537,63 +935,108 @@ public final class ElytraAutopilot {
             GhastAutopilot.get().stop();
         }
 
+        clearGotoState();
         RoutePlanner.get().configure(s.autopilotRouteMode(), s.autopilotOverlap());
         RoutePlanner.get().reset();
+        resetFlightRuntimeFields();
 
-        enderChestExhausted = false;
-        alertReason = "";
-        currentTarget = null;
-        landSeekTarget = null;
-        landingTarget = null;
-        orbitAlertActive = false;
-        avoidHoldTicks = 0;
-        rocketCooldown = 0;
-        deployCooldown = 0;
-        pendingRestoreSlot = -1;
-        glideClimbing = false;
-        ecoRecover = false;
-        ecoRocketsThisClimb = 0;
-        evadeTicks = 0;
-        takeoffActive = false;
-        takeoffTicks = 0;
-        takeoffBoostTicks = 0;
-        jumpCooldown = 0;
-        jumpRequested = false;
-        hasLastSpeedPos = false;
-        smoothedSpeedBps = 0.0;
-        flightStartMs = System.currentTimeMillis();
-        rocketsFired = 0;
+        finishStartSequence(mc, level, player, s, grounded, needRepair, needRestock, ceilingBlocked);
+        if (state == State.FLYING) {
+            player.sendSystemMessage(Component.literal("§a[ChunkVault] "
+                    + Lang.s("autopilot.elytra.started",
+                    Lang.s("autopilot.mode." + s.autopilotRouteMode().id()),
+                    s.autopilotTargetY(dim))));
+        }
+        return true;
+    }
 
-        if (s.autopilotNoPauseBg() && !savedPauseValid) {
-            savedPauseOnLostFocus = mc.options.pauseOnLostFocus;
-            savedPauseValid = true;
-            mc.options.pauseOnLostFocus = false;
+    public boolean startGoto(int x, Integer customY, int z, boolean landOnArrival) {
+        Minecraft mc = Minecraft.getInstance();
+        LocalPlayer player = mc.player;
+        ClientLevel level = mc.level;
+        if (player == null || level == null) {
+            return false;
+        }
+        ChunkVaultSettings s = ChunkVaultSettings.get();
+        String dim = level.dimension().identifier().toString();
+        boolean nether = Level.NETHER.equals(level.dimension());
+
+        int tx = x;
+        int tz = z;
+        if (!RoutePlanner.isInsideSafeBorder(level, x, z, BORDER_MARGIN_ELYTRA)) {
+            WorldBorder wb = level.getWorldBorder();
+            tx = (int) Math.round(RoutePlanner.clampXToBorder(wb, x, BORDER_MARGIN_ELYTRA + 4.0));
+            tz = (int) Math.round(RoutePlanner.clampZToBorder(wb, z, BORDER_MARGIN_ELYTRA + 4.0));
+            player.sendSystemMessage(Component.literal("§e[ChunkVault] "
+                    + Lang.s("autopilot.elytra.goto.clamped", tx, tz)));
         }
 
-        if (grounded && needRestock) {
-            restockUseEchest = findFireworkShulkerSlot(player) < 0;
-            beginRestockWork(player);
+        int effectiveY;
+        if (customY != null) {
+            int minY = nether ? 35 : Math.max(level.getMinY() + 16, 16);
+            int maxY = nether ? 118 : 318;
+            effectiveY = Mth.clamp(customY, minY, maxY);
+        } else {
+            effectiveY = s.autopilotTargetY(dim);
+        }
+
+        String startMsg = Lang.s(
+                landOnArrival ? "autopilot.elytra.goto.started_land" : "autopilot.elytra.goto.started",
+                tx, tz, effectiveY);
+
+        if (isActive() && player.isFallFlying()
+                && (state == State.FLYING || state == State.AVOIDING || state == State.ORBIT_WAIT)) {
+            gotoMode = true;
+            gotoTarget = new BlockPos(tx, effectiveY, tz);
+            gotoDimension = dim;
+            gotoLandOnArrival = landOnArrival;
+            gotoCustomY = customY != null;
+            gotoArrivalLandRequested = false;
+            orbitAlertActive = false;
+            alertReason = "";
+            landSeekTarget = null;
+            landingTarget = null;
+            evadeTicks = 0;
+            state = State.FLYING;
+            player.sendSystemMessage(Component.literal("§a[ChunkVault] " + startMsg));
             return true;
         }
-        if (grounded && needRepair && canStartBaritoneRepair(level, player, s)) {
-            beginRepairMining(mc, level, player);
-            return true;
-        }
-        if (grounded && ceilingBlocked && BaritoneBridge.isAvailable()) {
-            enterRepairSurface(mc, level, player);
-            return true;
+
+        if (!prepareStartEquipment(mc, level, player, s)) {
+            return false;
         }
 
-        takeoffActive = grounded;
-        if (!player.isFallFlying() && !player.onGround() && player.getDeltaMovement().y < -0.15) {
-            sendStartFallFlying(mc, player);
+        boolean grounded = !player.isFallFlying() && (player.onGround() || player.isInWater());
+        boolean needRepair = !hasUsableElytra(player, elytraRepairThreshold());
+        int rockets = countSafeRockets(player);
+        boolean needRestock = rockets <= ROCKET_RESERVE && canStartRestock(player, s);
+        int ceilNeed = nether ? 16 : 8;
+        boolean ceilingBlocked = grounded && !isCeilingClear(level, player.getX(), player.getY(), player.getZ(), ceilNeed);
+
+        if (grounded && rockets < 1 && !needRestock) {
+            player.sendSystemMessage(Component.literal("§c[ChunkVault] " + Lang.s("autopilot.elytra.alert.no_rockets")));
+            return false;
+        }
+        if (grounded && ceilingBlocked && !needRepair && !needRestock
+                && !canTakeoffFromSpot(level, player) && !BaritoneBridge.isAvailable()) {
+            player.sendSystemMessage(Component.literal("§e[ChunkVault] " + Lang.s("autopilot.elytra.takeoff_blocked")));
+            return false;
         }
 
-        state = State.FLYING;
-        player.sendSystemMessage(Component.literal("§a[ChunkVault] "
-                + Lang.s("autopilot.elytra.started",
-                Lang.s("autopilot.mode." + s.autopilotRouteMode().id()),
-                s.autopilotTargetY(dim))));
+        if (GhastAutopilot.get().isActive()) {
+            GhastAutopilot.get().stop();
+        }
+
+        gotoMode = true;
+        gotoTarget = new BlockPos(tx, effectiveY, tz);
+        gotoDimension = dim;
+        gotoLandOnArrival = landOnArrival;
+        gotoCustomY = customY != null;
+        gotoArrivalLandRequested = false;
+        resetFlightRuntimeFields();
+
+        finishStartSequence(mc, level, player, s, grounded, needRepair, needRestock, ceilingBlocked);
+        player.sendSystemMessage(Component.literal("§a[ChunkVault] " + startMsg));
         return true;
     }
 
@@ -619,6 +1062,7 @@ public final class ElytraAutopilot {
         orbitAlertActive = true;
         alertReason = reason == null ? "" : reason;
         landingTarget = null;
+        fastLandingPhase = FastLandingPhase.APPROACH;
         state = State.ORBIT_WAIT;
         Minecraft mc = Minecraft.getInstance();
         if (mc.player != null) {
@@ -637,6 +1081,7 @@ public final class ElytraAutopilot {
         }
         landSeekTarget = null;
         landingTarget = spot;
+        fastLandingPhase = FastLandingPhase.APPROACH;
         orbitAlertActive = false;
         alertReason = reason == null ? "" : reason;
         state = State.EMERGENCY_LAND;
@@ -656,6 +1101,7 @@ public final class ElytraAutopilot {
         }
         landSeekTarget = null;
         landingTarget = spot;
+        fastLandingPhase = FastLandingPhase.APPROACH;
         orbitAlertActive = false;
         alertReason = "";
         repairTicks = 0;
@@ -668,6 +1114,8 @@ public final class ElytraAutopilot {
         repairSkyGotoAttempts = 0;
         repairSurfaceTicks = 0;
         repairSurfaceIdleTicks = 0;
+        resetXpRepairState();
+        resetTakeoffPlan();
         restockStep = RestockStep.NONE;
         restockUseEchest = false;
         restockTookFromEchest = false;
@@ -677,6 +1125,14 @@ public final class ElytraAutopilot {
         restockTotalTicks = 0;
         restockBreakingStarted = false;
         restockShulkerSlotBeforeBreak = -1;
+        restockShulkerCountBeforePlace = -1;
+        restockShulkerPlaced = false;
+        restockEchestCountBeforePlace = -1;
+        restockEchestPlaced = false;
+        restockBreakSlotWaitTicks = 0;
+        restockCraftAttempted = false;
+        autoLogDisconnectAfterSave = false;
+        fireworkCrafter.reset();
         autoLogTicks = 0;
         autoLogSaveTriggered = false;
         autoLogSaveDone = false;
@@ -696,6 +1152,7 @@ public final class ElytraAutopilot {
         }
         landSeekTarget = null;
         landingTarget = spot;
+        fastLandingPhase = FastLandingPhase.APPROACH;
         orbitAlertActive = false;
         alertReason = "";
         restockStep = RestockStep.NONE;
@@ -707,6 +1164,14 @@ public final class ElytraAutopilot {
         restockTotalTicks = 0;
         restockBreakingStarted = false;
         restockShulkerSlotBeforeBreak = -1;
+        restockShulkerCountBeforePlace = -1;
+        restockShulkerPlaced = false;
+        restockEchestCountBeforePlace = -1;
+        restockEchestPlaced = false;
+        restockBreakSlotWaitTicks = 0;
+        restockCraftAttempted = false;
+        autoLogDisconnectAfterSave = false;
+        fireworkCrafter.reset();
         state = State.RESTOCK_LANDING;
         Minecraft mc = Minecraft.getInstance();
         if (mc.player != null) {
@@ -717,33 +1182,46 @@ public final class ElytraAutopilot {
     }
 
     public void beginAutoLogLanding(BlockPos spot) {
+        beginAutoLogLanding(spot, ChunkVaultSettings.get().autopilotAutoLog());
+    }
+
+    public void beginAutoLogLanding(BlockPos spot, boolean disconnectAfterSave) {
         if (spot == null) {
-            beginAutoLogWaitSave();
+            beginAutoLogWaitSave(disconnectAfterSave);
             return;
         }
         landSeekTarget = null;
         landingTarget = spot;
+        fastLandingPhase = FastLandingPhase.APPROACH;
         orbitAlertActive = false;
         alertReason = "";
         autoLogTicks = 0;
         autoLogSaveTriggered = false;
         autoLogSaveDone = false;
+        autoLogDisconnectAfterSave = disconnectAfterSave;
         state = State.AUTOLOG_LANDING;
         Minecraft mc = Minecraft.getInstance();
         if (mc.player != null) {
             mc.player.playSound(SoundEvents.NOTE_BLOCK_PLING.value(), 1.0f, 0.65f);
+            String key = disconnectAfterSave ? "autopilot.elytra.autolog.landing" : "autopilot.elytra.norockets.landing";
             mc.player.sendSystemMessage(Component.literal("§e[ChunkVault] "
-                    + Lang.s("autopilot.elytra.autolog.landing", spot.getX(), spot.getY(), spot.getZ())));
+                    + Lang.s(key, spot.getX(), spot.getY(), spot.getZ())));
         }
         SafetyMonitor.flashWindow(mc);
     }
 
     public void beginAutoLogWaitSave() {
+        beginAutoLogWaitSave(ChunkVaultSettings.get().autopilotAutoLog());
+    }
+
+    public void beginAutoLogWaitSave(boolean disconnectAfterSave) {
         landingTarget = null;
+        fastLandingPhase = FastLandingPhase.APPROACH;
         orbitAlertActive = false;
         autoLogTicks = 0;
         autoLogSaveTriggered = false;
         autoLogSaveDone = false;
+        autoLogDisconnectAfterSave = disconnectAfterSave;
         state = State.AUTOLOG_WAIT_SAVE;
     }
 
@@ -769,6 +1247,8 @@ public final class ElytraAutopilot {
         landSeekTarget = null;
         currentTarget = null;
         landingTarget = null;
+        fastLandingPhase = FastLandingPhase.APPROACH;
+        clearGotoState();
         orbitAlertActive = false;
         avoidHoldTicks = 0;
         glideClimbing = false;
@@ -788,11 +1268,28 @@ public final class ElytraAutopilot {
         repairSurfaceTicks = 0;
         repairSurfaceIdleTicks = 0;
 
+        Minecraft mc = Minecraft.getInstance();
         if (prevState == State.REPAIR_MINING || prevState == State.REPAIR_SURFACE) {
             BaritoneBridge.stop();
+        } else if ((prevState == State.REPAIR_XP && xpBreakingStarted)
+                || (prevState == State.RESTOCK_WORK && restockBreakingStarted)) {
+            if (mc.gameMode != null) {
+                mc.gameMode.stopDestroyBlock();
+            }
         }
+        clearGroundWalk();
+        resetXpRepairState();
+        resetTakeoffPlan();
+        restockBreakingStarted = false;
+        restockShulkerCountBeforePlace = -1;
+        restockShulkerPlaced = false;
+        restockEchestCountBeforePlace = -1;
+        restockEchestPlaced = false;
+        restockBreakSlotWaitTicks = 0;
+        restockCraftAttempted = false;
+        autoLogDisconnectAfterSave = false;
+        fireworkCrafter.reset();
 
-        Minecraft mc = Minecraft.getInstance();
         restoreSilkTouchPickaxe(mc);
         restorePendingSlot(mc);
         restoreBackgroundOptions(mc);
@@ -836,10 +1333,15 @@ public final class ElytraAutopilot {
     }
 
     public void tick(Minecraft mc) {
+        clearGroundWalk();
         if (mc == null) {
             return;
         }
-        restorePendingSlot(mc);
+        if (state != State.REPAIR_XP) {
+            restorePendingSlot(mc);
+        } else {
+            pendingRestoreSlot = -1;
+        }
         if (!isActive()) {
             if (ecoFpsApplied || savedPauseValid) {
                 restoreBackgroundOptions(mc);
@@ -868,6 +1370,10 @@ public final class ElytraAutopilot {
             tickRepairMining(mc, level, player);
             return;
         }
+        if (state == State.REPAIR_XP) {
+            tickRepairXp(mc, level, player);
+            return;
+        }
         if (state == State.REPAIR_SURFACE) {
             tickRepairSurface(mc, level, player);
             return;
@@ -883,7 +1389,7 @@ public final class ElytraAutopilot {
 
         if (player.isInWater() && !player.isFallFlying()) {
             if (state == State.REPAIR_LANDING) {
-                beginRepairMining(mc, level, player);
+                beginRepairAfterLanding(mc, level, player);
                 return;
             }
             if (state == State.RESTOCK_LANDING) {
@@ -895,6 +1401,15 @@ public final class ElytraAutopilot {
                 return;
             }
             if (state == State.EMERGENCY_LAND) {
+                if (gotoMode && gotoArrivalLandRequested && gotoTarget != null) {
+                    BlockPos arrived = gotoTarget;
+                    player.playSound(SoundEvents.NOTE_BLOCK_PLING.value(), 1.0f, 1.2f);
+                    player.sendSystemMessage(Component.literal("§a[ChunkVault] "
+                            + Lang.s("autopilot.elytra.goto.landed", arrived.getX(), arrived.getZ())));
+                    SafetyMonitor.flashWindow(mc);
+                    stopInternal(State.IDLE, "", false);
+                    return;
+                }
                 stopWithAlert(alertReason.isEmpty() ? Lang.s("autopilot.landed") : alertReason);
                 return;
             }
@@ -902,7 +1417,7 @@ public final class ElytraAutopilot {
 
         if (player.onGround() && !player.isFallFlying()) {
             if (state == State.REPAIR_LANDING) {
-                beginRepairMining(mc, level, player);
+                beginRepairAfterLanding(mc, level, player);
                 return;
             }
             if (state == State.RESTOCK_LANDING) {
@@ -913,9 +1428,28 @@ public final class ElytraAutopilot {
                 beginAutoLogWaitSave();
                 return;
             }
+            if (state == State.EMERGENCY_LAND && gotoMode && gotoArrivalLandRequested && gotoTarget != null) {
+                BlockPos arrived = gotoTarget;
+                player.playSound(SoundEvents.NOTE_BLOCK_PLING.value(), 1.0f, 1.2f);
+                player.sendSystemMessage(Component.literal("§a[ChunkVault] "
+                        + Lang.s("autopilot.elytra.goto.landed", arrived.getX(), arrived.getZ())));
+                SafetyMonitor.flashWindow(mc);
+                stopInternal(State.IDLE, "", false);
+                return;
+            }
+            if (takeoffBoostTicks > 0 && (player.getY() - takeoffStartY) < 4.0 && takeoffTicks < TAKEOFF_TIMEOUT_TICKS) {
+                takeoffActive = true;
+                takeoffBoostTicks = 0;
+                state = State.REPAIR_TAKEOFF;
+                if (takeoffMode == TakeoffMode.CAUTIOUS_SLOPED && canTakeoffVertically(level, player)) {
+                    takeoffMode = TakeoffMode.VERTICAL_CLIMB;
+                }
+                tickTakeoffGround(level, player);
+                return;
+            }
             if (takeoffActive || state == State.REPAIR_TAKEOFF) {
                 takeoffActive = true;
-                tickTakeoffGround(player);
+                tickTakeoffGround(level, player);
                 return;
             }
             stopInternal(State.IDLE, "", true);
@@ -923,6 +1457,9 @@ public final class ElytraAutopilot {
         }
 
         if (!player.isFallFlying()) {
+            if (takeoffActive) {
+                player.setXRot(takeoffMode == TakeoffMode.VERTICAL_CLIMB ? -88.0f : -52.0f);
+            }
             if (!player.onGround() && deployCooldown == 0) {
                 double velY = player.getDeltaMovement().y;
                 if (takeoffActive && velY < 0.08) {
@@ -954,16 +1491,36 @@ public final class ElytraAutopilot {
         Vec3 vel = player.getDeltaMovement();
         double horizSpeedBps = Math.hypot(vel.x, vel.z) * 20.0;
         String dim = level.dimension().identifier().toString();
-        int targetY = s.autopilotTargetY(dim);
+        int targetY = effectiveTargetY(dim);
         boolean nether = Level.NETHER.identifier().toString().equals(dim);
 
         if (takeoffActive || state == State.REPAIR_TAKEOFF) {
             takeoffActive = false;
-            takeoffBoostTicks = TAKEOFF_BOOST_TICKS;
             takeoffStartY = py;
             state = State.FLYING;
-            player.setXRot(-45.0f);
-            tryFireSafeRocket(mc, level, player, ECO_ROCKET_COOLDOWN_TICKS);
+            if (takeoffMode == TakeoffMode.NONE) {
+                planTakeoff(level, player);
+                if (takeoffMode == TakeoffMode.NONE) {
+                    takeoffMode = canTakeoffVertically(level, player)
+                            ? TakeoffMode.VERTICAL_CLIMB : TakeoffMode.CAUTIOUS_SLOPED;
+                    takeoffSafeY = nether ? Math.min(py + 12.0, NETHER_MAX_Y - 10.0) : py + 22.0;
+                    takeoffYaw = player.getYRot();
+                }
+            }
+            if (takeoffMode == TakeoffMode.VERTICAL_CLIMB) {
+                takeoffBoostTicks = 160;
+                player.setXRot(-88.0f);
+                tryFireSafeRocket(mc, level, player, ECO_ROCKET_COOLDOWN_TICKS);
+                if (!verticalTakeoffNotified) {
+                    verticalTakeoffNotified = true;
+                    player.sendSystemMessage(Component.literal("§b[ChunkVault] " + Lang.s("autopilot.elytra.takeoff_vertical")));
+                }
+            } else {
+                takeoffBoostTicks = 110;
+                player.setYRot(takeoffYaw);
+                player.setXRot(-52.0f);
+                tryFireSafeRocket(mc, level, player, ECO_ROCKET_COOLDOWN_TICKS);
+            }
         }
 
         if ((state == State.EMERGENCY_LAND || state == State.REPAIR_LANDING
@@ -980,55 +1537,93 @@ public final class ElytraAutopilot {
         if (takeoffBoostTicks > 0) {
             takeoffBoostTicks--;
             state = State.FLYING;
-            easePitch(player, -50.0f, 6.0f);
-            if (player.getXRot() <= -30.0f && horizSpeedBps < 30.0) {
-                tryFireSafeRocket(mc, level, player, ECO_ROCKET_COOLDOWN_TICKS);
-            }
-            double needGain = nether ? 10.0 : 25.0;
-            if (py - takeoffStartY >= needGain && horizSpeedBps >= 16.0) {
-                takeoffBoostTicks = 0;
-            }
+            tickAirborneTakeoff(mc, level, player, px, py, pz, vel.y, horizSpeedBps, targetY, nether);
             return;
         }
 
-        RoutePlanner planner = RoutePlanner.get();
-        planner.configure(s.autopilotRouteMode(), s.autopilotOverlap());
         BlockPos target;
-        if (landSeekTarget != null) {
-            double ldx = landSeekTarget.getX() + 0.5 - px;
-            double ldz = landSeekTarget.getZ() + 0.5 - pz;
-            if (ldx * ldx + ldz * ldz < 32.0 * 32.0) {
-                landSeekTarget = null;
-                target = planner.currentTarget(mc, level, px, pz, targetY);
+        if (gotoMode && gotoTarget != null) {
+            if (!dim.equals(gotoDimension)) {
+                stopInternal(State.IDLE, "", true);
+                return;
+            }
+            if (landSeekTarget != null) {
+                double ldx = landSeekTarget.getX() + 0.5 - px;
+                double ldz = landSeekTarget.getZ() + 0.5 - pz;
+                if (ldx * ldx + ldz * ldz < 32.0 * 32.0) {
+                    landSeekTarget = null;
+                    target = new BlockPos(gotoTarget.getX(), targetY, gotoTarget.getZ());
+                } else {
+                    target = new BlockPos(landSeekTarget.getX(), targetY, landSeekTarget.getZ());
+                }
             } else {
-                target = new BlockPos(landSeekTarget.getX(), targetY, landSeekTarget.getZ());
+                double gdx = gotoTarget.getX() + 0.5 - px;
+                double gdz = gotoTarget.getZ() + 0.5 - pz;
+                double gDistSq = gdx * gdx + gdz * gdz;
+                if (gotoLandOnArrival && gDistSq <= 48.0 * 48.0) {
+                    if (nether) {
+                        beginOrbitAlert(Lang.s("autopilot.elytra.goto.arrived_nether_noland",
+                                gotoTarget.getX(), gotoTarget.getZ()));
+                        return;
+                    }
+                    BlockPos spot = SafetyMonitor.findLandingSpotNear(level, player, gotoTarget, true, 48);
+                    if (spot != null) {
+                        gotoArrivalLandRequested = true;
+                        beginEmergencyLanding(spot, Lang.s("autopilot.elytra.goto.arrived_land",
+                                gotoTarget.getX(), gotoTarget.getZ()));
+                        return;
+                    }
+                    if (gDistSq <= 22.0 * 22.0) {
+                        beginOrbitAlert(Lang.s("autopilot.elytra.goto.arrived_noland",
+                                gotoTarget.getX(), gotoTarget.getZ()));
+                        return;
+                    }
+                } else if (!gotoLandOnArrival && gDistSq <= 22.0 * 22.0) {
+                    beginOrbitAlert(Lang.s("autopilot.elytra.goto.arrived",
+                            gotoTarget.getX(), gotoTarget.getZ()));
+                    return;
+                }
+                target = new BlockPos(gotoTarget.getX(), targetY, gotoTarget.getZ());
             }
         } else {
-            target = planner.currentTarget(mc, level, px, pz, targetY);
-        }
-
-        if (target == null) {
-            if (planner.isWaitingForStructures()) {
-                currentTarget = null;
-                state = State.ORBIT_WAIT;
-                tickOrbit(mc, level, player, py, targetY, horizSpeedBps);
-                return;
-            }
-            if (planner.isCompleted()) {
-                if (AreaPlan.isAutoStop() && RecordingState.get().isActive()) {
-                    ChunkVaultClient.stopRecording();
-                }
-                if (Level.END.identifier().toString().equals(dim)) {
-                    beginOrbitAlert(Lang.s("autopilot.completed"));
+            RoutePlanner planner = RoutePlanner.get();
+            planner.configure(s.autopilotRouteMode(), s.autopilotOverlap());
+            if (landSeekTarget != null) {
+                double ldx = landSeekTarget.getX() + 0.5 - px;
+                double ldz = landSeekTarget.getZ() + 0.5 - pz;
+                if (ldx * ldx + ldz * ldz < 32.0 * 32.0) {
+                    landSeekTarget = null;
+                    target = planner.currentTarget(mc, level, px, pz, targetY);
                 } else {
-                    stopInternal(State.IDLE, "", false);
-                    player.sendSystemMessage(Component.literal("§a[ChunkVault] " + Lang.s("autopilot.completed")));
-                    SafetyMonitor.flashWindow(mc);
+                    target = new BlockPos(landSeekTarget.getX(), targetY, landSeekTarget.getZ());
                 }
+            } else {
+                target = planner.currentTarget(mc, level, px, pz, targetY);
+            }
+
+            if (target == null) {
+                if (planner.isWaitingForStructures()) {
+                    currentTarget = null;
+                    state = State.ORBIT_WAIT;
+                    tickOrbit(mc, level, player, py, targetY, horizSpeedBps);
+                    return;
+                }
+                if (planner.isCompleted()) {
+                    if (AreaPlan.isAutoStop() && RecordingState.get().isActive()) {
+                        ChunkVaultClient.stopRecording();
+                    }
+                    if (Level.END.identifier().toString().equals(dim)) {
+                        beginOrbitAlert(Lang.s("autopilot.completed"));
+                    } else {
+                        stopInternal(State.IDLE, "", false);
+                        player.sendSystemMessage(Component.literal("§a[ChunkVault] " + Lang.s("autopilot.completed")));
+                        SafetyMonitor.flashWindow(mc);
+                    }
+                    return;
+                }
+                stop();
                 return;
             }
-            stop();
-            return;
         }
 
         currentTarget = target;
@@ -1218,15 +1813,121 @@ public final class ElytraAutopilot {
         }
     }
 
-    private void tickTakeoffGround(LocalPlayer player) {
+    private void tickAirborneTakeoff(Minecraft mc, ClientLevel level, LocalPlayer player,
+                                     double px, double py, double pz, double velY,
+                                     double horizSpeedBps, int targetY, boolean nether) {
+        switch (takeoffMode) {
+            case VERTICAL_CLIMB -> {
+                stepPitchUnclamped(player, -88.0f, 20.0f);
+                turnYawSmooth(player, takeoffYaw, 4.0f);
+                boolean needVerticalPush = velY < 0.55 || (py < takeoffSafeY - 6.0 && velY < 0.90);
+                if (player.getXRot() <= -75.0f && !isRocketActive(level, player) && needVerticalPush) {
+                    tryFireSafeRocket(mc, level, player, ECO_ROCKET_COOLDOWN_TICKS);
+                }
+                boolean clear = nether
+                        ? (py >= Math.min(takeoffSafeY, NETHER_MAX_Y - 8.0) || !isCeilingClear(level, px, py, pz, 8))
+                        : ((py >= takeoffSafeY && isSurroundingClearHorizontal(level, px, py, pz, 16.0))
+                                || py >= Math.max(targetY + 4.0, takeoffSafeY));
+                if (clear || takeoffBoostTicks == 0) {
+                    takeoffMode = TakeoffMode.VERTICAL_LEVEL_OUT;
+                    verticalLevelOutTicks = 24;
+                    takeoffBoostTicks = 24;
+                }
+            }
+            case VERTICAL_LEVEL_OUT -> {
+                verticalLevelOutTicks--;
+                turnYawSmooth(player, takeoffYaw, 10.0f);
+                stepPitchUnclamped(player, -20.0f, 6.0f);
+                if (player.getXRot() >= -55.0f && horizSpeedBps < 18.0) {
+                    tryFireSafeRocket(mc, level, player, ECO_ROCKET_COOLDOWN_TICKS);
+                }
+                if (verticalLevelOutTicks <= 0 || (player.getXRot() >= -30.0f && horizSpeedBps >= 18.0)) {
+                    takeoffBoostTicks = 0;
+                    takeoffMode = TakeoffMode.NONE;
+                }
+            }
+            default -> {
+                if (isForwardClimbConeBlocked(level, px, py, pz, player.getYRot())) {
+                    takeoffMode = TakeoffMode.VERTICAL_CLIMB;
+                    takeoffSafeY = Math.max(takeoffSafeY, findNearbyMaxObstacleY(level, px, py, pz, 18) + 8.0);
+                    takeoffBoostTicks = Math.max(takeoffBoostTicks, 140);
+                    player.setXRot(-88.0f);
+                    tryFireSafeRocket(mc, level, player, ECO_ROCKET_COOLDOWN_TICKS);
+                    if (!verticalTakeoffNotified) {
+                        verticalTakeoffNotified = true;
+                        player.sendSystemMessage(Component.literal("§b[ChunkVault] " + Lang.s("autopilot.elytra.takeoff_vertical")));
+                    }
+                    return;
+                }
+                turnYawSmooth(player, takeoffYaw, 10.0f);
+                easePitch(player, -50.0f, 6.0f);
+                if (player.getXRot() <= -30.0f && (horizSpeedBps < 26.0 || velY < 0.45)) {
+                    tryFireSafeRocket(mc, level, player, ECO_ROCKET_COOLDOWN_TICKS);
+                }
+                double needGain = nether ? 10.0 : 22.0;
+                boolean clear = nether
+                        ? (py - takeoffStartY >= needGain && horizSpeedBps >= 16.0)
+                        : ((py >= takeoffSafeY || (py - takeoffStartY >= needGain
+                                && isSurroundingClearHorizontal(level, px, py, pz, 14.0)))
+                                && horizSpeedBps >= 16.0);
+                if (clear) {
+                    takeoffBoostTicks = 0;
+                    takeoffMode = TakeoffMode.NONE;
+                } else if (takeoffBoostTicks == 0 && !nether && !isSurroundingClearHorizontal(level, px, py, pz, 12.0)) {
+                    takeoffMode = TakeoffMode.VERTICAL_CLIMB;
+                    takeoffSafeY = Math.max(takeoffSafeY, findNearbyMaxObstacleY(level, px, py, pz, 18) + 8.0);
+                    takeoffBoostTicks = 100;
+                    player.setXRot(-88.0f);
+                    tryFireSafeRocket(mc, level, player, ECO_ROCKET_COOLDOWN_TICKS);
+                    if (!verticalTakeoffNotified) {
+                        verticalTakeoffNotified = true;
+                        player.sendSystemMessage(Component.literal("§b[ChunkVault] " + Lang.s("autopilot.elytra.takeoff_vertical")));
+                    }
+                }
+            }
+        }
+    }
+
+    private void tickTakeoffGround(ClientLevel level, LocalPlayer player) {
         takeoffTicks++;
         if (takeoffTicks > TAKEOFF_TIMEOUT_TICKS) {
             takeoffActive = false;
+            takeoffMode = TakeoffMode.NONE;
             stopWithAlert(Lang.s("autopilot.elytra.takeoff_failed"));
             return;
         }
-        if (takeoffTicks == 1) {
-            player.setXRot(-50.0f);
+        if (takeoffMode == TakeoffMode.NONE) {
+            if (!planTakeoff(level, player)) {
+                takeoffActive = false;
+                if (BaritoneBridge.isAvailable()) {
+                    enterRepairSurface(Minecraft.getInstance(), level, player);
+                } else {
+                    stopWithAlert(Lang.s("autopilot.elytra.takeoff_blocked"));
+                }
+                return;
+            }
+        }
+        if (takeoffTicks <= 2 && !isSafeFlightRocket(player.getOffhandItem())) {
+            Minecraft mc = Minecraft.getInstance();
+            int hb = findSafeRocketHotbarSlot(player);
+            if (hb < 0) {
+                hb = pullSafeRocketToHotbar(mc, player);
+            }
+            if (hb >= 0) {
+                player.getInventory().setSelectedSlot(hb);
+            }
+        }
+        if (takeoffTicks > 20 && takeoffMode == TakeoffMode.CAUTIOUS_SLOPED && canTakeoffVertically(level, player)) {
+            takeoffMode = TakeoffMode.VERTICAL_CLIMB;
+            if (!verticalTakeoffNotified) {
+                verticalTakeoffNotified = true;
+                player.sendSystemMessage(Component.literal("§b[ChunkVault] " + Lang.s("autopilot.elytra.takeoff_vertical")));
+            }
+        }
+        player.setYRot(takeoffYaw);
+        player.setXRot(takeoffMode == TakeoffMode.VERTICAL_CLIMB ? -88.0f : -52.0f);
+        if (takeoffTicks < 3) {
+            return;
         }
         if (jumpCooldown > 0) {
             jumpCooldown--;
@@ -1260,6 +1961,164 @@ public final class ElytraAutopilot {
             beginOrbitAlert(alertReason);
             return;
         }
+        if (ChunkVaultSettings.get().autopilotLandingMode() == ElytraLandingMode.SPIRAL) {
+            tickSpiralLanding(mc, level, player, px, py, pz, horizSpeedBps);
+        } else {
+            tickFastDiveLanding(mc, level, player, px, py, pz, horizSpeedBps);
+        }
+    }
+
+    public static double computeFlareAltitude(double velY) {
+        return Mth.clamp(20.0 + Math.max(0.0, (-velY - 0.8) * 5.0), 20.0, 25.0);
+    }
+
+    public static FastLandingControl computeFastLandingControl(FastLandingPhase currentPhase,
+                                                               double dist,
+                                                               double heightAbove,
+                                                               double velY,
+                                                               double horizSpeedBps) {
+        FastLandingPhase phase = currentPhase == null ? FastLandingPhase.APPROACH : currentPhase;
+        double flareAlt = computeFlareAltitude(velY);
+
+        if (phase == FastLandingPhase.TOUCHDOWN) {
+            if (velY >= -0.48 && horizSpeedBps <= 14.0 && heightAbove <= 8.0) {
+                float pitch = velY < -0.38
+                        ? -24.0f
+                        : (horizSpeedBps > 9.5 ? -16.0f : (heightAbove > 2.5 && velY > -0.10 ? 2.0f : -4.0f));
+                float pitchStep = velY < -0.38 ? 14.0f : (horizSpeedBps > 9.5 ? 10.0f : 8.0f);
+                boolean steer = dist > 2.5;
+                boolean brake = !steer && horizSpeedBps > 9.5;
+                return new FastLandingControl(FastLandingPhase.TOUCHDOWN, pitch, pitchStep, steer, 14.0f, brake, false);
+            }
+        }
+
+        if (phase == FastLandingPhase.FINAL_GLIDE
+                && heightAbove <= 28.0
+                && velY >= -0.50
+                && horizSpeedBps <= 15.0) {
+            if (heightAbove <= 5.5) {
+                float pitch = velY < -0.38
+                        ? -24.0f
+                        : (horizSpeedBps > 9.5 ? -16.0f : (heightAbove > 2.5 && velY > -0.10 ? 2.0f : -4.0f));
+                float pitchStep = velY < -0.38 ? 14.0f : (horizSpeedBps > 9.5 ? 10.0f : 8.0f);
+                boolean steer = dist > 2.5;
+                boolean brake = !steer && horizSpeedBps > 9.5;
+                return new FastLandingControl(FastLandingPhase.TOUCHDOWN, pitch, pitchStep, steer, 14.0f, brake, false);
+            }
+            float pitch = Mth.clamp((float) (heightAbove * 1.1), 8.0f, 24.0f);
+            boolean steer = dist > 3.0;
+            boolean brake = !steer && horizSpeedBps > 10.0;
+            return new FastLandingControl(FastLandingPhase.FINAL_GLIDE, pitch, 8.0f, steer, steer ? 16.0f : 12.0f, brake, false);
+        }
+
+        boolean fastDescentNearGround = heightAbove <= flareAlt && velY < -0.60;
+        boolean inFlareZone = dist <= 28.0 && heightAbove <= flareAlt && (velY < -0.40 || horizSpeedBps > 11.5);
+        boolean continueFlare = phase == FastLandingPhase.FLARE && (velY < -0.40 || horizSpeedBps > 11.5);
+        if (fastDescentNearGround || inFlareZone || continueFlare) {
+            float flarePitch = velY < -0.60 ? -45.0f : ((velY < -0.30 || horizSpeedBps > 15.0) ? -40.0f : -35.0f);
+            boolean steer = dist > 8.0 || horizSpeedBps <= 13.0;
+            boolean brake = dist <= 8.0 && horizSpeedBps > 13.0;
+            return new FastLandingControl(FastLandingPhase.FLARE, flarePitch, 24.0f, steer, 16.0f, brake, false);
+        }
+
+        if (dist <= 28.0 && heightAbove <= flareAlt) {
+            if (heightAbove <= 5.5) {
+                float pitch = (heightAbove > 2.5 && velY > -0.10) ? 2.0f : -4.0f;
+                boolean steer = dist > 2.5;
+                return new FastLandingControl(FastLandingPhase.TOUCHDOWN, pitch, 8.0f, steer, 14.0f, false, false);
+            }
+            float pitch = Mth.clamp((float) (heightAbove * 1.1), 8.0f, 24.0f);
+            boolean steer = dist > 3.0;
+            return new FastLandingControl(FastLandingPhase.FINAL_GLIDE, pitch, 8.0f, steer, steer ? 16.0f : 12.0f, false, false);
+        }
+
+        if (dist > 28.0 && heightAbove <= 5.5) {
+            return new FastLandingControl(
+                    FastLandingPhase.APPROACH, -14.0f, 14.0f, true, 12.0f, false, horizSpeedBps < 14.0);
+        }
+
+        double dropNeeded = Math.max(0.0, heightAbove - flareAlt);
+        double slopeDeg = Math.toDegrees(Math.atan2(dropNeeded, Math.max(1.0, dist)));
+        if (heightAbove > flareAlt && (dist <= 28.0 || slopeDeg >= 48.0)) {
+            float divePitch = Mth.clamp((float) Math.max(55.0, slopeDeg), 55.0f, 70.0f);
+            boolean steer = dist > 5.0;
+            return new FastLandingControl(FastLandingPhase.DIVE, divePitch, 14.0f, steer, 18.0f, false, false);
+        }
+
+        float approachPitch = heightAbove <= flareAlt
+                ? Mth.clamp((float) slopeDeg, -4.0f, 12.0f)
+                : Mth.clamp((float) slopeDeg, 4.0f, 55.0f);
+        boolean allowRocket = horizSpeedBps < 14.0 && dist > 40.0 && heightAbove < 28.0;
+        return new FastLandingControl(FastLandingPhase.APPROACH, approachPitch, 8.0f, true, 10.0f, false, allowRocket);
+    }
+
+    private static double sampleMotionBlockingGround(ClientLevel level, double py, int sx, int sz, double currentGround) {
+        if (!level.hasChunk(sx >> 4, sz >> 4)) {
+            return currentGround;
+        }
+        int h = level.getHeight(Heightmap.Types.MOTION_BLOCKING, sx, sz);
+        if (h < py + 2.0 && h > currentGround) {
+            return h;
+        }
+        return currentGround;
+    }
+
+    private static double computeEffectiveGroundY(ClientLevel level, double px, double py, double pz,
+                                                  Vec3 vel, double distToTarget, BlockPos target) {
+        double groundY = target.getY() + 1.0;
+        int bx = Mth.floor(px);
+        int bz = Mth.floor(pz);
+        groundY = sampleMotionBlockingGround(level, py, bx, bz, groundY);
+        groundY = sampleMotionBlockingGround(level, py, bx + 1, bz, groundY);
+        groundY = sampleMotionBlockingGround(level, py, bx - 1, bz, groundY);
+        groundY = sampleMotionBlockingGround(level, py, bx, bz + 1, groundY);
+        groundY = sampleMotionBlockingGround(level, py, bx, bz - 1, groundY);
+        if (distToTarget > 5.0) {
+            groundY = sampleMotionBlockingGround(level, py, bx + 3, bz, groundY);
+            groundY = sampleMotionBlockingGround(level, py, bx - 3, bz, groundY);
+            groundY = sampleMotionBlockingGround(level, py, bx, bz + 3, groundY);
+            groundY = sampleMotionBlockingGround(level, py, bx, bz - 3, groundY);
+            double horizVel = Math.hypot(vel.x, vel.z);
+            if (horizVel > 0.08) {
+                double ux = vel.x / horizVel;
+                double uz = vel.z / horizVel;
+                groundY = sampleMotionBlockingGround(level, py, Mth.floor(px + ux * 4.0), Mth.floor(pz + uz * 4.0), groundY);
+                groundY = sampleMotionBlockingGround(level, py, Mth.floor(px + ux * 9.0), Mth.floor(pz + uz * 9.0), groundY);
+            }
+        }
+        return groundY;
+    }
+
+    private void tickFastDiveLanding(Minecraft mc, ClientLevel level, LocalPlayer player,
+                                     double px, double py, double pz, double horizSpeedBps) {
+        double dx = landingTarget.getX() + 0.5 - px;
+        double dz = landingTarget.getZ() + 0.5 - pz;
+        double dist = Math.hypot(dx, dz);
+        Vec3 vel = player.getDeltaMovement();
+        double effectiveGroundY = computeEffectiveGroundY(level, px, py, pz, vel, dist, landingTarget);
+        double heightAbove = py - effectiveGroundY;
+
+        FastLandingControl ctrl = computeFastLandingControl(fastLandingPhase, dist, heightAbove, vel.y, horizSpeedBps);
+        fastLandingPhase = ctrl.nextPhase();
+
+        float desiredYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+        if (ctrl.steerToTarget()) {
+            turnYawSmooth(player, desiredYaw, ctrl.yawStep());
+        } else if (ctrl.brakingTurn()) {
+            player.setYRot(Mth.wrapDegrees(player.getYRot() + ctrl.yawStep()));
+        } else if (ctrl.nextPhase() == FastLandingPhase.DIVE && dist > 2.0 && (vel.x * dx + vel.z * dz < -0.1)) {
+            turnYawSmooth(player, desiredYaw, 14.0f);
+        }
+
+        stepPitch(player, ctrl.targetPitch(), ctrl.pitchStep());
+
+        if (ctrl.allowRocket()) {
+            tryFireSafeRocket(mc, level, player);
+        }
+    }
+
+    private void tickSpiralLanding(Minecraft mc, ClientLevel level, LocalPlayer player,
+                                   double px, double py, double pz, double horizSpeedBps) {
         double dx = landingTarget.getX() + 0.5 - px;
         double dz = landingTarget.getZ() + 0.5 - pz;
         double dist = Math.hypot(dx, dz);
@@ -1323,6 +2182,651 @@ public final class ElytraAutopilot {
         }
     }
 
+    private void beginRepairAfterLanding(Minecraft mc, ClientLevel level, LocalPlayer player) {
+        fastLandingPhase = FastLandingPhase.APPROACH;
+        if (canStartXpRepair(player)) {
+            beginRepairXp(mc, level, player);
+            return;
+        }
+        if (canStartBaritoneRepair(level, player, ChunkVaultSettings.get())) {
+            beginRepairMining(mc, level, player);
+            return;
+        }
+        stopWithAlert(Lang.s("autopilot.elytra.alert.durability"));
+    }
+
+    private void resetXpRepairState() {
+        xpStep = XpRepairStep.NONE;
+        xpShulkerPos = null;
+        xpShulkerKeepPlaced = false;
+        xpShulkerCountBeforePlace = -1;
+        xpShulkerPlaced = false;
+        xpBreakSlotWaitTicks = 0;
+        xpStepTicks = 0;
+        xpTotalTicks = 0;
+        xpBreakingStarted = false;
+        xpThrowCooldown = 0;
+        xpCombatPauseTicks = 0;
+        xpLastHurtMobTs = -1;
+        xpCombatPaused = false;
+        xpCombatPausedNotified = false;
+        xpSavedHotbarSlot = -1;
+        clearGroundWalk();
+    }
+
+    private void setXpStep(XpRepairStep next) {
+        this.xpStep = next;
+        this.xpStepTicks = 0;
+        this.xpBreakingStarted = false;
+        this.xpBreakSlotWaitTicks = 0;
+    }
+
+    private void beginRepairXp(Minecraft mc, ClientLevel level, LocalPlayer player) {
+        landingTarget = null;
+        resetXpRepairState();
+        xpSavedHotbarSlot = player.getInventory().getSelectedSlot();
+        xpLastHurtMobTs = player.getLastHurtMobTimestamp();
+        state = State.REPAIR_XP;
+        setXpStep(XpRepairStep.DECIDE);
+        player.sendSystemMessage(Component.literal("§e[ChunkVault] " + Lang.s("autopilot.elytra.repair.xp_start")));
+    }
+
+    private static boolean hasNearbyXpOrbs(ClientLevel level, LocalPlayer player) {
+        return !level.getEntitiesOfClass(ExperienceOrb.class, player.getBoundingBox().inflate(3.0)).isEmpty();
+    }
+
+    private static BlockPos findXpShulkerPlacementSpot(ClientLevel level, LocalPlayer player) {
+        BlockPos base = player.blockPosition();
+        int[][] nearOffsets = {
+                {1, 0}, {-1, 0}, {0, 1}, {0, -1},
+                {1, 1}, {-1, 1}, {1, -1}, {-1, -1}
+        };
+        int[][] farOffsets = {
+                {2, 0}, {-2, 0}, {0, 2}, {0, -2},
+                {2, 1}, {2, -1}, {-2, 1}, {-2, -1},
+                {1, 2}, {-1, 2}, {1, -2}, {-1, -2}
+        };
+        BlockPos found = findXpShulkerSpotFromOffsets(level, player, base, nearOffsets);
+        if (found != null) {
+            return found;
+        }
+        return findXpShulkerSpotFromOffsets(level, player, base, farOffsets);
+    }
+
+    private static BlockPos findXpShulkerSpotFromOffsets(ClientLevel level, LocalPlayer player,
+                                                        BlockPos base, int[][] offsets) {
+        Vec3 eye = player.getEyePosition();
+        for (int pass = 0; pass < 2; pass++) {
+            boolean requireAir = (pass == 0);
+            for (int[] off : offsets) {
+                for (int dy : new int[]{0, -1, 1}) {
+                    BlockPos cand = base.offset(off[0], dy, off[1]);
+                    if (Vec3.atCenterOf(cand).distanceToSqr(eye) > 3.8 * 3.8) {
+                        continue;
+                    }
+                    if (player.getBoundingBox().intersects(new AABB(cand))) {
+                        continue;
+                    }
+                    BlockState below = level.getBlockState(cand.below());
+                    BlockState at = level.getBlockState(cand);
+                    BlockState above = level.getBlockState(cand.above());
+                    if (below.isAir() || !below.getFluidState().isEmpty()
+                            || !below.isFaceSturdy(level, cand.below(), Direction.UP)) {
+                        continue;
+                    }
+                    if (!at.getFluidState().isEmpty() || !above.getFluidState().isEmpty()) {
+                        continue;
+                    }
+                    boolean spaceOk = requireAir
+                            ? (at.isAir() && above.isAir())
+                            : (at.canBeReplaced() && above.canBeReplaced());
+                    if (spaceOk) {
+                        return cand;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private void tickRepairXp(Minecraft mc, ClientLevel level, LocalPlayer player) {
+        if (mc.gameMode == null) {
+            finishOrFallbackXpRepair(mc, level, player, false);
+            return;
+        }
+
+        boolean meteorEngaged = com.chunkvault.bot.CombatGuard.isAnyKillAuraEngaged();
+        int hurtTs = player.getLastHurtMobTimestamp();
+        boolean justHitMob = xpLastHurtMobTs >= 0 && hurtTs != xpLastHurtMobTs;
+        xpLastHurtMobTs = hurtTs;
+        boolean weaponSwing = xpStep != XpRepairStep.BREAK_SHULKER
+                && player.swinging
+                && isCombatWeapon(player.getMainHandItem());
+
+        if (meteorEngaged || justHitMob || weaponSwing) {
+            xpCombatPauseTicks = XP_COMBAT_HOLD_TICKS;
+        }
+        if (xpCombatPauseTicks > 0) {
+            xpCombatPauseTicks--;
+            xpCombatPaused = true;
+            clearGroundWalk();
+            if (player.containerMenu != player.inventoryMenu) {
+                player.closeContainer();
+            }
+            if (xpBreakingStarted) {
+                mc.gameMode.stopDestroyBlock();
+                xpBreakingStarted = false;
+            }
+            if (!xpCombatPausedNotified) {
+                xpCombatPausedNotified = true;
+                player.sendSystemMessage(Component.literal("§6[ChunkVault] " + Lang.s("autopilot.elytra.repair.xp_paused_combat")));
+            }
+            return;
+        }
+        xpCombatPaused = false;
+        if (xpCombatPausedNotified) {
+            xpCombatPausedNotified = false;
+            player.sendSystemMessage(Component.literal("§a[ChunkVault] " + Lang.s("autopilot.elytra.repair.xp_resumed")));
+        }
+
+        xpTotalTicks++;
+        xpStepTicks++;
+        if (xpThrowCooldown > 0) {
+            xpThrowCooldown--;
+        }
+
+        if (xpTotalTicks > XP_MAX_ACTIVE_TICKS) {
+            boolean hasPlacedBlock = xpShulkerPos != null && isShulkerBlockAt(level, xpShulkerPos);
+            boolean needsCountRecovery = xpShulkerPlaced && xpShulkerCountBeforePlace > 0
+                    && countAllShulkers(player) < xpShulkerCountBeforePlace;
+            ItemEntity droppedItem = findDroppedShulkerNear(level, xpShulkerPos, player, 10.0);
+            if ((hasPlacedBlock || needsCountRecovery || droppedItem != null)
+                    && xpTotalTicks <= XP_MAX_ACTIVE_TICKS + 400) {
+                if (xpStep != XpRepairStep.OPEN_SHULKER_RETURN
+                        && xpStep != XpRepairStep.PUT_XP_BACK
+                        && xpStep != XpRepairStep.CLOSE_SHULKER_RETURN
+                        && xpStep != XpRepairStep.BREAK_SHULKER
+                        && xpStep != XpRepairStep.PICKUP_SHULKER) {
+                    if (player.containerMenu != player.inventoryMenu) {
+                        player.closeContainer();
+                    }
+                    mc.gameMode.stopDestroyBlock();
+                    if (hasPlacedBlock) {
+                        if (countEmptyInventorySlots(player) == 0 && countXpBottles(player) > 0) {
+                            setXpStep(XpRepairStep.OPEN_SHULKER_RETURN);
+                        } else {
+                            setXpStep(XpRepairStep.BREAK_SHULKER);
+                        }
+                    } else {
+                        setXpStep(XpRepairStep.PICKUP_SHULKER);
+                    }
+                }
+            } else if (hasPlacedBlock || needsCountRecovery || droppedItem != null) {
+                clearGroundWalk();
+                mc.gameMode.stopDestroyBlock();
+                stopWithAlert(Lang.s("autopilot.elytra.shulker_left_behind"));
+                return;
+            } else {
+                mc.gameMode.stopDestroyBlock();
+                finishOrFallbackXpRepair(mc, level, player, true);
+                return;
+            }
+        }
+
+        switch (xpStep) {
+            case DECIDE, NONE -> {
+                if (xpShulkerPos != null && isShulkerBlockAt(level, xpShulkerPos)) {
+                    if (isElytraFullyRepaired(player) || countXpBottles(player) == 0) {
+                        if (countEmptyInventorySlots(player) == 0 && countXpBottles(player) > 0) {
+                            setXpStep(XpRepairStep.OPEN_SHULKER_RETURN);
+                        } else if (countXpBottles(player) == 0) {
+                            setXpStep(XpRepairStep.OPEN_SHULKER);
+                        } else {
+                            setXpStep(XpRepairStep.BREAK_SHULKER);
+                        }
+                        return;
+                    }
+                }
+                if (xpShulkerPlaced && xpShulkerCountBeforePlace > 0
+                        && countAllShulkers(player) < xpShulkerCountBeforePlace) {
+                    setXpStep(XpRepairStep.PICKUP_SHULKER);
+                    return;
+                }
+                if (isElytraFullyRepaired(player)) {
+                    finishXpRepair(mc, level, player);
+                    return;
+                }
+                if (countXpBottles(player) > 0) {
+                    setXpStep(XpRepairStep.THROW_XP);
+                    return;
+                }
+                if (findXpBottleShulkerSlot(player) >= 0) {
+                    setXpStep(XpRepairStep.FIND_SHULKER_SPOT);
+                    return;
+                }
+                finishOrFallbackXpRepair(mc, level, player, false);
+            }
+            case FIND_SHULKER_SPOT -> {
+                BlockPos spot = findXpShulkerPlacementSpot(level, player);
+                if (spot == null) {
+                    finishOrFallbackXpRepair(mc, level, player, false);
+                    return;
+                }
+                xpShulkerPos = spot;
+                xpShulkerCountBeforePlace = countAllShulkers(player);
+                xpShulkerPlaced = false;
+                xpShulkerKeepPlaced = countEmptyInventorySlots(player) == 0;
+                setXpStep(XpRepairStep.PLACE_SHULKER);
+            }
+            case PLACE_SHULKER -> {
+                if (isShulkerBlockAt(level, xpShulkerPos)) {
+                    xpShulkerPlaced = true;
+                    setXpStep(XpRepairStep.OPEN_SHULKER);
+                    return;
+                }
+                if (xpShulkerCountBeforePlace < 0) {
+                    xpShulkerCountBeforePlace = countAllShulkers(player);
+                }
+                if (Vec3.atCenterOf(xpShulkerPos).distanceToSqr(player.getEyePosition()) > 3.6 * 3.6) {
+                    walkTowardPoint(player, Vec3.atCenterOf(xpShulkerPos));
+                    return;
+                }
+                if (clearFoliageIfNeeded(mc, level, player, xpShulkerPos)) {
+                    return;
+                }
+                if (xpStepTicks == 1 || xpStepTicks == 3 || xpStepTicks % 8 == 0) {
+                    int shulkerSlot = findXpBottleShulkerSlot(player);
+                    if (shulkerSlot < 0) {
+                        if (findDroppedShulkerNear(level, xpShulkerPos, player, 8.0) != null) {
+                            setXpStep(XpRepairStep.PICKUP_SHULKER);
+                        } else {
+                            xpShulkerPos = null;
+                            xpShulkerCountBeforePlace = -1;
+                            setXpStep(XpRepairStep.DECIDE);
+                        }
+                        return;
+                    }
+                    int hb = ensureItemInHotbarSafe(mc, player, shulkerSlot);
+                    if (hb < 0) {
+                        xpShulkerPos = null;
+                        xpShulkerCountBeforePlace = -1;
+                        finishOrFallbackXpRepair(mc, level, player, false);
+                        return;
+                    }
+                    player.getInventory().setSelectedSlot(hb);
+                    if (ContainerContentReader.isShulkerStack(player.getMainHandItem())) {
+                        placeBlockAt(mc, player, xpShulkerPos);
+                    }
+                }
+                if (xpStepTicks > 50) {
+                    if (isShulkerBlockAt(level, xpShulkerPos)) {
+                        xpShulkerPlaced = true;
+                        setXpStep(XpRepairStep.OPEN_SHULKER);
+                    } else if (findDroppedShulkerNear(level, xpShulkerPos, player, 8.0) != null) {
+                        setXpStep(XpRepairStep.PICKUP_SHULKER);
+                    } else {
+                        xpShulkerPos = null;
+                        xpShulkerCountBeforePlace = -1;
+                        finishOrFallbackXpRepair(mc, level, player, false);
+                    }
+                }
+            }
+            case OPEN_SHULKER -> {
+                if (player.containerMenu instanceof ShulkerBoxMenu) {
+                    setXpStep(XpRepairStep.TAKE_XP);
+                    return;
+                }
+                if (!isShulkerBlockAt(level, xpShulkerPos)) {
+                    if (xpShulkerPlaced && xpShulkerCountBeforePlace > 0
+                            && countAllShulkers(player) < xpShulkerCountBeforePlace) {
+                        setXpStep(XpRepairStep.PICKUP_SHULKER);
+                    } else {
+                        xpShulkerPos = null;
+                        setXpStep(XpRepairStep.DECIDE);
+                    }
+                    return;
+                }
+                if (Vec3.atCenterOf(xpShulkerPos).distanceToSqr(player.getEyePosition()) > 3.6 * 3.6) {
+                    walkTowardPoint(player, Vec3.atCenterOf(xpShulkerPos));
+                    return;
+                }
+                if (xpStepTicks >= 10 && clearFoliageIfNeeded(mc, level, player, xpShulkerPos)) {
+                    return;
+                }
+                if (xpStepTicks == 2 || xpStepTicks % 12 == 0) {
+                    interactBlockAt(mc, player, xpShulkerPos);
+                }
+                if (xpStepTicks > 60) {
+                    setXpStep(XpRepairStep.BREAK_SHULKER);
+                }
+            }
+            case TAKE_XP -> {
+                if (!(player.containerMenu instanceof ShulkerBoxMenu menu)) {
+                    setXpStep(XpRepairStep.OPEN_SHULKER);
+                    return;
+                }
+                if (xpStepTicks < 3 || xpStepTicks % 2 != 0) {
+                    return;
+                }
+                int emptySlots = countEmptyInventorySlots(player);
+                int currentBottles = countXpBottles(player);
+                if (currentBottles >= XP_TARGET_PULL_COUNT) {
+                    setXpStep(XpRepairStep.CLOSE_SHULKER);
+                    return;
+                }
+                if (xpShulkerKeepPlaced) {
+                    if (currentBottles > 0 && emptySlots == 0) {
+                        setXpStep(XpRepairStep.CLOSE_SHULKER);
+                        return;
+                    }
+                } else if (emptySlots <= 1) {
+                    setXpStep(XpRepairStep.CLOSE_SHULKER);
+                    return;
+                }
+                int xpMenuSlot = -1;
+                int containerSlots = Math.min(27, menu.slots.size());
+                for (int i = 0; i < containerSlots; i++) {
+                    if (menu.slots.get(i).getItem().is(Items.EXPERIENCE_BOTTLE)) {
+                        xpMenuSlot = i;
+                        break;
+                    }
+                }
+                if (xpMenuSlot >= 0) {
+                    mc.gameMode.handleContainerInput(menu.containerId, xpMenuSlot, 0, ContainerInput.QUICK_MOVE, player);
+                } else {
+                    xpShulkerKeepPlaced = false;
+                    setXpStep(XpRepairStep.CLOSE_SHULKER);
+                }
+            }
+            case CLOSE_SHULKER -> {
+                if (xpStepTicks == 1 && player.containerMenu != player.inventoryMenu) {
+                    player.closeContainer();
+                }
+                if (xpStepTicks >= 5) {
+                    if (countEmptyInventorySlots(player) == 0 && countXpBottles(player) > 0) {
+                        setXpStep(XpRepairStep.THROW_XP);
+                    } else {
+                        setXpStep(XpRepairStep.BREAK_SHULKER);
+                    }
+                }
+            }
+            case OPEN_SHULKER_RETURN -> {
+                if (player.containerMenu instanceof ShulkerBoxMenu) {
+                    setXpStep(XpRepairStep.PUT_XP_BACK);
+                    return;
+                }
+                if (!isShulkerBlockAt(level, xpShulkerPos)) {
+                    if (xpShulkerPlaced && xpShulkerCountBeforePlace > 0
+                            && countAllShulkers(player) < xpShulkerCountBeforePlace) {
+                        setXpStep(XpRepairStep.PICKUP_SHULKER);
+                    } else {
+                        xpShulkerPos = null;
+                        setXpStep(XpRepairStep.DECIDE);
+                    }
+                    return;
+                }
+                if (Vec3.atCenterOf(xpShulkerPos).distanceToSqr(player.getEyePosition()) > 3.6 * 3.6) {
+                    walkTowardPoint(player, Vec3.atCenterOf(xpShulkerPos));
+                    return;
+                }
+                if (xpStepTicks == 2 || xpStepTicks % 12 == 0) {
+                    interactBlockAt(mc, player, xpShulkerPos);
+                }
+                if (xpStepTicks > 60) {
+                    setXpStep(XpRepairStep.BREAK_SHULKER);
+                }
+            }
+            case PUT_XP_BACK -> {
+                if (!(player.containerMenu instanceof ShulkerBoxMenu menu)) {
+                    setXpStep(XpRepairStep.OPEN_SHULKER_RETURN);
+                    return;
+                }
+                if (xpStepTicks < 3) {
+                    return;
+                }
+                int invBottleSlot = -1;
+                for (int i = 27; i < menu.slots.size(); i++) {
+                    if (menu.slots.get(i).getItem().is(Items.EXPERIENCE_BOTTLE)) {
+                        invBottleSlot = i;
+                        break;
+                    }
+                }
+                if (invBottleSlot >= 0) {
+                    mc.gameMode.handleContainerInput(menu.containerId, invBottleSlot, 0, ContainerInput.QUICK_MOVE, player);
+                }
+                setXpStep(XpRepairStep.CLOSE_SHULKER_RETURN);
+            }
+            case CLOSE_SHULKER_RETURN -> {
+                if (xpStepTicks == 1 && player.containerMenu != player.inventoryMenu) {
+                    player.closeContainer();
+                }
+                if (xpStepTicks >= 5) {
+                    setXpStep(XpRepairStep.BREAK_SHULKER);
+                }
+            }
+            case BREAK_SHULKER -> {
+                if (!isShulkerBlockAt(level, xpShulkerPos)) {
+                    mc.gameMode.stopDestroyBlock();
+                    xpBreakingStarted = false;
+                    setXpStep(XpRepairStep.PICKUP_SHULKER);
+                    return;
+                }
+                if (countEmptyInventorySlots(player) == 0) {
+                    mc.gameMode.stopDestroyBlock();
+                    xpBreakingStarted = false;
+                    if (countXpBottles(player) > 0) {
+                        setXpStep(XpRepairStep.OPEN_SHULKER_RETURN);
+                    } else {
+                        stopWithAlert(Lang.s("autopilot.elytra.shulker_inv_full"));
+                    }
+                    return;
+                }
+                if (Vec3.atCenterOf(xpShulkerPos).distanceToSqr(player.getEyePosition()) > 3.6 * 3.6) {
+                    if (xpBreakingStarted) {
+                        mc.gameMode.stopDestroyBlock();
+                        xpBreakingStarted = false;
+                    }
+                    walkTowardPoint(player, Vec3.atCenterOf(xpShulkerPos));
+                    return;
+                }
+                if (xpBreakSlotWaitTicks > 0) {
+                    xpBreakSlotWaitTicks--;
+                    return;
+                }
+                int pickSlot = findAnyPickaxeSlot(player);
+                if (pickSlot >= 0) {
+                    int hb = ensureItemInHotbarSafe(mc, player, pickSlot);
+                    if (hb >= 0 && player.getInventory().getSelectedSlot() != hb) {
+                        player.getInventory().setSelectedSlot(hb);
+                        xpBreakSlotWaitTicks = 1;
+                        return;
+                    }
+                }
+                lookAtBlock(player, xpShulkerPos);
+                Direction face = bestBlockFace(player, xpShulkerPos);
+                if (!xpBreakingStarted || !mc.gameMode.isDestroying()) {
+                    mc.gameMode.startDestroyBlock(xpShulkerPos, face);
+                    xpBreakingStarted = true;
+                } else {
+                    mc.gameMode.continueDestroyBlock(xpShulkerPos, face);
+                }
+                player.swing(InteractionHand.MAIN_HAND);
+                if (xpStepTicks > 180) {
+                    mc.gameMode.stopDestroyBlock();
+                    xpBreakingStarted = false;
+                    if (isShulkerBlockAt(level, xpShulkerPos)) {
+                        stopWithAlert(Lang.s("autopilot.elytra.shulker_left_behind"));
+                    } else {
+                        setXpStep(XpRepairStep.PICKUP_SHULKER);
+                    }
+                }
+            }
+            case PICKUP_SHULKER -> {
+                if (xpShulkerPos != null && isShulkerBlockAt(level, xpShulkerPos)) {
+                    clearGroundWalk();
+                    setXpStep(XpRepairStep.BREAK_SHULKER);
+                    return;
+                }
+                boolean countRestored = xpShulkerCountBeforePlace <= 0
+                        || countAllShulkers(player) >= xpShulkerCountBeforePlace;
+                ItemEntity dropped = findDroppedShulkerNear(level, xpShulkerPos, player, 10.0);
+                if (countRestored && dropped == null) {
+                    clearGroundWalk();
+                    xpShulkerPos = null;
+                    xpShulkerPlaced = false;
+                    xpShulkerKeepPlaced = false;
+                    xpShulkerCountBeforePlace = -1;
+                    setXpStep(XpRepairStep.DECIDE);
+                    return;
+                }
+                if (dropped != null) {
+                    if (countEmptyInventorySlots(player) == 0) {
+                        walkTowardPoint(player, dropped.position());
+                        if (xpStepTicks > 30) {
+                            clearGroundWalk();
+                            stopWithAlert(Lang.s("autopilot.elytra.shulker_inv_full"));
+                        }
+                        return;
+                    }
+                    walkTowardPoint(player, dropped.position());
+                } else if (xpShulkerPos != null) {
+                    walkTowardPoint(player, Vec3.atCenterOf(xpShulkerPos));
+                }
+                if (xpStepTicks > 160) {
+                    clearGroundWalk();
+                    if (xpShulkerCountBeforePlace <= 0 || countAllShulkers(player) >= xpShulkerCountBeforePlace) {
+                        xpShulkerPos = null;
+                        xpShulkerPlaced = false;
+                        xpShulkerKeepPlaced = false;
+                        xpShulkerCountBeforePlace = -1;
+                        setXpStep(XpRepairStep.DECIDE);
+                    } else {
+                        stopWithAlert(Lang.s("autopilot.elytra.shulker_left_behind"));
+                    }
+                }
+            }
+            case THROW_XP -> {
+                if (isElytraFullyRepaired(player)) {
+                    setXpStep(XpRepairStep.DECIDE);
+                    return;
+                }
+                if (countXpBottles(player) == 0) {
+                    setXpStep(XpRepairStep.WAIT_ORBS);
+                    return;
+                }
+                stepPitchUnclamped(player, 89.0f, 25.0f);
+
+                InteractionHand hand;
+                if (player.getOffhandItem().is(Items.EXPERIENCE_BOTTLE)) {
+                    hand = InteractionHand.OFF_HAND;
+                } else {
+                    hand = InteractionHand.MAIN_HAND;
+                    int slot = findXpBottleSlot(player);
+                    if (slot < 0) {
+                        setXpStep(XpRepairStep.DECIDE);
+                        return;
+                    }
+                    int hb = ensureItemInHotbarSafe(mc, player, slot);
+                    if (hb < 0) {
+                        setXpStep(XpRepairStep.DECIDE);
+                        return;
+                    }
+                    if (player.getInventory().getSelectedSlot() != hb) {
+                        player.getInventory().setSelectedSlot(hb);
+                        xpThrowCooldown = Math.max(xpThrowCooldown, 2);
+                        return;
+                    }
+                }
+
+                if (player.getXRot() < 84.0f || xpThrowCooldown > 0) {
+                    return;
+                }
+                ItemStack chest = player.getItemBySlot(EquipmentSlot.CHEST);
+                int dmg = (!chest.isEmpty() && chest.is(Items.ELYTRA)) ? chest.getDamageValue() : 0;
+                if (dmg <= 16 && hasNearbyXpOrbs(level, player) && xpStepTicks < 10) {
+                    return;
+                }
+                ItemStack throwStack = hand == InteractionHand.OFF_HAND ? player.getOffhandItem() : player.getMainHandItem();
+                if (!throwStack.is(Items.EXPERIENCE_BOTTLE)) {
+                    return;
+                }
+                mc.gameMode.useItem(player, hand);
+                player.swing(hand);
+                xpThrowCooldown = dmg <= 16 ? 7 : 3;
+                xpStepTicks = 0;
+            }
+            case WAIT_ORBS -> {
+                boolean orbs = hasNearbyXpOrbs(level, player);
+                if ((!orbs && xpStepTicks >= 12) || xpStepTicks >= 24) {
+                    setXpStep(XpRepairStep.DECIDE);
+                }
+            }
+        }
+    }
+
+    private void finishXpRepair(Minecraft mc, ClientLevel level, LocalPlayer player) {
+        if (ensureNoUncollectedXpShulker(level, player)) {
+            return;
+        }
+        if (player.containerMenu != player.inventoryMenu) {
+            player.closeContainer();
+        }
+        int restoreSlot = xpSavedHotbarSlot;
+        resetXpRepairState();
+        if (restoreSlot >= 0 && restoreSlot < 9 && !com.chunkvault.bot.CombatGuard.isAnyKillAuraEngaged()) {
+            player.getInventory().setSelectedSlot(restoreSlot);
+        }
+        player.sendSystemMessage(Component.literal("§a[ChunkVault] " + Lang.s("autopilot.elytra.repair.xp_done")));
+        enterSafeTakeoff(mc, level, player);
+    }
+
+    private void finishOrFallbackXpRepair(Minecraft mc, ClientLevel level, LocalPlayer player, boolean timedOut) {
+        if (!timedOut && ensureNoUncollectedXpShulker(level, player)) {
+            return;
+        }
+        if (player.containerMenu != player.inventoryMenu) {
+            player.closeContainer();
+        }
+        int restoreSlot = xpSavedHotbarSlot;
+        resetXpRepairState();
+        if (restoreSlot >= 0 && restoreSlot < 9 && !com.chunkvault.bot.CombatGuard.isAnyKillAuraEngaged()) {
+            player.getInventory().setSelectedSlot(restoreSlot);
+        }
+        if (isElytraFullyRepaired(player)) {
+            player.sendSystemMessage(Component.literal("§a[ChunkVault] " + Lang.s("autopilot.elytra.repair.xp_done")));
+            enterSafeTakeoff(mc, level, player);
+            return;
+        }
+        if (!timedOut && canStartBaritoneRepair(level, player, ChunkVaultSettings.get())) {
+            beginRepairMining(mc, level, player);
+            return;
+        }
+        if (hasUsableElytra(player, elytraRepairThreshold())) {
+            int pct = Math.max(0, elytraDurabilityPercent(player));
+            player.sendSystemMessage(Component.literal("§e[ChunkVault] " + Lang.s("autopilot.elytra.repair.xp_partial", pct)));
+            enterSafeTakeoff(mc, level, player);
+            return;
+        }
+        stopWithAlert(Lang.s(timedOut ? "autopilot.elytra.repair.timeout" : "autopilot.elytra.repair.xp_exhausted"));
+    }
+
+    private boolean ensureNoUncollectedXpShulker(ClientLevel level, LocalPlayer player) {
+        if (xpShulkerPos != null && isShulkerBlockAt(level, xpShulkerPos)) {
+            if (countEmptyInventorySlots(player) == 0 && countXpBottles(player) > 0) {
+                setXpStep(XpRepairStep.OPEN_SHULKER_RETURN);
+            } else {
+                setXpStep(XpRepairStep.BREAK_SHULKER);
+            }
+            return true;
+        }
+        if ((xpShulkerPlaced && xpShulkerCountBeforePlace > 0
+                && countAllShulkers(player) < xpShulkerCountBeforePlace)
+                || findDroppedShulkerNear(level, xpShulkerPos != null ? xpShulkerPos : player.blockPosition(), player, 6.0) != null) {
+            setXpStep(XpRepairStep.PICKUP_SHULKER);
+            return true;
+        }
+        return false;
+    }
 
     private void beginRepairMining(Minecraft mc, ClientLevel level, LocalPlayer player) {
         landingTarget = null;
@@ -1408,26 +2912,13 @@ public final class ElytraAutopilot {
 
     private void tickRepairSurface(Minecraft mc, ClientLevel level, LocalPlayer player) {
         repairSurfaceTicks++;
-        if (isOpenTakeoffSpot(level, player)) {
+        if (canTakeoffFromSpot(level, player)) {
             BaritoneBridge.stop();
             if (repairAlertAfterSurface) {
                 stopWithAlert(repairAlertReason.isEmpty() ? Lang.s("autopilot.elytra.repair.timeout") : repairAlertReason);
                 return;
             }
-            if (countSafeRockets(player) < 1) {
-                stopWithAlert(Lang.s("autopilot.elytra.alert.no_rockets"));
-                return;
-            }
-            if (!hasUsableElytra(player, elytraRepairThreshold())) {
-                stopWithAlert(Lang.s("autopilot.elytra.alert.durability"));
-                return;
-            }
-            state = State.REPAIR_TAKEOFF;
-            takeoffActive = true;
-            takeoffTicks = 0;
-            jumpCooldown = 0;
-            jumpRequested = false;
-            player.sendSystemMessage(Component.literal("§a[ChunkVault] " + Lang.s("autopilot.elytra.repair.takeoff")));
+            enterSafeTakeoff(mc, level, player);
             return;
         }
 
@@ -1579,6 +3070,363 @@ public final class ElytraAutopilot {
                 ContainerInput.SWAP,
                 player
         );
+    }
+
+    private void resetTakeoffPlan() {
+        takeoffMode = TakeoffMode.NONE;
+        takeoffYaw = 0.0f;
+        takeoffSafeY = 0.0;
+        verticalLevelOutTicks = 0;
+        verticalTakeoffNotified = false;
+    }
+
+    private void enterSafeTakeoff(Minecraft mc, ClientLevel level, LocalPlayer player) {
+        clearGroundWalk();
+        if (mc.gameMode != null) {
+            mc.gameMode.stopDestroyBlock();
+        }
+        if (countSafeRockets(player) < 1) {
+            stopWithAlert(Lang.s("autopilot.elytra.alert.no_rockets"));
+            return;
+        }
+        if (!hasUsableElytra(player, elytraRepairThreshold())) {
+            stopWithAlert(Lang.s("autopilot.elytra.alert.durability"));
+            return;
+        }
+        if (!isSafeFlightRocket(player.getOffhandItem())) {
+            int hb = findSafeRocketHotbarSlot(player);
+            if (hb < 0) {
+                hb = pullSafeRocketToHotbar(mc, player);
+            }
+            if (hb >= 0) {
+                player.getInventory().setSelectedSlot(hb);
+            }
+        }
+        if (!planTakeoff(level, player)) {
+            if (BaritoneBridge.isAvailable()) {
+                enterRepairSurface(mc, level, player);
+            } else {
+                stopWithAlert(Lang.s("autopilot.elytra.takeoff_blocked"));
+            }
+            return;
+        }
+        state = State.REPAIR_TAKEOFF;
+        takeoffActive = true;
+        takeoffTicks = 0;
+        jumpCooldown = 0;
+        jumpRequested = false;
+        verticalTakeoffNotified = false;
+        if (takeoffMode == TakeoffMode.VERTICAL_CLIMB) {
+            verticalTakeoffNotified = true;
+            player.sendSystemMessage(Component.literal("§b[ChunkVault] " + Lang.s("autopilot.elytra.takeoff_vertical")));
+        } else {
+            player.sendSystemMessage(Component.literal("§a[ChunkVault] " + Lang.s("autopilot.elytra.repair.takeoff")));
+        }
+    }
+
+    private boolean planTakeoff(ClientLevel level, LocalPlayer player) {
+        double px = player.getX();
+        double py = player.getY();
+        double pz = player.getZ();
+        float preferredYaw = player.getYRot();
+        BlockPos goal = currentTarget != null ? currentTarget : landSeekTarget;
+        if (goal != null) {
+            double gx = goal.getX() + 0.5 - px;
+            double gz = goal.getZ() + 0.5 - pz;
+            if (gx * gx + gz * gz > 16.0) {
+                preferredYaw = (float) Math.toDegrees(Math.atan2(-gx, gz));
+            }
+        }
+        boolean nether = Level.NETHER.equals(level.dimension());
+        double canopyTop = findNearbyMaxObstacleY(level, px, py, pz, 18);
+        takeoffSafeY = nether
+                ? Math.min(py + 12.0, NETHER_MAX_Y - 10.0)
+                : Math.max(py + 22.0, canopyTop + 8.0);
+
+        float bestSloped = findBestSlopedTakeoffYaw(level, player, preferredYaw);
+        if (!Float.isNaN(bestSloped)) {
+            takeoffMode = TakeoffMode.CAUTIOUS_SLOPED;
+            takeoffYaw = bestSloped;
+            return true;
+        }
+        if (canTakeoffVertically(level, player)) {
+            takeoffMode = TakeoffMode.VERTICAL_CLIMB;
+            takeoffYaw = preferredYaw;
+            return true;
+        }
+        takeoffMode = TakeoffMode.NONE;
+        takeoffYaw = preferredYaw;
+        return false;
+    }
+
+    private static boolean isTakeoffObstacle(ClientLevel level, BlockPos pos) {
+        BlockState st = level.getBlockState(pos);
+        if (st.isAir()) {
+            return false;
+        }
+        if (!st.getCollisionShape(level, pos).isEmpty()
+                || st.is(BlockTags.LEAVES)
+                || st.is(BlockTags.LOGS)
+                || !st.getFluidState().isEmpty()) {
+            return true;
+        }
+        Block b = st.getBlock();
+        return b == Blocks.LAVA
+                || b == Blocks.FIRE
+                || b == Blocks.SOUL_FIRE
+                || b == Blocks.MAGMA_BLOCK
+                || b == Blocks.NETHER_PORTAL
+                || b == Blocks.END_PORTAL
+                || b == Blocks.COBWEB
+                || b == Blocks.SWEET_BERRY_BUSH
+                || b == Blocks.CACTUS
+                || b == Blocks.POWDER_SNOW;
+    }
+
+    private static double findNearbyMaxObstacleY(ClientLevel level, double px, double py, double pz, int radius) {
+        if (Level.NETHER.equals(level.dimension())) {
+            return Math.min(py + 14.0, NETHER_MAX_Y - 10.0);
+        }
+        int cx = Mth.floor(px);
+        int cz = Mth.floor(pz);
+        double maxY = py;
+        for (int dx = -radius; dx <= radius; dx += 2) {
+            for (int dz = -radius; dz <= radius; dz += 2) {
+                int x = cx + dx;
+                int z = cz + dz;
+                if (!level.hasChunk(x >> 4, z >> 4)) {
+                    continue;
+                }
+                int h = level.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z);
+                if (h > maxY) {
+                    maxY = h;
+                }
+            }
+        }
+        return maxY;
+    }
+
+    private static boolean isSlopedTakeoffCorridorClear(ClientLevel level, double px, double py, double pz,
+                                                        float yawDeg, double maxDist) {
+        int bx0 = Mth.floor(px);
+        int by0 = Mth.floor(py);
+        int bz0 = Mth.floor(pz);
+        int maxWorldY = level.getMaxY();
+        BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
+
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                for (int dy = 1; dy <= 7; dy++) {
+                    int y = by0 + dy;
+                    if (y > maxWorldY) {
+                        continue;
+                    }
+                    mpos.set(bx0 + dx, y, bz0 + dz);
+                    if (isTakeoffObstacle(level, mpos)) {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        double rad = Math.toRadians(yawDeg);
+        double dirX = -Math.sin(rad);
+        double dirZ = Math.cos(rad);
+        double sideX = -dirZ;
+        double sideZ = dirX;
+        boolean nether = Level.NETHER.equals(level.dimension());
+
+        for (double d = 1.5; d <= maxDist; d += 1.5) {
+            int yMin = (int) Math.floor(py + Math.max(1.0, d * 0.45 - 1.0));
+            int yMax = (int) Math.ceil(py + d * 1.15 + 4.0);
+            if (nether) {
+                yMax = Math.min(yMax, (int) NETHER_MAX_Y - 1);
+            }
+            yMax = Math.min(yMax, maxWorldY);
+            for (double w = -2.0; w <= 2.0; w += 1.0) {
+                int x = Mth.floor(px + dirX * d + sideX * w);
+                int z = Mth.floor(pz + dirZ * d + sideZ * w);
+                if (!level.hasChunk(x >> 4, z >> 4)) {
+                    return false;
+                }
+                for (int y = yMin; y <= yMax; y++) {
+                    mpos.set(x, y, z);
+                    if (isTakeoffObstacle(level, mpos)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    private static float findBestSlopedTakeoffYaw(ClientLevel level, LocalPlayer player, float preferredYaw) {
+        if (player.isInWater() || player.isInLava()) {
+            return Float.NaN;
+        }
+        double px = player.getX();
+        double py = player.getY();
+        double pz = player.getZ();
+        boolean nether = Level.NETHER.equals(level.dimension());
+        double maxDist = nether ? 18.0 : 26.0;
+
+        float bestYaw = Float.NaN;
+        double bestScore = -Double.MAX_VALUE;
+        for (int i = 0; i < 16; i++) {
+            float yaw = Mth.wrapDegrees(i * 22.5f);
+            if (!isSlopedTakeoffCorridorClear(level, px, py, pz, yaw, maxDist)) {
+                continue;
+            }
+            double score = -Math.abs(Mth.wrapDegrees(yaw - preferredYaw)) * 0.25;
+            if (!nether && isSlopedTakeoffCorridorClear(level, px, py, pz, yaw, 36.0)) {
+                score += 100.0;
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                bestYaw = yaw;
+            }
+        }
+        return bestYaw;
+    }
+
+    private static boolean isVerticalShaftClear(ClientLevel level, double px, double py, double pz,
+                                                int height, int radius) {
+        int bx = Mth.floor(px);
+        int by = Mth.floor(py);
+        int bz = Mth.floor(pz);
+        int maxWorldY = level.getMaxY();
+        BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dz = -radius; dz <= radius; dz++) {
+                for (int dy = 2; dy <= height; dy++) {
+                    int y = by + dy;
+                    if (y > maxWorldY) {
+                        break;
+                    }
+                    mpos.set(bx + dx, y, bz + dz);
+                    if (isTakeoffObstacle(level, mpos)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    private static boolean isStrictPlayerColumnClear(ClientLevel level, double px, double py, double pz, int height) {
+        int by = Mth.floor(py);
+        int maxWorldY = level.getMaxY();
+        double[] offX = {0.0, -0.45, 0.45, -0.45, 0.45};
+        double[] offZ = {0.0, -0.45, -0.45, 0.45, 0.45};
+        BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
+        for (int k = 0; k < offX.length; k++) {
+            int x = Mth.floor(px + offX[k]);
+            int z = Mth.floor(pz + offZ[k]);
+            for (int dy = 2; dy <= height; dy++) {
+                int y = by + dy;
+                if (y > maxWorldY) {
+                    break;
+                }
+                mpos.set(x, y, z);
+                if (isTakeoffObstacle(level, mpos)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static boolean canTakeoffVertically(ClientLevel level, LocalPlayer player) {
+        if (player.isInWater() || player.isInLava()) {
+            return false;
+        }
+        BlockPos pos = player.blockPosition();
+        if (!level.getBlockState(pos).getFluidState().isEmpty()
+                || !level.getBlockState(pos.below()).getFluidState().isEmpty()) {
+            return false;
+        }
+        double px = player.getX();
+        double py = player.getY();
+        double pz = player.getZ();
+        if (Level.NETHER.equals(level.dimension())) {
+            return isVerticalShaftClear(level, px, py, pz, 16, 1)
+                    || isStrictPlayerColumnClear(level, px, py, pz, 16);
+        }
+        if (!level.canSeeSky(pos.above())) {
+            return false;
+        }
+        return isVerticalShaftClear(level, px, py, pz, 28, 1)
+                || isStrictPlayerColumnClear(level, px, py, pz, 28);
+    }
+
+    private static boolean canTakeoffFromSpot(ClientLevel level, LocalPlayer player) {
+        if (player.isInWater() || player.isInLava()) {
+            return false;
+        }
+        return !Float.isNaN(findBestSlopedTakeoffYaw(level, player, player.getYRot()))
+                || canTakeoffVertically(level, player);
+    }
+
+    private static boolean isSurroundingClearHorizontal(ClientLevel level, double px, double py, double pz,
+                                                        double radius) {
+        int baseY = Mth.floor(py);
+        int maxWorldY = level.getMaxY();
+        BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
+        for (int dir = 0; dir < 8; dir++) {
+            double rad = dir * (Math.PI / 4.0);
+            double dx = -Math.sin(rad);
+            double dz = Math.cos(rad);
+            for (double d = 2.0; d <= radius; d += 2.0) {
+                int x = Mth.floor(px + dx * d);
+                int z = Mth.floor(pz + dz * d);
+                if (!level.hasChunk(x >> 4, z >> 4)) {
+                    continue;
+                }
+                for (int dy = -2; dy <= 4; dy++) {
+                    int y = baseY + dy;
+                    if (y < level.getMinY() || y > maxWorldY) {
+                        continue;
+                    }
+                    mpos.set(x, y, z);
+                    if (isTakeoffObstacle(level, mpos)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    private static boolean isForwardClimbConeBlocked(ClientLevel level, double px, double py, double pz,
+                                                     float yawDeg) {
+        double rad = Math.toRadians(yawDeg);
+        double dirX = -Math.sin(rad);
+        double dirZ = Math.cos(rad);
+        double sideX = -dirZ;
+        double sideZ = dirX;
+        int maxWorldY = level.getMaxY();
+        BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
+        for (double d = 2.0; d <= 18.0; d += 2.0) {
+            int centerY = Mth.floor(py + d * 0.45);
+            for (double w = -2.0; w <= 2.0; w += 1.0) {
+                int x = Mth.floor(px + dirX * d + sideX * w);
+                int z = Mth.floor(pz + dirZ * d + sideZ * w);
+                if (!level.hasChunk(x >> 4, z >> 4)) {
+                    return false;
+                }
+                for (int dy = -1; dy <= 5; dy++) {
+                    int y = centerY + dy;
+                    if (y < level.getMinY() || y > maxWorldY) {
+                        continue;
+                    }
+                    mpos.set(x, y, z);
+                    if (isTakeoffObstacle(level, mpos)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     private static boolean isOpenTakeoffSpot(ClientLevel level, LocalPlayer player) {
@@ -1897,6 +3745,13 @@ public final class ElytraAutopilot {
         player.setXRot(Mth.clamp(next, -85.0f, 85.0f));
     }
 
+    private static void stepPitchUnclamped(LocalPlayer player, float targetPitch, float maxStep) {
+        float cur = player.getXRot();
+        float diff = targetPitch - cur;
+        float next = cur + Mth.clamp(diff, -maxStep, maxStep);
+        player.setXRot(Mth.clamp(next, -89.0f, 89.0f));
+    }
+
     private static boolean isAheadChunksLoaded(ClientLevel level, double px, double pz, double dirX, double dirZ) {
         for (int dist = 32; dist <= 48; dist += 16) {
             int cx = (int) Math.floor((px + dirX * dist) / 16.0);
@@ -1951,6 +3806,7 @@ public final class ElytraAutopilot {
 
     private void beginRestockWork(LocalPlayer player) {
         landingTarget = null;
+        fastLandingPhase = FastLandingPhase.APPROACH;
         state = State.RESTOCK_WORK;
         restockStep = RestockStep.FIND_SPOT;
         restockStepTicks = 0;
@@ -1959,6 +3815,15 @@ public final class ElytraAutopilot {
         restockEchestPos = null;
         restockShulkerPos = null;
         restockTookFromEchest = false;
+        restockShulkerCountBeforePlace = -1;
+        restockShulkerPlaced = false;
+        restockEchestCountBeforePlace = -1;
+        restockEchestPlaced = false;
+        restockBreakSlotWaitTicks = 0;
+        restockCraftAttempted = false;
+        autoLogDisconnectAfterSave = false;
+        fireworkCrafter.reset();
+        clearGroundWalk();
         if (player != null) {
             player.sendSystemMessage(Component.literal("§e[ChunkVault] " + Lang.s("autopilot.elytra.restock.working")));
         }
@@ -1972,11 +3837,12 @@ public final class ElytraAutopilot {
             if (player != null) {
                 player.sendSystemMessage(Component.literal("§e[ChunkVault] " + Lang.s("autopilot.elytra.autolog.saving")));
             }
+            if (RecordingState.get().isActive()) {
+                ChunkVaultClient.stopRecording();
+            }
             Thread t = new Thread(() -> {
                 try {
-                    if (RecordingState.get().isActive()) {
-                        ChunkVaultClient.stopRecordingSync();
-                    }
+                    RecordingState.get().awaitFinished();
                     ProjectMap.save();
                 } catch (Throwable ignored) {
                 } finally {
@@ -1988,10 +3854,17 @@ public final class ElytraAutopilot {
             return;
         }
         if (autoLogSaveDone || autoLogTicks >= 200) {
+            boolean disconnect = autoLogDisconnectAfterSave;
             stopInternal(State.IDLE, "", false);
-            try {
-                mc.disconnectWithProgressScreen(true);
-            } catch (Throwable ignored) {
+            if (disconnect) {
+                try {
+                    mc.disconnectWithProgressScreen(true);
+                    mc.setScreenAndShow(new TitleScreen());
+                } catch (Throwable ignored) {
+                }
+            } else if (player != null) {
+                player.sendSystemMessage(Component.literal("§e[ChunkVault] "
+                        + Lang.s("autopilot.elytra.norockets.stopped_rec")));
             }
         }
     }
@@ -2004,56 +3877,151 @@ public final class ElytraAutopilot {
         restockTotalTicks++;
         restockStepTicks++;
         if (restockTotalTicks > 1200) {
-            if (player.containerMenu != player.inventoryMenu) {
-                player.closeContainer();
+            boolean shulkerBlock = restockShulkerPos != null && isShulkerBlockAt(level, restockShulkerPos);
+            boolean shulkerMissing = restockShulkerPlaced && restockShulkerCountBeforePlace > 0
+                    && countAllShulkers(player) < restockShulkerCountBeforePlace;
+            ItemEntity shulkerDrop = findDroppedShulkerNear(level, restockShulkerPos, player, 10.0);
+            boolean echestBlock = restockEchestPos != null && level.getBlockState(restockEchestPos).is(Blocks.ENDER_CHEST);
+            boolean echestMissing = restockEchestPlaced && restockEchestCountBeforePlace > 0
+                    && countEnderChests(player) < restockEchestCountBeforePlace;
+            ItemEntity echestDrop = findDroppedEnderChestNear(level, restockEchestPos, player, 10.0);
+            boolean hasAnyUncollected = shulkerBlock || shulkerMissing || shulkerDrop != null
+                    || echestBlock || echestMissing || echestDrop != null;
+
+            if (hasAnyUncollected && restockTotalTicks <= 1650) {
+                if (restockStep != RestockStep.BREAK_SHULKER
+                        && restockStep != RestockStep.PICKUP_SHULKER
+                        && restockStep != RestockStep.OPEN_ECHEST_RETURN
+                        && restockStep != RestockStep.PUT_SHULKER_IN_ECHEST
+                        && restockStep != RestockStep.CLOSE_ECHEST_RETURN
+                        && restockStep != RestockStep.BREAK_ECHEST
+                        && restockStep != RestockStep.PICKUP_ECHEST) {
+                    if (player.containerMenu != player.inventoryMenu) {
+                        player.closeContainer();
+                    }
+                    mc.gameMode.stopDestroyBlock();
+                    if (shulkerBlock) {
+                        setRestockStep(RestockStep.BREAK_SHULKER);
+                    } else if (shulkerMissing || shulkerDrop != null) {
+                        setRestockStep(RestockStep.PICKUP_SHULKER);
+                    } else if (echestBlock) {
+                        setRestockStep(RestockStep.BREAK_ECHEST);
+                    } else {
+                        setRestockStep(RestockStep.PICKUP_ECHEST);
+                    }
+                }
+            } else if (hasAnyUncollected) {
+                clearGroundWalk();
+                mc.gameMode.stopDestroyBlock();
+                stopWithAlert(Lang.s("autopilot.elytra.shulker_left_behind"));
+                return;
+            } else {
+                if (player.containerMenu != player.inventoryMenu) {
+                    player.closeContainer();
+                }
+                mc.gameMode.stopDestroyBlock();
+                finishRestockOrAutoLog(player);
+                return;
             }
-            mc.gameMode.stopDestroyBlock();
-            finishRestockOrAutoLog(player);
-            return;
         }
 
         switch (restockStep) {
             case FIND_SPOT -> {
-                BlockPos[] spots = findAdjacentPlacementSpots(level, player);
-                if (spots[0] == null) {
-                    finishRestockOrAutoLog(player);
-                    return;
-                }
                 boolean hasInvShulker = findFireworkShulkerSlot(player) >= 0;
-                if (hasInvShulker) {
-                    restockUseEchest = false;
-                    restockShulkerPos = spots[0];
-                    setRestockStep(RestockStep.PLACE_SHULKER);
-                } else if (restockUseEchest && !enderChestExhausted
-                        && hasEnderChest(player) && hasSilkTouchPickaxe(player, 15)) {
-                    restockEchestPos = spots[0];
-                    restockShulkerPos = spots[1] != null ? spots[1] : spots[0];
-                    setRestockStep(RestockStep.PLACE_ECHEST);
+                boolean canEchest = restockUseEchest && !enderChestExhausted
+                        && hasEnderChest(player) && hasSilkTouchPickaxe(player, 15);
+                if (hasInvShulker || canEchest) {
+                    BlockPos[] spots = findAdjacentPlacementSpots(level, player);
+                    if (spots[0] != null) {
+                        if (hasInvShulker) {
+                            restockUseEchest = false;
+                            restockShulkerPos = spots[0];
+                            restockShulkerCountBeforePlace = countAllShulkers(player);
+                            restockShulkerPlaced = false;
+                            setRestockStep(RestockStep.PLACE_SHULKER);
+                            return;
+                        }
+                        if (spots[1] != null) {
+                            restockEchestPos = spots[0];
+                            restockShulkerPos = spots[1];
+                            restockEchestCountBeforePlace = countEnderChests(player);
+                            restockEchestPlaced = false;
+                            setRestockStep(RestockStep.PLACE_ECHEST);
+                            return;
+                        }
+                    }
+                }
+                if (!restockCraftAttempted && FireworkCrafter.canCraft(player)) {
+                    restockCraftAttempted = true;
+                    player.sendSystemMessage(Component.literal("§e[ChunkVault] "
+                            + Lang.s("autopilot.elytra.restock.crafting")));
+                    fireworkCrafter.start(RESTOCK_TARGET_ROCKETS);
+                    setRestockStep(RestockStep.CRAFT_FIREWORKS);
                 } else {
                     finishRestockOrAutoLog(player);
                 }
             }
             case PLACE_ECHEST -> {
                 if (level.getBlockState(restockEchestPos).is(Blocks.ENDER_CHEST)) {
+                    restockEchestPlaced = true;
                     setRestockStep(RestockStep.OPEN_ECHEST);
                     return;
                 }
-                if (restockStepTicks == 1 || restockStepTicks % 10 == 0) {
-                    int slot = ensureItemInHotbar(mc, player, findEnderChestSlot(player));
+                if (restockEchestCountBeforePlace < 0) {
+                    restockEchestCountBeforePlace = countEnderChests(player);
+                }
+                if (Vec3.atCenterOf(restockEchestPos).distanceToSqr(player.getEyePosition()) > 3.6 * 3.6) {
+                    walkTowardPoint(player, Vec3.atCenterOf(restockEchestPos));
+                    return;
+                }
+                if (clearFoliageIfNeeded(mc, level, player, restockEchestPos)) {
+                    return;
+                }
+                if (restockStepTicks == 1 || restockStepTicks == 3 || restockStepTicks % 8 == 0) {
+                    int slot = ensureItemInHotbarSafe(mc, player, findEnderChestSlot(player));
                     if (slot < 0) {
-                        finishRestockOrAutoLog(player);
+                        if (findDroppedEnderChestNear(level, restockEchestPos, player, 8.0) != null) {
+                            setRestockStep(RestockStep.PICKUP_ECHEST);
+                        } else {
+                            finishRestockOrAutoLog(player);
+                        }
                         return;
                     }
                     player.getInventory().setSelectedSlot(slot);
-                    placeBlockAt(mc, player, restockEchestPos);
+                    if (player.getMainHandItem().is(Items.ENDER_CHEST)) {
+                        placeBlockAt(mc, player, restockEchestPos);
+                    }
                 }
                 if (restockStepTicks > 50) {
-                    finishRestockOrAutoLog(player);
+                    if (level.getBlockState(restockEchestPos).is(Blocks.ENDER_CHEST)) {
+                        restockEchestPlaced = true;
+                        setRestockStep(RestockStep.OPEN_ECHEST);
+                    } else if (findDroppedEnderChestNear(level, restockEchestPos, player, 8.0) != null) {
+                        setRestockStep(RestockStep.PICKUP_ECHEST);
+                    } else {
+                        finishRestockOrAutoLog(player);
+                    }
                 }
             }
             case OPEN_ECHEST -> {
                 if (player.containerMenu instanceof ChestMenu) {
                     setRestockStep(RestockStep.TAKE_SHULKER_FROM_ECHEST);
+                    return;
+                }
+                if (!level.getBlockState(restockEchestPos).is(Blocks.ENDER_CHEST)) {
+                    if (restockEchestPlaced && restockEchestCountBeforePlace > 0
+                            && countEnderChests(player) < restockEchestCountBeforePlace) {
+                        setRestockStep(RestockStep.PICKUP_ECHEST);
+                    } else {
+                        finishRestockOrAutoLog(player);
+                    }
+                    return;
+                }
+                if (Vec3.atCenterOf(restockEchestPos).distanceToSqr(player.getEyePosition()) > 3.6 * 3.6) {
+                    walkTowardPoint(player, Vec3.atCenterOf(restockEchestPos));
+                    return;
+                }
+                if (restockStepTicks >= 10 && clearFoliageIfNeeded(mc, level, player, restockEchestPos)) {
                     return;
                 }
                 if (restockStepTicks == 2 || restockStepTicks % 12 == 0) {
@@ -2103,35 +4071,57 @@ public final class ElytraAutopilot {
                             restockShulkerPos = spots[1];
                         }
                     }
+                    restockShulkerCountBeforePlace = countAllShulkers(player);
+                    restockShulkerPlaced = false;
                     setRestockStep(RestockStep.PLACE_SHULKER);
                 }
             }
             case PLACE_SHULKER -> {
                 if (isShulkerBlockAt(level, restockShulkerPos)) {
+                    restockShulkerPlaced = true;
                     setRestockStep(RestockStep.OPEN_SHULKER);
                     return;
                 }
-                if (restockStepTicks == 1 || restockStepTicks % 10 == 0) {
+                if (restockShulkerCountBeforePlace < 0) {
+                    restockShulkerCountBeforePlace = countAllShulkers(player);
+                }
+                if (Vec3.atCenterOf(restockShulkerPos).distanceToSqr(player.getEyePosition()) > 3.6 * 3.6) {
+                    walkTowardPoint(player, Vec3.atCenterOf(restockShulkerPos));
+                    return;
+                }
+                if (clearFoliageIfNeeded(mc, level, player, restockShulkerPos)) {
+                    return;
+                }
+                if (restockStepTicks == 1 || restockStepTicks == 3 || restockStepTicks % 8 == 0) {
                     int shulkerInvSlot = findFireworkShulkerSlot(player);
                     if (shulkerInvSlot < 0) {
-                        if (restockTookFromEchest && restockEchestPos != null) {
+                        if (findDroppedShulkerNear(level, restockShulkerPos, player, 8.0) != null) {
+                            setRestockStep(RestockStep.PICKUP_SHULKER);
+                        } else if (restockTookFromEchest && restockEchestPos != null) {
                             setRestockStep(RestockStep.BREAK_ECHEST);
                         } else {
                             finishRestockOrAutoLog(player);
                         }
                         return;
                     }
-                    int hb = ensureItemInHotbar(mc, player, shulkerInvSlot);
+                    int hb = ensureItemInHotbarSafe(mc, player, shulkerInvSlot);
                     if (hb < 0) {
                         finishRestockOrAutoLog(player);
                         return;
                     }
                     restockShulkerSlotBeforeBreak = hb;
                     player.getInventory().setSelectedSlot(hb);
-                    placeBlockAt(mc, player, restockShulkerPos);
+                    if (ContainerContentReader.isShulkerStack(player.getMainHandItem())) {
+                        placeBlockAt(mc, player, restockShulkerPos);
+                    }
                 }
                 if (restockStepTicks > 50) {
-                    if (restockTookFromEchest && restockEchestPos != null) {
+                    if (isShulkerBlockAt(level, restockShulkerPos)) {
+                        restockShulkerPlaced = true;
+                        setRestockStep(RestockStep.OPEN_SHULKER);
+                    } else if (findDroppedShulkerNear(level, restockShulkerPos, player, 8.0) != null) {
+                        setRestockStep(RestockStep.PICKUP_SHULKER);
+                    } else if (restockTookFromEchest && restockEchestPos != null) {
                         setRestockStep(RestockStep.OPEN_ECHEST_RETURN);
                     } else {
                         finishRestockOrAutoLog(player);
@@ -2141,6 +4131,24 @@ public final class ElytraAutopilot {
             case OPEN_SHULKER -> {
                 if (player.containerMenu instanceof ShulkerBoxMenu) {
                     setRestockStep(RestockStep.TAKE_ROCKETS);
+                    return;
+                }
+                if (!isShulkerBlockAt(level, restockShulkerPos)) {
+                    if (restockShulkerPlaced && restockShulkerCountBeforePlace > 0
+                            && countAllShulkers(player) < restockShulkerCountBeforePlace) {
+                        setRestockStep(RestockStep.PICKUP_SHULKER);
+                    } else if (restockTookFromEchest && restockEchestPos != null) {
+                        setRestockStep(RestockStep.BREAK_ECHEST);
+                    } else {
+                        finishRestockOrAutoLog(player);
+                    }
+                    return;
+                }
+                if (Vec3.atCenterOf(restockShulkerPos).distanceToSqr(player.getEyePosition()) > 3.6 * 3.6) {
+                    walkTowardPoint(player, Vec3.atCenterOf(restockShulkerPos));
+                    return;
+                }
+                if (restockStepTicks >= 10 && clearFoliageIfNeeded(mc, level, player, restockShulkerPos)) {
                     return;
                 }
                 if (restockStepTicks == 2 || restockStepTicks % 12 == 0) {
@@ -2158,7 +4166,9 @@ public final class ElytraAutopilot {
                 if (restockStepTicks < 3 || restockStepTicks % 2 != 0) {
                     return;
                 }
-                if (countEmptyInventorySlots(player) <= 2 || countSafeRockets(player) >= RESTOCK_TARGET_ROCKETS) {
+                int reserveSlots = (restockEchestPos != null && level.getBlockState(restockEchestPos).is(Blocks.ENDER_CHEST)) ? 2 : 1;
+                if (countSafeRockets(player) >= RESTOCK_TARGET_ROCKETS
+                        || (countEmptyInventorySlots(player) <= reserveSlots && !hasPartialSafeRocketStack(player))) {
                     setRestockStep(RestockStep.CLOSE_SHULKER);
                     return;
                 }
@@ -2188,32 +4198,70 @@ public final class ElytraAutopilot {
             case BREAK_SHULKER -> {
                 if (!isShulkerBlockAt(level, restockShulkerPos)) {
                     mc.gameMode.stopDestroyBlock();
+                    restockBreakingStarted = false;
                     setRestockStep(RestockStep.PICKUP_SHULKER);
+                    return;
+                }
+                if (countEmptyInventorySlots(player) == 0) {
+                    mc.gameMode.stopDestroyBlock();
+                    restockBreakingStarted = false;
+                    stopWithAlert(Lang.s("autopilot.elytra.shulker_inv_full"));
+                    return;
+                }
+                if (Vec3.atCenterOf(restockShulkerPos).distanceToSqr(player.getEyePosition()) > 3.6 * 3.6) {
+                    if (restockBreakingStarted) {
+                        mc.gameMode.stopDestroyBlock();
+                        restockBreakingStarted = false;
+                    }
+                    walkTowardPoint(player, Vec3.atCenterOf(restockShulkerPos));
+                    return;
+                }
+                if (restockBreakSlotWaitTicks > 0) {
+                    restockBreakSlotWaitTicks--;
                     return;
                 }
                 int pickSlot = findAnyPickaxeSlot(player);
                 if (pickSlot >= 0) {
-                    int hb = ensureItemInHotbar(mc, player, pickSlot);
-                    if (hb >= 0) {
+                    int hb = ensureItemInHotbarSafe(mc, player, pickSlot);
+                    if (hb >= 0 && player.getInventory().getSelectedSlot() != hb) {
                         player.getInventory().setSelectedSlot(hb);
+                        restockBreakSlotWaitTicks = 1;
+                        return;
                     }
                 }
                 lookAtBlock(player, restockShulkerPos);
-                if (!restockBreakingStarted) {
-                    mc.gameMode.startDestroyBlock(restockShulkerPos, Direction.UP);
+                Direction face = bestBlockFace(player, restockShulkerPos);
+                if (!restockBreakingStarted || !mc.gameMode.isDestroying()) {
+                    mc.gameMode.startDestroyBlock(restockShulkerPos, face);
                     restockBreakingStarted = true;
                 } else {
-                    mc.gameMode.continueDestroyBlock(restockShulkerPos, Direction.UP);
+                    mc.gameMode.continueDestroyBlock(restockShulkerPos, face);
                 }
                 player.swing(InteractionHand.MAIN_HAND);
-                if (restockStepTicks > 120) {
+                if (restockStepTicks > 180) {
                     mc.gameMode.stopDestroyBlock();
-                    setRestockStep(RestockStep.PICKUP_SHULKER);
+                    restockBreakingStarted = false;
+                    if (isShulkerBlockAt(level, restockShulkerPos)) {
+                        stopWithAlert(Lang.s("autopilot.elytra.shulker_left_behind"));
+                    } else {
+                        setRestockStep(RestockStep.PICKUP_SHULKER);
+                    }
                 }
             }
             case PICKUP_SHULKER -> {
-                boolean droppedNear = hasDroppedShulkerNear(level, restockShulkerPos);
-                if (!droppedNear && restockStepTicks >= 8) {
+                if (restockShulkerPos != null && isShulkerBlockAt(level, restockShulkerPos)) {
+                    clearGroundWalk();
+                    setRestockStep(RestockStep.BREAK_SHULKER);
+                    return;
+                }
+                boolean countRestored = restockShulkerCountBeforePlace <= 0
+                        || countAllShulkers(player) >= restockShulkerCountBeforePlace;
+                ItemEntity dropped = findDroppedShulkerNear(level, restockShulkerPos, player, 10.0);
+                if (countRestored && dropped == null) {
+                    clearGroundWalk();
+                    restockShulkerPos = null;
+                    restockShulkerPlaced = false;
+                    restockShulkerCountBeforePlace = -1;
                     if (restockTookFromEchest && restockEchestPos != null && level.getBlockState(restockEchestPos).is(Blocks.ENDER_CHEST)) {
                         setRestockStep(RestockStep.OPEN_ECHEST_RETURN);
                     } else {
@@ -2221,17 +4269,51 @@ public final class ElytraAutopilot {
                     }
                     return;
                 }
-                if (restockStepTicks > 45) {
-                    if (restockTookFromEchest && restockEchestPos != null && level.getBlockState(restockEchestPos).is(Blocks.ENDER_CHEST)) {
-                        setRestockStep(RestockStep.OPEN_ECHEST_RETURN);
+                if (dropped != null) {
+                    if (countEmptyInventorySlots(player) == 0) {
+                        walkTowardPoint(player, dropped.position());
+                        if (restockStepTicks > 30) {
+                            clearGroundWalk();
+                            stopWithAlert(Lang.s("autopilot.elytra.shulker_inv_full"));
+                        }
+                        return;
+                    }
+                    walkTowardPoint(player, dropped.position());
+                } else if (restockShulkerPos != null) {
+                    walkTowardPoint(player, Vec3.atCenterOf(restockShulkerPos));
+                }
+                if (restockStepTicks > 160) {
+                    clearGroundWalk();
+                    if (restockShulkerCountBeforePlace <= 0 || countAllShulkers(player) >= restockShulkerCountBeforePlace) {
+                        restockShulkerPos = null;
+                        restockShulkerPlaced = false;
+                        restockShulkerCountBeforePlace = -1;
+                        if (restockTookFromEchest && restockEchestPos != null && level.getBlockState(restockEchestPos).is(Blocks.ENDER_CHEST)) {
+                            setRestockStep(RestockStep.OPEN_ECHEST_RETURN);
+                        } else {
+                            setRestockStep(RestockStep.FINISH);
+                        }
                     } else {
-                        setRestockStep(RestockStep.FINISH);
+                        stopWithAlert(Lang.s("autopilot.elytra.shulker_left_behind"));
                     }
                 }
             }
             case OPEN_ECHEST_RETURN -> {
                 if (player.containerMenu instanceof ChestMenu) {
                     setRestockStep(RestockStep.PUT_SHULKER_IN_ECHEST);
+                    return;
+                }
+                if (restockEchestPos == null || !level.getBlockState(restockEchestPos).is(Blocks.ENDER_CHEST)) {
+                    if (restockEchestPlaced && restockEchestCountBeforePlace > 0
+                            && countEnderChests(player) < restockEchestCountBeforePlace) {
+                        setRestockStep(RestockStep.PICKUP_ECHEST);
+                    } else {
+                        setRestockStep(RestockStep.FINISH);
+                    }
+                    return;
+                }
+                if (Vec3.atCenterOf(restockEchestPos).distanceToSqr(player.getEyePosition()) > 3.6 * 3.6) {
+                    walkTowardPoint(player, Vec3.atCenterOf(restockEchestPos));
                     return;
                 }
                 if (restockStepTicks == 2 || restockStepTicks % 12 == 0) {
@@ -2276,45 +4358,109 @@ public final class ElytraAutopilot {
             case BREAK_ECHEST -> {
                 if (restockEchestPos == null || !level.getBlockState(restockEchestPos).is(Blocks.ENDER_CHEST)) {
                     mc.gameMode.stopDestroyBlock();
+                    restockBreakingStarted = false;
                     setRestockStep(RestockStep.PICKUP_ECHEST);
+                    return;
+                }
+                if (countEmptyInventorySlots(player) == 0) {
+                    mc.gameMode.stopDestroyBlock();
+                    restockBreakingStarted = false;
+                    stopWithAlert(Lang.s("autopilot.elytra.shulker_inv_full"));
                     return;
                 }
                 int silkSlot = findSilkTouchPickaxeSlot(player, 1);
                 if (silkSlot < 0) {
                     mc.gameMode.stopDestroyBlock();
-                    finishRestockOrAutoLog(player);
+                    restockBreakingStarted = false;
+                    stopWithAlert(Lang.s("autopilot.elytra.shulker_left_behind"));
                     return;
                 }
-                int hb = ensureItemInHotbar(mc, player, silkSlot);
+                if (Vec3.atCenterOf(restockEchestPos).distanceToSqr(player.getEyePosition()) > 3.6 * 3.6) {
+                    if (restockBreakingStarted) {
+                        mc.gameMode.stopDestroyBlock();
+                        restockBreakingStarted = false;
+                    }
+                    walkTowardPoint(player, Vec3.atCenterOf(restockEchestPos));
+                    return;
+                }
+                if (restockBreakSlotWaitTicks > 0) {
+                    restockBreakSlotWaitTicks--;
+                    return;
+                }
+                int hb = ensureItemInHotbarSafe(mc, player, silkSlot);
                 if (hb < 0) {
                     mc.gameMode.stopDestroyBlock();
-                    finishRestockOrAutoLog(player);
+                    stopWithAlert(Lang.s("autopilot.elytra.shulker_left_behind"));
                     return;
                 }
-                player.getInventory().setSelectedSlot(hb);
+                if (player.getInventory().getSelectedSlot() != hb) {
+                    player.getInventory().setSelectedSlot(hb);
+                    restockBreakSlotWaitTicks = 1;
+                    return;
+                }
                 ItemStack held = player.getMainHandItem();
                 if (held.isEmpty() || !held.is(ItemTags.PICKAXES) || !hasEnchantment(held, Enchantments.SILK_TOUCH)) {
                     mc.gameMode.stopDestroyBlock();
-                    finishRestockOrAutoLog(player);
+                    stopWithAlert(Lang.s("autopilot.elytra.shulker_left_behind"));
                     return;
                 }
                 lookAtBlock(player, restockEchestPos);
-                if (!restockBreakingStarted) {
-                    mc.gameMode.startDestroyBlock(restockEchestPos, Direction.UP);
+                Direction face = bestBlockFace(player, restockEchestPos);
+                if (!restockBreakingStarted || !mc.gameMode.isDestroying()) {
+                    mc.gameMode.startDestroyBlock(restockEchestPos, face);
                     restockBreakingStarted = true;
                 } else {
-                    mc.gameMode.continueDestroyBlock(restockEchestPos, Direction.UP);
+                    mc.gameMode.continueDestroyBlock(restockEchestPos, face);
                 }
                 player.swing(InteractionHand.MAIN_HAND);
-                if (restockStepTicks > 200) {
+                if (restockStepTicks > 240) {
                     mc.gameMode.stopDestroyBlock();
-                    setRestockStep(RestockStep.PICKUP_ECHEST);
+                    restockBreakingStarted = false;
+                    if (level.getBlockState(restockEchestPos).is(Blocks.ENDER_CHEST)) {
+                        stopWithAlert(Lang.s("autopilot.elytra.shulker_left_behind"));
+                    } else {
+                        setRestockStep(RestockStep.PICKUP_ECHEST);
+                    }
                 }
             }
             case PICKUP_ECHEST -> {
-                boolean droppedNear = hasDroppedEnderChestNear(level, restockEchestPos);
-                if ((!droppedNear && restockStepTicks >= 8) || restockStepTicks > 45) {
+                if (restockEchestPos != null && level.getBlockState(restockEchestPos).is(Blocks.ENDER_CHEST)) {
+                    clearGroundWalk();
+                    setRestockStep(RestockStep.BREAK_ECHEST);
+                    return;
+                }
+                boolean countRestored = restockEchestCountBeforePlace <= 0
+                        || countEnderChests(player) >= restockEchestCountBeforePlace;
+                ItemEntity dropped = findDroppedEnderChestNear(level, restockEchestPos, player, 10.0);
+                if (countRestored && dropped == null) {
+                    clearGroundWalk();
+                    restockEchestPos = null;
+                    restockEchestPlaced = false;
+                    restockEchestCountBeforePlace = -1;
                     setRestockStep(RestockStep.FINISH);
+                    return;
+                }
+                if (dropped != null) {
+                    walkTowardPoint(player, dropped.position());
+                } else if (restockEchestPos != null) {
+                    walkTowardPoint(player, Vec3.atCenterOf(restockEchestPos));
+                }
+                if (restockStepTicks > 160) {
+                    clearGroundWalk();
+                    if (restockEchestCountBeforePlace <= 0 || countEnderChests(player) >= restockEchestCountBeforePlace) {
+                        restockEchestPos = null;
+                        restockEchestPlaced = false;
+                        restockEchestCountBeforePlace = -1;
+                        setRestockStep(RestockStep.FINISH);
+                    } else {
+                        stopWithAlert(Lang.s("autopilot.elytra.shulker_left_behind"));
+                    }
+                }
+            }
+            case CRAFT_FIREWORKS -> {
+                fireworkCrafter.tick(mc, player);
+                if (fireworkCrafter.isFinished()) {
+                    finishRestockOrAutoLog(player);
                 }
             }
             case FINISH, NONE -> finishRestockOrAutoLog(player);
@@ -2325,26 +4471,77 @@ public final class ElytraAutopilot {
         this.restockStep = next;
         this.restockStepTicks = 0;
         this.restockBreakingStarted = false;
+        this.restockBreakSlotWaitTicks = 0;
     }
 
     private void finishRestockOrAutoLog(LocalPlayer player) {
-        int rockets = countSafeRockets(player);
-        restockStep = RestockStep.NONE;
         Minecraft mc = Minecraft.getInstance();
         ClientLevel level = mc.level;
+        if (level != null && player != null) {
+            boolean shulkerBlock = restockShulkerPos != null && isShulkerBlockAt(level, restockShulkerPos);
+            ItemEntity shulkerDrop = findDroppedShulkerNear(level,
+                    restockShulkerPos != null ? restockShulkerPos : player.blockPosition(), player, 8.0);
+            boolean shulkerMissing = restockShulkerPlaced && restockShulkerCountBeforePlace > 0
+                    && countAllShulkers(player) < restockShulkerCountBeforePlace;
+            boolean echestBlock = restockEchestPos != null && level.getBlockState(restockEchestPos).is(Blocks.ENDER_CHEST);
+            ItemEntity echestDrop = findDroppedEnderChestNear(level,
+                    restockEchestPos != null ? restockEchestPos : player.blockPosition(), player, 8.0);
+            boolean echestMissing = restockEchestPlaced && restockEchestCountBeforePlace > 0
+                    && countEnderChests(player) < restockEchestCountBeforePlace;
+            boolean anyUncollected = shulkerBlock || shulkerMissing || shulkerDrop != null
+                    || echestBlock || echestMissing || echestDrop != null;
+            if (anyUncollected) {
+                clearGroundWalk();
+                if (mc.gameMode != null) {
+                    mc.gameMode.stopDestroyBlock();
+                }
+                if (state == State.RESTOCK_WORK && restockTotalTicks < 1500) {
+                    if (shulkerBlock) {
+                        setRestockStep(RestockStep.BREAK_SHULKER);
+                        return;
+                    }
+                    if (shulkerMissing || shulkerDrop != null) {
+                        setRestockStep(RestockStep.PICKUP_SHULKER);
+                        return;
+                    }
+                    if (echestBlock) {
+                        setRestockStep(RestockStep.BREAK_ECHEST);
+                        return;
+                    }
+                    setRestockStep(RestockStep.PICKUP_ECHEST);
+                    return;
+                }
+                restockStep = RestockStep.NONE;
+                stopWithAlert(Lang.s("autopilot.elytra.shulker_left_behind"));
+                return;
+            }
+        }
+        int rockets = countSafeRockets(player);
+        restockStep = RestockStep.NONE;
+        restockShulkerPos = null;
+        restockShulkerPlaced = false;
+        restockShulkerCountBeforePlace = -1;
+        restockEchestPos = null;
+        restockEchestPlaced = false;
+        restockEchestCountBeforePlace = -1;
         ChunkVaultSettings s = ChunkVaultSettings.get();
         if (rockets > ROCKET_RESERVE) {
             if (player != null) {
                 player.sendSystemMessage(Component.literal("§a[ChunkVault] "
                         + Lang.s("autopilot.elytra.restock.done", rockets)));
             }
-            if (level != null && !hasUsableElytra(player, elytraRepairThreshold())
-                    && canStartBaritoneRepair(level, player, s)) {
-                beginRepairMining(mc, level, player);
-                return;
+            if (level != null && !hasUsableElytra(player, elytraRepairThreshold())) {
+                if (canStartXpRepair(player)) {
+                    beginRepairXp(mc, level, player);
+                    return;
+                }
+                if (canStartBaritoneRepair(level, player, s)) {
+                    beginRepairMining(mc, level, player);
+                    return;
+                }
             }
-            if (level != null && !isOpenTakeoffSpot(level, player) && BaritoneBridge.isAvailable()) {
-                enterRepairSurface(mc, level, player);
+            if (level != null) {
+                enterSafeTakeoff(mc, level, player);
                 return;
             }
             state = State.REPAIR_TAKEOFF;
@@ -2353,41 +4550,105 @@ public final class ElytraAutopilot {
             jumpCooldown = 0;
             return;
         }
-        if (s.autopilotAutoLog()) {
-            beginAutoLogWaitSave();
-        } else {
-            stopWithAlert(Lang.s("autopilot.elytra.alert.no_rockets"));
+        if (!restockCraftAttempted && player != null && FireworkCrafter.canCraft(player)) {
+            restockCraftAttempted = true;
+            player.sendSystemMessage(Component.literal("§e[ChunkVault] "
+                    + Lang.s("autopilot.elytra.restock.crafting")));
+            state = State.RESTOCK_WORK;
+            fireworkCrafter.start(RESTOCK_TARGET_ROCKETS);
+            setRestockStep(RestockStep.CRAFT_FIREWORKS);
+            return;
         }
+        if (WoodcutterBot.get().isActive()) {
+            stopWithAlert(Lang.s("autopilot.elytra.alert.no_rockets"));
+            return;
+        }
+        beginAutoLogWaitSave(s.autopilotAutoLog());
     }
 
     private static BlockPos[] findAdjacentPlacementSpots(ClientLevel level, LocalPlayer player) {
         BlockPos base = player.blockPosition();
-        int[][] offsets = {
+        Vec3 eye = player.getEyePosition();
+        int[][] nearOffsets = {
                 {1, 0}, {-1, 0}, {0, 1}, {0, -1},
                 {1, 1}, {-1, 1}, {1, -1}, {-1, -1}
         };
+        int[][] farOffsets = {
+                {2, 0}, {-2, 0}, {0, 2}, {0, -2},
+                {2, 1}, {2, -1}, {-2, 1}, {-2, -1},
+                {1, 2}, {-1, 2}, {1, -2}, {-1, -2}
+        };
         BlockPos first = null;
         BlockPos second = null;
-        for (int[] off : offsets) {
-            for (int dy = 0; dy >= -1; dy--) {
-                BlockPos cand = base.offset(off[0], dy, off[1]);
-                BlockState below = level.getBlockState(cand.below());
-                BlockState at = level.getBlockState(cand);
-                BlockState above = level.getBlockState(cand.above());
-                if (!below.isAir() && below.getFluidState().isEmpty() && !below.getCollisionShape(level, cand.below()).isEmpty()
-                        && at.canBeReplaced() && at.getFluidState().isEmpty()
-                        && above.canBeReplaced() && above.getFluidState().isEmpty()) {
-                    if (first == null) {
-                        first = cand;
-                    } else if (!cand.equals(first)) {
-                        second = cand;
-                        return new BlockPos[]{first, second};
+        for (int pass = 0; pass < 2; pass++) {
+            boolean requireAir = (pass == 0);
+            for (int[][] group : new int[][][]{nearOffsets, farOffsets}) {
+                for (int[] off : group) {
+                    for (int dy : new int[]{0, -1, 1}) {
+                        BlockPos cand = base.offset(off[0], dy, off[1]);
+                        if (cand.equals(first) || cand.equals(second)) {
+                            continue;
+                        }
+                        if (Vec3.atCenterOf(cand).distanceToSqr(eye) > 3.8 * 3.8) {
+                            continue;
+                        }
+                        if (player.getBoundingBox().intersects(new AABB(cand))) {
+                            continue;
+                        }
+                        BlockState below = level.getBlockState(cand.below());
+                        BlockState at = level.getBlockState(cand);
+                        BlockState above = level.getBlockState(cand.above());
+                        if (below.isAir() || !below.getFluidState().isEmpty()
+                                || !below.isFaceSturdy(level, cand.below(), Direction.UP)) {
+                            continue;
+                        }
+                        if (!at.getFluidState().isEmpty() || !above.getFluidState().isEmpty()) {
+                            continue;
+                        }
+                        boolean spaceOk = requireAir
+                                ? (at.isAir() && above.isAir())
+                                : (at.canBeReplaced() && above.canBeReplaced());
+                        if (spaceOk) {
+                            if (first == null) {
+                                first = cand;
+                            } else {
+                                second = cand;
+                                return new BlockPos[]{first, second};
+                            }
+                            break;
+                        }
                     }
-                    break;
                 }
             }
         }
         return new BlockPos[]{first, second};
+    }
+
+    private static boolean clearFoliageIfNeeded(Minecraft mc, ClientLevel level, LocalPlayer player, BlockPos pos) {
+        if (mc.gameMode == null || pos == null) {
+            return false;
+        }
+        BlockPos[] toCheck = {pos, pos.above(), player.blockPosition()};
+        for (BlockPos target : toCheck) {
+            BlockState st = level.getBlockState(target);
+            if (!st.isAir() && st.getFluidState().isEmpty() && st.canBeReplaced()) {
+                lookAtBlock(player, target);
+                mc.gameMode.startDestroyBlock(target, Direction.UP);
+                player.swing(InteractionHand.MAIN_HAND);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasPartialSafeRocketStack(LocalPlayer player) {
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = player.getInventory().getItem(i);
+            if (isSafeFlightRocket(st) && st.getCount() < st.getMaxStackSize()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static int ensureItemInHotbar(Minecraft mc, LocalPlayer player, int invSlot) {
@@ -2429,6 +4690,130 @@ public final class ElytraAutopilot {
         return BuiltInRegistries.BLOCK.getKey(b).getPath().endsWith("shulker_box");
     }
 
+    public static int countAllShulkers(LocalPlayer player) {
+        if (player == null) {
+            return 0;
+        }
+        int total = 0;
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = player.getInventory().getItem(i);
+            if (ContainerContentReader.isShulkerStack(st)) {
+                total += Math.max(1, st.getCount());
+            }
+        }
+        ItemStack off = player.getOffhandItem();
+        if (ContainerContentReader.isShulkerStack(off)) {
+            total += Math.max(1, off.getCount());
+        }
+        if (player.containerMenu != null) {
+            ItemStack carried = player.containerMenu.getCarried();
+            if (ContainerContentReader.isShulkerStack(carried)) {
+                total += Math.max(1, carried.getCount());
+            }
+        }
+        return total;
+    }
+
+    public static int countEnderChests(LocalPlayer player) {
+        if (player == null) {
+            return 0;
+        }
+        int total = 0;
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = player.getInventory().getItem(i);
+            if (!st.isEmpty() && st.is(Items.ENDER_CHEST)) {
+                total += st.getCount();
+            }
+        }
+        ItemStack off = player.getOffhandItem();
+        if (!off.isEmpty() && off.is(Items.ENDER_CHEST)) {
+            total += off.getCount();
+        }
+        if (player.containerMenu != null) {
+            ItemStack carried = player.containerMenu.getCarried();
+            if (!carried.isEmpty() && carried.is(Items.ENDER_CHEST)) {
+                total += carried.getCount();
+            }
+        }
+        return total;
+    }
+
+    private static ItemEntity findDroppedShulkerNear(ClientLevel level, BlockPos pos, LocalPlayer player, double radius) {
+        ItemEntity best = null;
+        double bestDistSq = Double.MAX_VALUE;
+        Vec3 ref = player != null ? player.position() : (pos != null ? Vec3.atCenterOf(pos) : Vec3.ZERO);
+        if (pos != null) {
+            AABB box = new AABB(pos).inflate(radius);
+            for (ItemEntity ie : level.getEntitiesOfClass(ItemEntity.class, box)) {
+                if (!ie.isRemoved() && ContainerContentReader.isShulkerStack(ie.getItem())) {
+                    double d = ie.position().distanceToSqr(ref);
+                    if (d < bestDistSq) {
+                        bestDistSq = d;
+                        best = ie;
+                    }
+                }
+            }
+        }
+        if (player != null) {
+            AABB pBox = player.getBoundingBox().inflate(radius);
+            for (ItemEntity ie : level.getEntitiesOfClass(ItemEntity.class, pBox)) {
+                if (!ie.isRemoved() && ContainerContentReader.isShulkerStack(ie.getItem())) {
+                    double d = ie.position().distanceToSqr(ref);
+                    if (d < bestDistSq) {
+                        bestDistSq = d;
+                        best = ie;
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
+    private static ItemEntity findDroppedEnderChestNear(ClientLevel level, BlockPos pos, LocalPlayer player, double radius) {
+        ItemEntity best = null;
+        double bestDistSq = Double.MAX_VALUE;
+        Vec3 ref = player != null ? player.position() : (pos != null ? Vec3.atCenterOf(pos) : Vec3.ZERO);
+        if (pos != null) {
+            AABB box = new AABB(pos).inflate(radius);
+            for (ItemEntity ie : level.getEntitiesOfClass(ItemEntity.class, box)) {
+                if (!ie.isRemoved() && ie.getItem().is(Items.ENDER_CHEST)) {
+                    double d = ie.position().distanceToSqr(ref);
+                    if (d < bestDistSq) {
+                        bestDistSq = d;
+                        best = ie;
+                    }
+                }
+            }
+        }
+        if (player != null) {
+            AABB pBox = player.getBoundingBox().inflate(radius);
+            for (ItemEntity ie : level.getEntitiesOfClass(ItemEntity.class, pBox)) {
+                if (!ie.isRemoved() && ie.getItem().is(Items.ENDER_CHEST)) {
+                    double d = ie.position().distanceToSqr(ref);
+                    if (d < bestDistSq) {
+                        bestDistSq = d;
+                        best = ie;
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
+    private static Direction bestBlockFace(LocalPlayer player, BlockPos pos) {
+        Vec3 eye = player.getEyePosition();
+        Vec3 center = Vec3.atCenterOf(pos);
+        if (eye.y >= pos.getY() + 0.85) {
+            return Direction.UP;
+        }
+        double dx = eye.x - center.x;
+        double dz = eye.z - center.z;
+        if (Math.abs(dx) >= Math.abs(dz)) {
+            return dx >= 0.0 ? Direction.EAST : Direction.WEST;
+        }
+        return dz >= 0.0 ? Direction.SOUTH : Direction.NORTH;
+    }
+
     private static boolean hasDroppedShulkerNear(ClientLevel level, BlockPos pos) {
         if (pos == null) {
             return false;
@@ -2456,8 +4841,11 @@ public final class ElytraAutopilot {
     }
 
     private static void lookAtBlock(LocalPlayer player, BlockPos pos) {
+        lookAtPoint(player, Vec3.atCenterOf(pos));
+    }
+
+    private static void lookAtPoint(LocalPlayer player, Vec3 target) {
         Vec3 eye = player.getEyePosition();
-        Vec3 target = Vec3.atCenterOf(pos);
         double dx = target.x - eye.x;
         double dy = target.y - eye.y;
         double dz = target.z - eye.z;
@@ -2470,9 +4858,12 @@ public final class ElytraAutopilot {
 
     private static void placeBlockAt(Minecraft mc, LocalPlayer player, BlockPos targetPos) {
         BlockPos support = targetPos.below();
-        lookAtBlock(player, support);
-        Vec3 hitVec = new Vec3(support.getX() + 0.5, support.getY() + 1.0, support.getZ() + 0.5);
+        Vec3 hitVec = new Vec3(support.getX() + 0.5, support.getY() + 0.99, support.getZ() + 0.5);
+        lookAtPoint(player, hitVec);
         BlockHitResult hit = new BlockHitResult(hitVec, Direction.UP, support, false);
+        if (mc.level != null) {
+            PlayerPlacementTracker.markPlaced(mc.level.dimension().identifier().toString(), targetPos);
+        }
         mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
         player.swing(InteractionHand.MAIN_HAND);
     }

@@ -30,6 +30,9 @@ import java.util.Comparator;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 public class ExplorerScreen extends Screen {
@@ -40,10 +43,14 @@ public class ExplorerScreen extends Screen {
     private static final int SCROLLBAR_W = 8;
     private static final int SCROLLBAR_PAD = 2;
 
-    private record Entry(String name, String date) {}
+    private record Entry(String name, String date, long modifiedMs) {}
+    private record CachedInfo(long modifiedMs, String text) {}
+
+    private static final Map<String, CachedInfo> INFO_CACHE = new ConcurrentHashMap<>();
 
     private final MapScreen parent;
     private final long openedAtMs = System.currentTimeMillis();
+    private final AtomicInteger describeGen = new AtomicInteger();
     private final List<Entry> entries = new ArrayList<>();
     private int selected = -1;
     private int scroll;
@@ -124,7 +131,8 @@ public class ExplorerScreen extends Screen {
         SimpleDateFormat fmt = new SimpleDateFormat("dd.MM.yyyy HH:mm");
         dirs.sort(Comparator.comparingLong(ExplorerScreen::modified).reversed());
         for (Path dir : dirs) {
-            entries.add(new Entry(dir.getFileName().toString(), fmt.format(new Date(modified(dir)))));
+            long mod = modified(dir);
+            entries.add(new Entry(dir.getFileName().toString(), fmt.format(new Date(mod)), mod));
         }
     }
 
@@ -196,6 +204,7 @@ public class ExplorerScreen extends Screen {
 
     @Override
     public void onClose() {
+        describeGen.incrementAndGet();
         Minecraft.getInstance().setScreenAndShow(parent);
     }
 
@@ -217,7 +226,8 @@ public class ExplorerScreen extends Screen {
             return;
         }
         String name = entries.get(selected).name();
-        ProjectMap.open(name);
+        describeGen.incrementAndGet();
+        ProjectMap.openAsync(name);
         MapScreen target = parent != null ? parent : new MapScreen();
         Minecraft.getInstance().setScreenAndShow(target);
         target.showToast(Lang.s("toast.project_opened", name));
@@ -250,8 +260,9 @@ public class ExplorerScreen extends Screen {
                 try {
                     RecordingState.get().awaitFinished();
                     if (ProjectMap.isOpen() && name.equalsIgnoreCase(ProjectMap.name())) {
-                        ProjectMap.close();
+                        ProjectMap.closeSync();
                     }
+                    INFO_CACHE.remove(name);
                     deleteTree(target);
                     Minecraft.getInstance().execute(() -> {
                         scanFolders();
@@ -355,6 +366,8 @@ public class ExplorerScreen extends Screen {
             try {
                 RecordingState.get().awaitFinished();
                 copyTreeIncremental(src, previewDir);
+                com.chunkvault.save.LevelDatWriter.applyMobSpawningRule(
+                        previewDir, !com.chunkvault.state.ChunkVaultSettings.get().preventMobSpawning());
                 Files.writeString(previewDir.resolve(PreviewModeState.MARKER_FILE), name);
                 mc.execute(() -> {
                     copyActive = false;
@@ -399,6 +412,8 @@ public class ExplorerScreen extends Screen {
             try {
                 RecordingState.get().awaitFinished();
                 int[] counts = copyTreeIncremental(src, dst);
+                com.chunkvault.save.LevelDatWriter.applyMobSpawningRule(
+                        dst, !com.chunkvault.state.ChunkVaultSettings.get().preventMobSpawning());
                 int copiedCount = counts[0];
                 int skippedCount = counts[1];
                 String msg = skippedCount > 0
@@ -544,16 +559,48 @@ public class ExplorerScreen extends Screen {
         return String.format(Locale.ROOT, "%.0f KB", Math.max(1.0, bytes / 1024.0));
     }
 
-    private static String describe(Path dir) {
+    private void requestDescribeAsync(Entry entry) {
+        int gen = describeGen.incrementAndGet();
+        CachedInfo cached = INFO_CACHE.get(entry.name());
+        if (cached != null && cached.modifiedMs() == entry.modifiedMs()) {
+            info = cached.text();
+            return;
+        }
+        info = Lang.s("explorer.scanning");
+        Path dir = root().resolve(entry.name());
+        Thread t = new Thread(() -> {
+            String result = describe(dir, gen);
+            if (result == null) {
+                return;
+            }
+            INFO_CACHE.put(entry.name(), new CachedInfo(entry.modifiedMs(), result));
+            Minecraft mc = Minecraft.getInstance();
+            if (mc != null) {
+                mc.execute(() -> {
+                    if (describeGen.get() == gen) {
+                        info = result;
+                    }
+                });
+            }
+        }, "chunkvault-describe");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private String describe(Path dir, int gen) {
         List<String> dims = new ArrayList<>();
-        int regions = 0;
-        long bytes = 0;
-        try (Stream<Path> walk = Files.walk(dir)) {
-            for (Path p : (Iterable<Path>) walk::iterator) {
-                if (Files.isRegularFile(p)) {
-                    bytes += Files.size(p);
+        int[] regions = {0};
+        long[] bytes = {0L};
+        try {
+            Files.walkFileTree(dir, new SimpleFileVisitor<>() {
+                @Override
+                public FileVisitResult visitFile(Path p, BasicFileAttributes attrs) {
+                    if (describeGen.get() != gen) {
+                        return FileVisitResult.TERMINATE;
+                    }
+                    bytes[0] += attrs.size();
                     if (p.getFileName().toString().endsWith(".mca")) {
-                        regions++;
+                        regions[0]++;
                         Path regionDir = p.getParent();
                         Path dimDir = regionDir == null ? null : regionDir.getParent();
                         if (dimDir != null && dimDir.getFileName() != null) {
@@ -563,15 +610,24 @@ public class ExplorerScreen extends Screen {
                             }
                         }
                     }
+                    return FileVisitResult.CONTINUE;
                 }
-            }
+
+                @Override
+                public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                    return FileVisitResult.CONTINUE;
+                }
+            });
         } catch (Exception e) {
             return Lang.s("explorer.read_failed", String.valueOf(e.getMessage()));
         }
-        String size = bytes >= 1024L * 1024L
-                ? String.format(Locale.ROOT, "%.1f ", bytes / 1048576.0) + Lang.s("unit.mb")
-                : (bytes / 1024) + " " + Lang.s("unit.kb");
-        return Lang.s("explorer.info", dims.isEmpty() ? "—" : String.join(", ", dims), regions, size);
+        if (describeGen.get() != gen) {
+            return null;
+        }
+        String size = bytes[0] >= 1024L * 1024L
+                ? String.format(Locale.ROOT, "%.1f ", bytes[0] / 1048576.0) + Lang.s("unit.mb")
+                : (bytes[0] / 1024) + " " + Lang.s("unit.kb");
+        return Lang.s("explorer.info", dims.isEmpty() ? "—" : String.join(", ", dims), regions[0], size);
     }
 
     private int visibleRows() {
@@ -879,11 +935,13 @@ public class ExplorerScreen extends Screen {
             int idx = scroll + row;
             if (row >= 0 && row < visibleRows() && idx >= 0 && idx < entries.size()) {
                 boolean again = isDoubleClick && idx == selected;
+                boolean changed = idx != selected;
                 selected = idx;
-                info = describe(root().resolve(entries.get(idx).name()));
                 status = "";
                 if (again) {
                     openSelected();
+                } else if (changed || info.isEmpty()) {
+                    requestDescribeAsync(entries.get(idx));
                 }
             }
             return true;

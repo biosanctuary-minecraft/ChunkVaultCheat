@@ -2,6 +2,7 @@ package com.chunkvault.gui;
 
 import com.chunkvault.ChunkVaultClient;
 import com.chunkvault.Lang;
+import com.chunkvault.save.ChunkChangeLog;
 import com.chunkvault.save.ContainerContentReader;
 import com.chunkvault.save.ContainerDatabase;
 import com.mojang.blaze3d.platform.InputConstants;
@@ -25,6 +26,8 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class ContainerDatabaseScreen extends Screen {
 
@@ -119,6 +122,19 @@ public class ContainerDatabaseScreen extends Screen {
     private final List<IndexedContainer> index = new ArrayList<>();
     private final List<ResultRow> rows = new ArrayList<>();
 
+    private boolean logMode;
+    private int cachedLogRevision = -1;
+    private int logTypeIndex; // 0=all, 1=TERRAIN, 2=ADDED, 3=REMOVED, 4=CHANGED
+    private boolean logSortNearest;
+    private long clearLogConfirmUntil;
+    private final List<ChunkChangeLog.ChangeEntry> logRows = new ArrayList<>();
+    private int tabY0;
+    private int tabY1;
+    private int tabContX0;
+    private int tabContX1;
+    private int tabLogX0;
+    private int tabLogX1;
+
     private int selected = -1;
     private int scroll;
     private int listBottom;
@@ -148,7 +164,7 @@ public class ContainerDatabaseScreen extends Screen {
     public ContainerDatabaseScreen(MapScreen parent) {
         super(Lang.c("db.title_short"));
         this.parent = parent;
-        this.statusFilter = ContainerDatabase.showUnopened() ? StatusFilter.ALL : StatusFilter.OPENED;
+        this.statusFilter = StatusFilter.HIDE_NATURAL;
     }
 
     private int panelWidth() {
@@ -160,28 +176,33 @@ public class ContainerDatabaseScreen extends Screen {
         return level == null ? "minecraft:overworld" : level.dimension().identifier().toString();
     }
 
+    private static final Map<String, ItemStack> ICON_CACHE = new ConcurrentHashMap<>();
+
     private static ItemStack iconFor(String blockId) {
-        if (ContainerDatabase.isItemFrameId(blockId)) {
-            return new ItemStack(Items.ELYTRA);
-        }
-        Identifier id = Identifier.tryParse(blockId == null ? "" : blockId);
-        if (id != null) {
-            var opt = BuiltInRegistries.BLOCK.getOptional(id);
-            if (opt.isPresent()) {
-                ItemStack s = new ItemStack(opt.get().asItem());
-                if (!s.isEmpty()) {
-                    return s;
+        String key = blockId == null ? "" : blockId;
+        return ICON_CACHE.computeIfAbsent(key, k -> {
+            if (ContainerDatabase.isItemFrameId(k)) {
+                return new ItemStack(Items.ELYTRA);
+            }
+            Identifier id = Identifier.tryParse(k);
+            if (id != null) {
+                var opt = BuiltInRegistries.BLOCK.getOptional(id);
+                if (opt.isPresent()) {
+                    ItemStack s = new ItemStack(opt.get().asItem());
+                    if (!s.isEmpty()) {
+                        return s;
+                    }
+                }
+                var itemOpt = BuiltInRegistries.ITEM.getOptional(id);
+                if (itemOpt.isPresent()) {
+                    ItemStack s = new ItemStack(itemOpt.get());
+                    if (!s.isEmpty()) {
+                        return s;
+                    }
                 }
             }
-            var itemOpt = BuiltInRegistries.ITEM.getOptional(id);
-            if (itemOpt.isPresent()) {
-                ItemStack s = new ItemStack(itemOpt.get());
-                if (!s.isEmpty()) {
-                    return s;
-                }
-            }
-        }
-        return new ItemStack(Items.CHEST);
+            return new ItemStack(Items.CHEST);
+        });
     }
 
     private static String formatOpenedTime(long epochMs) {
@@ -229,6 +250,86 @@ public class ContainerDatabaseScreen extends Screen {
             index.add(new IndexedContainer(e, iconFor(e.blockId()), dbl, totalSlots, filledSlots, title, items, texts));
         }
         rebuildFilter();
+    }
+
+    private void ensureLog() {
+        int rev = ChunkChangeLog.revision();
+        if (rev == cachedLogRevision) {
+            return;
+        }
+        cachedLogRevision = rev;
+        rebuildLogFilter();
+    }
+
+    private void rebuildLogFilter() {
+        logRows.clear();
+        String q = query.trim().toLowerCase(Locale.ROOT);
+        String curDim = currentDimension();
+        ChunkChangeLog.ChangeType[] types = ChunkChangeLog.ChangeType.values();
+        ChunkChangeLog.ChangeType filterType = logTypeIndex > 0 && logTypeIndex <= types.length
+                ? types[logTypeIndex - 1]
+                : null;
+        for (ChunkChangeLog.ChangeEntry e : ChunkChangeLog.all()) {
+            if (!allDimensions && !e.dimension().equals(curDim)) {
+                continue;
+            }
+            if (filterType != null && e.type() != filterType) {
+                continue;
+            }
+            if (!q.isEmpty()) {
+                String txt = (formatLogTitle(e) + " " + e.x() + " " + e.y() + " " + e.z() + " " + e.dimension())
+                        .toLowerCase(Locale.ROOT);
+                if (!txt.contains(q)) {
+                    continue;
+                }
+            }
+            logRows.add(e);
+        }
+        if (logSortNearest) {
+            var player = Minecraft.getInstance().player;
+            double px = player == null ? 0.0 : player.getX();
+            double pz = player == null ? 0.0 : player.getZ();
+            logRows.sort(Comparator.comparingDouble(e -> (e.x() + 0.5 - px) * (e.x() + 0.5 - px)
+                    + (e.z() + 0.5 - pz) * (e.z() + 0.5 - pz)));
+        }
+        if (selected >= logRows.size()) {
+            selected = logRows.isEmpty() ? -1 : 0;
+        }
+        scroll = Math.max(0, Math.min(scroll, maxScroll()));
+    }
+
+    private static String formatLogTitle(ChunkChangeLog.ChangeEntry e) {
+        return switch (e.type()) {
+            case TERRAIN -> Lang.s("db.log.terrain_desc", e.detail());
+            case CONTAINER_ADDED -> Lang.s("db.log.added_desc", e.detail());
+            case CONTAINER_REMOVED -> Lang.s("db.log.removed_desc", e.detail());
+            case CONTAINER_CHANGED -> {
+                String[] parts = e.detail().split("\\|", -1);
+                if (parts.length >= 3) {
+                    yield Lang.s("db.log.changed_desc", parts[0], parts[1], parts[2]);
+                }
+                yield e.detail();
+            }
+        };
+    }
+
+    private static int colorForLogType(ChunkChangeLog.ChangeType t) {
+        return switch (t) {
+            case TERRAIN -> 0xFF38D8FF;
+            case CONTAINER_ADDED -> 0xFF70FF90;
+            case CONTAINER_REMOVED -> 0xFFFF6060;
+            case CONTAINER_CHANGED -> 0xFFFFD070;
+        };
+    }
+
+    private static String logTypeFilterLabel(int idx) {
+        return switch (idx) {
+            case 1 -> Lang.s("db.log.type_terrain");
+            case 2 -> Lang.s("db.log.type_added");
+            case 3 -> Lang.s("db.log.type_removed");
+            case 4 -> Lang.s("db.log.type_changed");
+            default -> Lang.s("db.log.type_all");
+        };
     }
 
     private void rebuildFilter() {
@@ -340,10 +441,23 @@ public class ContainerDatabaseScreen extends Screen {
         searchBox.setValue(query);
         searchBox.setResponder(text -> {
             query = text;
-            rebuildFilter();
+            if (logMode) {
+                rebuildLogFilter();
+            } else {
+                rebuildFilter();
+            }
         });
         this.addRenderableWidget(searchBox);
         this.setInitialFocus(searchBox);
+
+        tabY0 = 8;
+        tabY1 = 26;
+        int tabGap = 6;
+        int tabW = (w - tabGap) / 2;
+        tabContX0 = x;
+        tabContX1 = tabContX0 + tabW;
+        tabLogX0 = tabContX1 + tabGap;
+        tabLogX1 = x + w;
 
         fY0 = 56;
         fY1 = 76;
@@ -379,6 +493,19 @@ public class ContainerDatabaseScreen extends Screen {
     }
 
     private void showSelectedOnMap() {
+        if (logMode) {
+            if (selected < 0 || selected >= logRows.size()) {
+                return;
+            }
+            ChunkChangeLog.ChangeEntry e = logRows.get(selected);
+            MapScreen target = parent != null ? parent : new MapScreen();
+            target.focusOn(e.x(), e.z());
+            Minecraft.getInstance().setScreenAndShow(target);
+            if (!e.dimension().equals(currentDimension())) {
+                target.showToast(Lang.s("db.other_dim_hint", shortDim(e.dimension()), e.x(), e.y(), e.z()));
+            }
+            return;
+        }
         if (selected < 0 || selected >= rows.size()) {
             return;
         }
@@ -391,25 +518,30 @@ public class ContainerDatabaseScreen extends Screen {
         }
     }
 
+    private int activeRowCount() {
+        return logMode ? logRows.size() : rows.size();
+    }
+
     private int visibleRows() {
         return Math.max(1, (listBottom - LIST_TOP) / ROW_H);
     }
 
     private int maxScroll() {
-        return Math.max(0, rows.size() - visibleRows());
+        return Math.max(0, activeRowCount() - visibleRows());
     }
 
     private boolean hasScrollbar() {
-        return rows.size() > visibleRows();
+        return activeRowCount() > visibleRows();
     }
 
     private int scrollbarThumbHeight() {
         int trackH = Math.max(1, (listBottom - 2) - (LIST_TOP + 2));
         int vis = visibleRows();
-        if (rows.isEmpty() || rows.size() <= vis) {
+        int total = activeRowCount();
+        if (total == 0 || total <= vis) {
             return trackH;
         }
-        return Math.max(22, Math.min((int) Math.round((double) trackH * vis / rows.size()), trackH));
+        return Math.max(22, Math.min((int) Math.round((double) trackH * vis / total), trackH));
     }
 
     private int scrollbarThumbTop() {
@@ -470,12 +602,27 @@ public class ContainerDatabaseScreen extends Screen {
     @Override
     public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
         ensureIndex();
+        if (logMode) {
+            ensureLog();
+        }
         g.fill(0, 0, this.width, this.height, 0xF0101018);
 
         int w = panelWidth();
         int x = (this.width - w) / 2;
 
-        g.centeredText(this.font, Lang.s("db.title", index.size()), this.width / 2, 12, 0xFFFFFFFF);
+        String contTabTxt = Lang.s("db.tab.containers", index.size());
+        drawStyledButton(g, tabContX0, tabContX1, tabY0, tabY1, contTabTxt, mouseX, mouseY,
+                !logMode ? 0xFFFFB830 : 0xFF3A4050,
+                !logMode ? 0xFF3A2C14 : 0xFF1A1D26,
+                !logMode ? 0xFF523D1C : 0xFF282E3C,
+                !logMode ? 0xFFFFFFFF : 0xFFB0B8C8, true);
+
+        String logTabTxt = Lang.s("db.tab.changelog", ChunkChangeLog.count());
+        drawStyledButton(g, tabLogX0, tabLogX1, tabY0, tabY1, logTabTxt, mouseX, mouseY,
+                logMode ? 0xFF38D8FF : 0xFF3A4050,
+                logMode ? 0xFF163242 : 0xFF1A1D26,
+                logMode ? 0xFF224B62 : 0xFF282E3C,
+                logMode ? 0xFFFFFFFF : 0xFFB0B8C8, true);
 
         String dimTxt = Lang.s("db.filter_dim", allDimensions ? Lang.s("db.dim.all") : Lang.s("db.dim.current"));
         drawStyledButton(g, dimX0, dimX1, fY0, fY1, dimTxt, mouseX, mouseY,
@@ -484,115 +631,186 @@ public class ContainerDatabaseScreen extends Screen {
                 allDimensions ? 0xFF284858 : 0xFF343A4A,
                 allDimensions ? 0xFFE0F4FF : 0xFFDDDDDD, true);
 
-        String catTxt = Lang.s("db.filter_type", Lang.s("db.cat." + CATEGORIES[catIndex]));
-        boolean catActive = catIndex != 0;
-        drawStyledButton(g, catX0, catX1, fY0, fY1, catTxt, mouseX, mouseY,
-                catActive ? 0xFF7A6028 : 0xFF4A5064,
-                catActive ? 0xFF4A3614 : 0xFF1E222C,
-                catActive ? 0xFF7A5618 : 0xFF343A4A,
-                catActive ? 0xFFFFE090 : 0xFFDDDDDD, true);
+        if (logMode) {
+            String typeTxt = Lang.s("db.filter_type", logTypeFilterLabel(logTypeIndex));
+            boolean tActive = logTypeIndex != 0;
+            drawStyledButton(g, catX0, catX1, fY0, fY1, typeTxt, mouseX, mouseY,
+                    tActive ? 0xFF38D8FF : 0xFF4A5064,
+                    tActive ? 0xFF163242 : 0xFF1E222C,
+                    tActive ? 0xFF224B62 : 0xFF343A4A,
+                    tActive ? 0xFFE0F4FF : 0xFFDDDDDD, true);
 
-        String statusTxt = Lang.s(statusFilter.langKey);
-        boolean statusActive = statusFilter != StatusFilter.ALL;
-        drawStyledButton(g, statusX0, statusX1, fY0, fY1, statusTxt, mouseX, mouseY,
-                statusActive ? 0xFF50C878 : 0xFF4A5064,
-                statusActive ? 0xFF1F5236 : 0xFF1E222C,
-                statusActive ? 0xFF2D6B48 : 0xFF343A4A,
-                statusActive ? 0xFF90FFB0 : 0xFFDDDDDD, true);
+            boolean confirmClear = System.currentTimeMillis() < clearLogConfirmUntil;
+            String clrTxt = confirmClear ? Lang.s("db.log.clear_confirm") : Lang.s("db.log.clear");
+            drawStyledButton(g, statusX0, statusX1, fY0, fY1, clrTxt, mouseX, mouseY,
+                    confirmClear ? 0xFFFF6060 : 0xFF6A3A3A,
+                    confirmClear ? 0xFF5A1E1E : 0xFF2E1A1A,
+                    confirmClear ? 0xFF7A2A2A : 0xFF482424,
+                    0xFFFFD8D8, ChunkChangeLog.count() > 0);
 
-        String sortTxt = Lang.s("db.sort_prefix", Lang.s(sortMode.langKey));
-        boolean sortActive = sortMode != SortMode.NEWEST;
-        drawStyledButton(g, sortX0, sortX1, fY0, fY1, sortTxt, mouseX, mouseY,
-                sortActive ? 0xFF6B85C0 : 0xFF4A5064,
-                sortActive ? 0xFF243858 : 0xFF1E222C,
-                sortActive ? 0xFF365585 : 0xFF343A4A,
-                sortActive ? 0xFFD8E8FF : 0xFFDDDDDD, true);
+            String sortTxt = Lang.s("db.sort_prefix",
+                    Lang.s(logSortNearest ? "db.sort.nearest" : "db.sort.newest"));
+            drawStyledButton(g, sortX0, sortX1, fY0, fY1, sortTxt, mouseX, mouseY,
+                    logSortNearest ? 0xFF6B85C0 : 0xFF4A5064,
+                    logSortNearest ? 0xFF243858 : 0xFF1E222C,
+                    logSortNearest ? 0xFF365585 : 0xFF343A4A,
+                    logSortNearest ? 0xFFD8E8FF : 0xFFDDDDDD, true);
+        } else {
+            String catTxt = Lang.s("db.filter_type", Lang.s("db.cat." + CATEGORIES[catIndex]));
+            boolean catActive = catIndex != 0;
+            drawStyledButton(g, catX0, catX1, fY0, fY1, catTxt, mouseX, mouseY,
+                    catActive ? 0xFF7A6028 : 0xFF4A5064,
+                    catActive ? 0xFF4A3614 : 0xFF1E222C,
+                    catActive ? 0xFF7A5618 : 0xFF343A4A,
+                    catActive ? 0xFFFFE090 : 0xFFDDDDDD, true);
+
+            String statusTxt = Lang.s(statusFilter.langKey);
+            boolean statusActive = statusFilter != StatusFilter.ALL;
+            drawStyledButton(g, statusX0, statusX1, fY0, fY1, statusTxt, mouseX, mouseY,
+                    statusActive ? 0xFF50C878 : 0xFF4A5064,
+                    statusActive ? 0xFF1F5236 : 0xFF1E222C,
+                    statusActive ? 0xFF2D6B48 : 0xFF343A4A,
+                    statusActive ? 0xFF90FFB0 : 0xFFDDDDDD, true);
+
+            String sortTxt = Lang.s("db.sort_prefix", Lang.s(sortMode.langKey));
+            boolean sortActive = sortMode != SortMode.NEWEST;
+            drawStyledButton(g, sortX0, sortX1, fY0, fY1, sortTxt, mouseX, mouseY,
+                    sortActive ? 0xFF6B85C0 : 0xFF4A5064,
+                    sortActive ? 0xFF243858 : 0xFF1E222C,
+                    sortActive ? 0xFF365585 : 0xFF343A4A,
+                    sortActive ? 0xFFD8E8FF : 0xFFDDDDDD, true);
+        }
 
         int vis = visibleRows();
         scroll = Math.max(0, Math.min(scroll, maxScroll()));
         boolean hasScroll = hasScrollbar();
+        int totalRows = activeRowCount();
 
-        String foundText = Lang.s("db.found", rows.size());
+        String foundText = Lang.s("db.found", totalRows);
         g.text(this.font, foundText, x, LIST_TOP - 11, 0xFF8890A2, true);
         if (hasScroll) {
-            String range = Lang.s("explorer.range", scroll + 1, Math.min(rows.size(), scroll + vis), rows.size());
+            String range = Lang.s("explorer.range", scroll + 1, Math.min(totalRows, scroll + vis), totalRows);
             g.text(this.font, range, x + w - this.font.width(range), LIST_TOP - 11, 0xFF8890A2, true);
         }
 
         g.fill(x - 1, LIST_TOP - 1, x + w + 1, listBottom + 1, 0xFF3A3A48);
         g.fill(x, LIST_TOP, x + w, listBottom, 0xFF14161C);
 
-        if (rows.isEmpty()) {
-            String emptyMsg = index.isEmpty() ? Lang.s("db.empty") : Lang.s("db.no_matches");
-            g.centeredText(this.font, emptyMsg, this.width / 2, LIST_TOP + 20, 0xFF888899);
-        }
-
         int contentRight = hasScroll ? x + w - SCROLLBAR_W - SCROLLBAR_PAD * 2 : x + w;
         var player = Minecraft.getInstance().player;
         String curDim = currentDimension();
 
-        for (int i = 0; i < vis && scroll + i < rows.size(); i++) {
-            int idx = scroll + i;
-            int ry = LIST_TOP + i * ROW_H;
-            boolean hover = !draggingScrollbar
-                    && mouseX >= x && mouseX < contentRight
-                    && mouseY >= ry && mouseY < ry + ROW_H;
-            int bg = idx == selected ? 0xFF38301A : (hover ? 0xFF262A34 : ((idx & 1) == 0 ? 0xFF1C1F27 : 0xFF181B22));
-            g.fill(x, ry, contentRight, ry + ROW_H - 1, bg);
-            if (idx == selected) {
-                g.fill(x, ry, contentRight, ry + 1, 0xFFB08924);
-                g.fill(x, ry + ROW_H - 2, contentRight, ry + ROW_H - 1, 0xFFB08924);
+        if (logMode) {
+            if (logRows.isEmpty()) {
+                String emptyMsg = ChunkChangeLog.count() == 0 ? Lang.s("db.log.empty") : Lang.s("db.no_matches");
+                g.centeredText(this.font, emptyMsg, this.width / 2, LIST_TOP + 20, 0xFF888899);
             }
+            for (int i = 0; i < vis && scroll + i < logRows.size(); i++) {
+                int idx = scroll + i;
+                int ry = LIST_TOP + i * ROW_H;
+                boolean hover = !draggingScrollbar
+                        && mouseX >= x && mouseX < contentRight
+                        && mouseY >= ry && mouseY < ry + ROW_H;
+                int bg = idx == selected ? 0xFF1F303C : (hover ? 0xFF262A34 : ((idx & 1) == 0 ? 0xFF1C1F27 : 0xFF181B22));
+                g.fill(x, ry, contentRight, ry + ROW_H - 1, bg);
+                ChunkChangeLog.ChangeEntry e = logRows.get(idx);
+                int accent = colorForLogType(e.type());
+                g.fill(x, ry, x + 3, ry + ROW_H - 1, accent);
+                if (idx == selected) {
+                    g.fill(x, ry, contentRight, ry + 1, accent);
+                    g.fill(x, ry + ROW_H - 2, contentRight, ry + ROW_H - 1, accent);
+                }
 
-            ResultRow row = rows.get(idx);
-            IndexedContainer ic = row.item();
-            ContainerDatabase.ContainerEntry e = ic.entry();
+                String timePart = formatOpenedTime(e.timestamp());
+                int rightCursor = contentRight - 8;
+                if (!timePart.isEmpty()) {
+                    int tw = this.font.width(timePart);
+                    g.text(this.font, timePart, rightCursor - tw, ry + 5, 0xFF7FA6C8, false);
+                    rightCursor -= tw + 8;
+                }
+                int textLeft = x + 9;
+                String title = formatLogTitle(e);
+                g.text(this.font, fit(title, rightCursor - textLeft), textLeft, ry + 5, accent, true);
 
-            g.fill(x, ry, x + 3, ry + ROW_H - 1, ContainerDatabase.colorFor(e));
-
-            int textLeft = x + 7;
-            g.item(ic.icon(), textLeft, ry + 6);
-            textLeft += 20;
-
-            if (row.matchedStack() != null) {
-                g.item(row.matchedStack(), textLeft, ry + 6);
-                textLeft += 18;
-                String countBadge = "×" + row.matchedCount();
-                g.text(this.font, countBadge, textLeft, ry + 5, 0xFF70FF90, true);
-                textLeft += this.font.width(countBadge) + 6;
+                StringBuilder sub = new StringBuilder();
+                if (allDimensions) {
+                    sub.append(shortDim(e.dimension())).append("  •  ");
+                }
+                sub.append("X:").append(e.x()).append(" Y:").append(e.y()).append(" Z:").append(e.z());
+                if (player != null && e.dimension().equals(curDim)) {
+                    int dist = (int) Math.round(Math.hypot(e.x() + 0.5 - player.getX(), e.z() + 0.5 - player.getZ()));
+                    sub.append("  •  ").append(dist).append("m");
+                }
+                g.text(this.font, fit(sub.toString(), contentRight - textLeft - 8), textLeft, ry + 16, 0xFF8890A2, false);
             }
-
-            String slotPart = e.opened()
-                    ? (ic.filledSlots() + "/" + ic.totalSlots())
-                    : Lang.s("db.unopened_tag");
-            String timePart = e.opened() ? formatOpenedTime(e.updatedAt()) : "";
-            int rightCursor = contentRight - 8;
-
-            if (!timePart.isEmpty()) {
-                int tw = this.font.width(timePart);
-                g.text(this.font, timePart, rightCursor - tw, ry + 5, 0xFF7FA6C8, false);
-                rightCursor -= tw + 8;
+        } else {
+            if (rows.isEmpty()) {
+                String emptyMsg = index.isEmpty() ? Lang.s("db.empty") : Lang.s("db.no_matches");
+                g.centeredText(this.font, emptyMsg, this.width / 2, LIST_TOP + 20, 0xFF888899);
             }
+            for (int i = 0; i < vis && scroll + i < rows.size(); i++) {
+                int idx = scroll + i;
+                int ry = LIST_TOP + i * ROW_H;
+                boolean hover = !draggingScrollbar
+                        && mouseX >= x && mouseX < contentRight
+                        && mouseY >= ry && mouseY < ry + ROW_H;
+                int bg = idx == selected ? 0xFF38301A : (hover ? 0xFF262A34 : ((idx & 1) == 0 ? 0xFF1C1F27 : 0xFF181B22));
+                g.fill(x, ry, contentRight, ry + ROW_H - 1, bg);
+                if (idx == selected) {
+                    g.fill(x, ry, contentRight, ry + 1, 0xFFB08924);
+                    g.fill(x, ry + ROW_H - 2, contentRight, ry + ROW_H - 1, 0xFFB08924);
+                }
 
-            int slotW = this.font.width(slotPart);
-            int slotCol = e.opened() ? 0xFFD0D8E8 : 0xFFFFD070;
-            g.text(this.font, slotPart, rightCursor - slotW, ry + 5, slotCol, true);
-            rightCursor -= slotW + 10;
+                ResultRow row = rows.get(idx);
+                IndexedContainer ic = row.item();
+                ContainerDatabase.ContainerEntry e = ic.entry();
 
-            String title = e.displayTitle() + (ic.doubleChest() ? " (2x)" : "");
-            int titleColor = e.opened() ? 0xFFFFFFFF : 0xFFB0B4C0;
-            g.text(this.font, fit(title, rightCursor - textLeft), textLeft, ry + 5, titleColor, true);
+                g.fill(x, ry, x + 3, ry + ROW_H - 1, ContainerDatabase.colorFor(e));
 
-            StringBuilder sub = new StringBuilder();
-            if (allDimensions) {
-                sub.append(shortDim(e.dimension())).append("  •  ");
+                int textLeft = x + 7;
+                g.item(ic.icon(), textLeft, ry + 6);
+                textLeft += 20;
+
+                if (row.matchedStack() != null) {
+                    g.item(row.matchedStack(), textLeft, ry + 6);
+                    textLeft += 18;
+                    String countBadge = "×" + row.matchedCount();
+                    g.text(this.font, countBadge, textLeft, ry + 5, 0xFF70FF90, true);
+                    textLeft += this.font.width(countBadge) + 6;
+                }
+
+                String slotPart = e.opened()
+                        ? (ic.filledSlots() + "/" + ic.totalSlots())
+                        : Lang.s("db.unopened_tag");
+                String timePart = e.opened() ? formatOpenedTime(e.updatedAt()) : "";
+                int rightCursor = contentRight - 8;
+
+                if (!timePart.isEmpty()) {
+                    int tw = this.font.width(timePart);
+                    g.text(this.font, timePart, rightCursor - tw, ry + 5, 0xFF7FA6C8, false);
+                    rightCursor -= tw + 8;
+                }
+
+                int slotW = this.font.width(slotPart);
+                int slotCol = e.opened() ? 0xFFD0D8E8 : 0xFFFFD070;
+                g.text(this.font, slotPart, rightCursor - slotW, ry + 5, slotCol, true);
+                rightCursor -= slotW + 10;
+
+                String title = e.displayTitle() + (ic.doubleChest() ? " (2x)" : "");
+                int titleColor = e.opened() ? 0xFFFFFFFF : 0xFFB0B4C0;
+                g.text(this.font, fit(title, rightCursor - textLeft), textLeft, ry + 5, titleColor, true);
+
+                StringBuilder sub = new StringBuilder();
+                if (allDimensions) {
+                    sub.append(shortDim(e.dimension())).append("  •  ");
+                }
+                sub.append("X:").append(e.x()).append(" Y:").append(e.y()).append(" Z:").append(e.z());
+                if (player != null && e.dimension().equals(curDim)) {
+                    int dist = (int) Math.round(Math.sqrt(row.distSq()));
+                    sub.append("  •  ").append(dist).append("m");
+                }
+                g.text(this.font, fit(sub.toString(), contentRight - textLeft - 8), textLeft, ry + 16, 0xFF8890A2, false);
             }
-            sub.append("X:").append(e.x()).append(" Y:").append(e.y()).append(" Z:").append(e.z());
-            if (player != null && e.dimension().equals(curDim)) {
-                int dist = (int) Math.round(Math.sqrt(row.distSq()));
-                sub.append("  •  ").append(dist).append("m");
-            }
-            g.text(this.font, fit(sub.toString(), contentRight - textLeft - 8), textLeft, ry + 16, 0xFF8890A2, false);
         }
 
         if (hasScroll) {
@@ -606,9 +824,9 @@ public class ContainerDatabaseScreen extends Screen {
             g.fill(trackX0 + 1, thumbY0, trackX1 - 1, thumbY1, thumbColor);
         }
 
-        boolean hasSel = selected >= 0 && selected < rows.size();
+        boolean hasSel = selected >= 0 && selected < totalRows;
         drawStyledButton(g, openX0, openX1, bY0, bY1, Lang.s("db.open_slots"), mouseX, mouseY,
-                0xFF50C878, 0xFF1F5236, 0xFF2D6B48, 0xFF90FFB0, hasSel);
+                0xFF50C878, 0xFF1F5236, 0xFF2D6B48, 0xFF90FFB0, !logMode && hasSel);
         drawStyledButton(g, mapX0, mapX1, bY0, bY1, Lang.s("db.show_on_map"), mouseX, mouseY,
                 0xFF3B6E80, 0xFF1A2E3A, 0xFF284858, 0xFFE0F4FF, hasSel);
         drawStyledButton(g, backX0, backX1, bY0, bY1, Lang.s("common.back"), mouseX, mouseY,
@@ -634,38 +852,90 @@ public class ContainerDatabaseScreen extends Screen {
         double my = event.y();
         int btn = event.button();
 
+        if (btn == InputConstants.MOUSE_BUTTON_LEFT && my >= tabY0 && my < tabY1) {
+            if (mx >= tabContX0 && mx < tabContX1 && logMode) {
+                UiSound.click();
+                logMode = false;
+                selected = -1;
+                scroll = 0;
+                clearLogConfirmUntil = 0L;
+                rebuildFilter();
+                return true;
+            }
+            if (mx >= tabLogX0 && mx < tabLogX1 && !logMode) {
+                UiSound.click();
+                logMode = true;
+                selected = -1;
+                scroll = 0;
+                clearLogConfirmUntil = 0L;
+                cachedLogRevision = -1;
+                ensureLog();
+                return true;
+            }
+        }
+
         if ((btn == InputConstants.MOUSE_BUTTON_LEFT || btn == InputConstants.MOUSE_BUTTON_RIGHT)
                 && my >= fY0 && my < fY1) {
             int dir = btn == InputConstants.MOUSE_BUTTON_RIGHT ? -1 : 1;
             if (mx >= dimX0 && mx < dimX1) {
                 UiSound.click();
                 allDimensions = !allDimensions;
-                rebuildFilter();
+                if (logMode) rebuildLogFilter(); else rebuildFilter();
                 return true;
             }
-            if (mx >= catX0 && mx < catX1) {
-                UiSound.click();
-                catIndex = (catIndex + dir + CATEGORIES.length) % CATEGORIES.length;
-                rebuildFilter();
-                return true;
-            }
-            if (mx >= statusX0 && mx < statusX1) {
-                UiSound.click();
-                statusFilter = statusFilter.step(dir);
-                ContainerDatabase.setShowUnopened(statusFilter != StatusFilter.OPENED);
-                rebuildFilter();
-                return true;
-            }
-            if (mx >= sortX0 && mx < sortX1) {
-                UiSound.click();
-                sortMode = sortMode.step(dir);
-                rebuildFilter();
-                return true;
+            if (logMode) {
+                if (mx >= catX0 && mx < catX1) {
+                    UiSound.click();
+                    logTypeIndex = (logTypeIndex + dir + 5) % 5;
+                    rebuildLogFilter();
+                    return true;
+                }
+                if (mx >= statusX0 && mx < statusX1 && btn == InputConstants.MOUSE_BUTTON_LEFT && ChunkChangeLog.count() > 0) {
+                    UiSound.click();
+                    long now = System.currentTimeMillis();
+                    if (now < clearLogConfirmUntil) {
+                        clearLogConfirmUntil = 0L;
+                        ChunkChangeLog.clearEntries();
+                        ensureLog();
+                    } else {
+                        clearLogConfirmUntil = now + 4000L;
+                    }
+                    return true;
+                }
+                if (mx >= sortX0 && mx < sortX1) {
+                    UiSound.click();
+                    logSortNearest = !logSortNearest;
+                    rebuildLogFilter();
+                    return true;
+                }
+            } else {
+                if (mx >= catX0 && mx < catX1) {
+                    UiSound.click();
+                    catIndex = (catIndex + dir + CATEGORIES.length) % CATEGORIES.length;
+                    rebuildFilter();
+                    return true;
+                }
+                if (mx >= statusX0 && mx < statusX1) {
+                    UiSound.click();
+                    statusFilter = statusFilter.step(dir);
+                    ContainerDatabase.setShowUnopened(statusFilter != StatusFilter.OPENED);
+                    rebuildFilter();
+                    return true;
+                }
+                if (mx >= sortX0 && mx < sortX1) {
+                    UiSound.click();
+                    sortMode = sortMode.step(dir);
+                    rebuildFilter();
+                    return true;
+                }
             }
         }
 
+        clearLogConfirmUntil = 0L;
+        int totalRows = activeRowCount();
+
         if (btn == InputConstants.MOUSE_BUTTON_LEFT && my >= bY0 && my < bY1) {
-            if (mx >= openX0 && mx < openX1) {
+            if (mx >= openX0 && mx < openX1 && !logMode) {
                 if (selected >= 0 && selected < rows.size()) {
                     UiSound.click();
                 }
@@ -673,7 +943,7 @@ public class ContainerDatabaseScreen extends Screen {
                 return true;
             }
             if (mx >= mapX0 && mx < mapX1) {
-                if (selected >= 0 && selected < rows.size()) {
+                if (selected >= 0 && selected < totalRows) {
                     UiSound.click();
                 }
                 showSelectedOnMap();
@@ -711,11 +981,15 @@ public class ContainerDatabaseScreen extends Screen {
         if (btn == InputConstants.MOUSE_BUTTON_LEFT && mx >= x && mx < contentRight && my >= LIST_TOP && my < listBottom) {
             int row = (int) ((my - LIST_TOP) / ROW_H);
             int idx = scroll + row;
-            if (row >= 0 && row < visibleRows() && idx >= 0 && idx < rows.size()) {
+            if (row >= 0 && row < visibleRows() && idx >= 0 && idx < totalRows) {
                 boolean again = isDoubleClick && idx == selected;
                 selected = idx;
                 if (again) {
-                    openSelected();
+                    if (logMode) {
+                        showSelectedOnMap();
+                    } else {
+                        openSelected();
+                    }
                 }
             }
             return true;
@@ -744,7 +1018,7 @@ public class ContainerDatabaseScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
-        if (scrollY != 0 && !rows.isEmpty()) {
+        if (scrollY != 0 && activeRowCount() > 0) {
             scroll = Math.max(0, Math.min(maxScroll(), scroll + (scrollY > 0 ? -1 : 1)));
             return true;
         }

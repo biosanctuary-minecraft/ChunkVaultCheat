@@ -17,6 +17,7 @@ import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 
@@ -171,10 +172,10 @@ public class SettingsScreen extends Screen {
 
     private int currentRowCount() {
         return switch (activeTab) {
-            case TAB_RECORDING -> 9;
+            case TAB_RECORDING -> 10;
             case TAB_WORLD -> 3;
             case TAB_MINIMAP -> 6 + HUD_ITEMS.length;
-            case TAB_AUTOPILOT -> 30;
+            case TAB_AUTOPILOT -> 31;
             case TAB_HOTKEYS -> hotkeyEntries.size();
             default -> 0;
         };
@@ -542,6 +543,14 @@ public class SettingsScreen extends Screen {
         drawActionRow(g, 8, contentRight, mouseX, mouseY, canRebuild ? 0xFFFFB830 : 0xFF3E4454,
                 Lang.s("settings.row.rebuild_map"), Lang.s("settings.row.rebuild_map.desc"),
                 rebuildBtn, canRebuild);
+
+        boolean canRebuildCont = ProjectMap.isOpen() && ProjectMap.activeDir() != null && !ContainerDatabase.isRebuilding();
+        String contBtn = ContainerDatabase.isRebuilding()
+                ? Lang.s("settings.rebuild_containers.running", ContainerDatabase.rebuildProgressPercent())
+                : Lang.s("settings.rebuild_containers.btn");
+        drawActionRow(g, 9, contentRight, mouseX, mouseY, canRebuildCont ? 0xFF55FFAA : 0xFF3E4454,
+                Lang.s("settings.row.rebuild_containers"), Lang.s("settings.row.rebuild_containers.desc"),
+                contBtn, canRebuildCont);
     }
 
     private void drawWorldTab(GuiGraphicsExtractor g, int contentRight, int mouseX, int mouseY, ChunkVaultSettings s) {
@@ -749,6 +758,10 @@ public class SettingsScreen extends Screen {
         drawStepperRow(g, 29, contentRight, mouseX, mouseY, 0xFF55FF99,
                 Lang.s("autopilot.set.elytra_repair_pct"), Lang.s("autopilot.set.elytra_repair_pct.desc"),
                 repPct + "%", true, repPct > 3, repPct < 20);
+
+        drawToggleRow(g, 30, contentRight, mouseX, mouseY, 0xFF55DDFF,
+                Lang.s("autopilot.set.landing_mode"), Lang.s("autopilot.set.landing_mode.desc"),
+                Lang.s("autopilot.elytra.landing." + s.autopilotLandingMode().id()), true, true);
     }
 
     private void drawHotkeysTab(GuiGraphicsExtractor g, int contentRight, int mouseX, int mouseY) {
@@ -1143,6 +1156,29 @@ public class SettingsScreen extends Screen {
                             }
                             return true;
                         }
+                        case 9 -> {
+                            Path activeDir = ProjectMap.activeDir();
+                            if (activeDir != null && !ContainerDatabase.isRebuilding()) {
+                                Minecraft mc = Minecraft.getInstance();
+                                if (mc.player != null) {
+                                    mc.player.sendSystemMessage(Component.literal("§e[ChunkVault] "
+                                            + Lang.s("settings.rebuild_containers.started")));
+                                }
+                                ContainerDatabase.rebuildFromRegionFilesAsync(activeDir, restored -> {
+                                    Minecraft m = Minecraft.getInstance();
+                                    if (m != null && m.player != null) {
+                                        if (restored > 0) {
+                                            m.player.sendSystemMessage(Component.literal("§a[ChunkVault] "
+                                                    + Lang.s("settings.rebuild_containers.done", restored)));
+                                        } else {
+                                            m.player.sendSystemMessage(Component.literal("§e[ChunkVault] "
+                                                    + Lang.s("settings.rebuild_containers.none")));
+                                        }
+                                    }
+                                });
+                            }
+                            return true;
+                        }
                         default -> {}
                     }
                 }
@@ -1153,6 +1189,14 @@ public class SettingsScreen extends Screen {
                     UiSound.click();
                     if (idx == 0) {
                         s.setPreventMobSpawning(!s.preventMobSpawning());
+                        Path activeDir = ProjectMap.activeDir();
+                        if (activeDir != null) {
+                            boolean allow = !s.preventMobSpawning();
+                            Thread t = new Thread(() -> com.chunkvault.save.LevelDatWriter.applyMobSpawningRule(activeDir, allow),
+                                    "chunkvault-gamerule-sync");
+                            t.setDaemon(true);
+                            t.start();
+                        }
                         return true;
                     }
                     if (idx == 1) {
@@ -1299,6 +1343,7 @@ public class SettingsScreen extends Screen {
                         case 26 -> { UiSound.click(); s.setAutopilotBaritoneRepair(!s.autopilotBaritoneRepair()); return true; }
                         case 27 -> { UiSound.click(); s.setAutopilotAutoRestock(!s.autopilotAutoRestock()); return true; }
                         case 28 -> { UiSound.click(); s.setAutopilotAutoLog(!s.autopilotAutoLog()); return true; }
+                        case 30 -> { UiSound.click(); s.setAutopilotLandingMode(s.autopilotLandingMode().next()); return true; }
                         default -> {}
                     }
                 }

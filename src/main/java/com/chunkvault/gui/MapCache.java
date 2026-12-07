@@ -19,67 +19,20 @@ import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.material.MapColor;
 
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 public final class MapCache {
 
-    public static final class ChunkColors {
-        public final int[] px = new int[256];
-        public final int[] l8 = new int[64];
-        public final int[] l4 = new int[16];
-        public final int[] l2 = new int[4];
-        public int avg;
-        private Mesh m16;
-        private Mesh m8;
-        private Mesh m4;
-        private Mesh m2;
+    private static final int MAX_LIVE_CHUNKS_PER_DIM = 2048;
 
-        public Mesh mesh16() {
-            if (m16 == null) {
-                m16 = mesh(px, 16);
-            }
-            return m16;
-        }
-
-        public Mesh mesh8() {
-            if (m8 == null) {
-                m8 = mesh(l8, 8);
-            }
-            return m8;
-        }
-
-        public Mesh mesh4() {
-            if (m4 == null) {
-                m4 = mesh(l4, 4);
-            }
-            return m4;
-        }
-
-        public Mesh mesh2() {
-            if (m2 == null) {
-                m2 = mesh(l2, 2);
-            }
-            return m2;
-        }
-    }
-
-    public static final class Mesh {
-        public final int[] rects;
-        public final int[] colors;
-        public final int count;
-
-        Mesh(int[] rects, int[] colors, int count) {
-            this.rects = rects;
-            this.colors = colors;
-            this.count = count;
-        }
-    }
-
-    private static final Map<String, Map<Long, ChunkColors>> DIMENSIONS = new ConcurrentHashMap<>();
+    private static final Map<String, Map<Long, int[]>> DIMENSIONS = new ConcurrentHashMap<>();
     private static final Map<Block, Integer> BLOCK_PALETTE = buildPalette();
-    private static Object lastConnection;
+    private static final Map<String, Integer> BLOCK_ID_COLOR_CACHE = new ConcurrentHashMap<>();
+    private static volatile Object lastConnection;
 
     private MapCache() {}
 
@@ -96,40 +49,94 @@ public final class MapCache {
     }
 
     private static void checkSession() {
-        Object connection = Minecraft.getInstance().getConnection();
+        Minecraft mc = Minecraft.getInstance();
+        Object connection = mc == null ? null : mc.getConnection();
         if (connection != lastConnection) {
             DIMENSIONS.clear();
             lastConnection = connection;
         }
     }
 
-    public static Map<Long, ChunkColors> forDimension(String dimensionId) {
+    private static Map<Long, int[]> livePixelsFor(String dimensionId) {
         checkSession();
-        return DIMENSIONS.computeIfAbsent(dimensionId, k -> new ConcurrentHashMap<>());
+        return DIMENSIONS.computeIfAbsent(dimensionId, k -> Collections.synchronizedMap(
+                new LinkedHashMap<>(256, 0.75f, true) {
+                    @Override
+                    protected boolean removeEldestEntry(Map.Entry<Long, int[]> eldest) {
+                        return size() > MAX_LIVE_CHUNKS_PER_DIM;
+                    }
+                }));
     }
 
-    public static void update(ClientLevel level, LevelChunk chunk) {
+    public static int[] getLivePixels(String dimensionId, int cx, int cz) {
+        Map<Long, int[]> map = DIMENSIONS.get(dimensionId);
+        return map == null ? null : map.get(key(cx, cz));
+    }
+
+    public static int[] update(ClientLevel level, LevelChunk chunk) {
         try {
             String dimensionId = level.dimension().identifier().toString();
             boolean hasCeiling = dimensionId.equals("minecraft:the_nether");
             boolean isEnd = dimensionId.equals("minecraft:the_end");
-            ChunkColors colors = build(level, chunk, hasCeiling, isEnd);
+            int[] px = buildPixels(level, chunk, hasCeiling, isEnd);
             long k = key(chunk.getPos().x(), chunk.getPos().z());
-            Map<Long, ChunkColors> map = forDimension(dimensionId);
-            ChunkColors old = map.get(k);
-            if (old != null && Arrays.equals(old.px, colors.px)) {
-                return;
+            Map<Long, int[]> map = livePixelsFor(dimensionId);
+            int[] old = map.get(k);
+            if (old != null && Arrays.equals(old, px)) {
+                return old;
             }
-            map.put(k, colors);
+            map.put(k, px);
+            return px;
         } catch (Throwable ignored) {
+            return null;
         }
     }
 
-    public static ChunkColors fromPixels(int[] px) {
-        ChunkColors out = new ChunkColors();
-        System.arraycopy(px, 0, out.px, 0, 256);
-        finishDerived(out);
-        return out;
+    public static int averageColor(int[] px) {
+        if (px == null || px.length == 0) {
+            return 0;
+        }
+        long sumR = 0;
+        long sumG = 0;
+        long sumB = 0;
+        int count = 0;
+        for (int c : px) {
+            if (c != 0) {
+                sumR += (c >> 16) & 0xFF;
+                sumG += (c >> 8) & 0xFF;
+                sumB += c & 0xFF;
+                count++;
+            }
+        }
+        if (count == 0) {
+            return 0;
+        }
+        return 0xFF000000
+                | ((int) (sumR / count) << 16)
+                | ((int) (sumG / count) << 8)
+                | (int) (sumB / count);
+    }
+
+    public static int downsampleBlock(int[] px, int dx, int dz, int factor) {
+        long r = 0;
+        long g = 0;
+        long b = 0;
+        int n = 0;
+        int zStart = dz * factor;
+        int xStart = dx * factor;
+        for (int oz = 0; oz < factor; oz++) {
+            int row = (zStart + oz) << 4;
+            for (int ox = 0; ox < factor; ox++) {
+                int c = px[row + xStart + ox];
+                if (c != 0) {
+                    r += (c >> 16) & 0xFF;
+                    g += (c >> 8) & 0xFF;
+                    b += c & 0xFF;
+                    n++;
+                }
+            }
+        }
+        return n == 0 ? 0 : 0xFF000000 | ((int) (r / n) << 16) | ((int) (g / n) << 8) | (int) (b / n);
     }
 
     private static LevelChunk loadedChunk(ClientLevel level, int cx, int cz) {
@@ -140,8 +147,8 @@ public final class MapCache {
         return null;
     }
 
-    private static ChunkColors build(ClientLevel level, LevelChunk chunk, boolean hasCeiling, boolean isEnd) {
-        ChunkColors out = new ChunkColors();
+    private static int[] buildPixels(ClientLevel level, LevelChunk chunk, boolean hasCeiling, boolean isEnd) {
+        int[] outPx = new int[256];
         int cx = chunk.getPos().x();
         int cz = chunk.getPos().z();
         int baseX = cx * 16;
@@ -181,7 +188,7 @@ public final class MapCache {
                 int top = tops[index];
                 if (top < minY) {
                     if (isEnd) {
-                        out.px[index] = 0xFF14151C;
+                        outPx[index] = 0xFF14151C;
                     }
                     continue;
                 }
@@ -220,7 +227,7 @@ public final class MapCache {
                     int waterRelief = (top - northTop) + (top - westTop);
                     double waterShade = 1.0 + Math.tanh(waterRelief * 0.15) * 0.08;
                     int finalRgb = scaleRgb(blended, waterShade);
-                    out.px[index] = 0xFF000000 | finalRgb;
+                    outPx[index] = 0xFF000000 | finalRgb;
                     continue;
                 }
 
@@ -241,12 +248,11 @@ public final class MapCache {
                 shade += altBoost;
 
                 int shaded = scaleRgb(rgb, shade);
-                out.px[index] = 0xFF000000 | shaded;
+                outPx[index] = 0xFF000000 | shaded;
             }
         }
 
-        finishDerived(out);
-        return out;
+        return outPx;
     }
 
     private static int neighborSurfaceY(ClientLevel level, LevelChunk chunk, LevelChunk neighborChunk,
@@ -515,96 +521,6 @@ public final class MapCache {
         return m;
     }
 
-    private static void finishDerived(ChunkColors out) {
-        downsample(out.px, 16, out.l8, 8);
-        downsample(out.l8, 8, out.l4, 4);
-        downsample(out.l4, 4, out.l2, 2);
-
-        long sumR = 0;
-        long sumG = 0;
-        long sumB = 0;
-        int count = 0;
-        for (int c : out.px) {
-            if (c != 0) {
-                sumR += (c >> 16) & 0xFF;
-                sumG += (c >> 8) & 0xFF;
-                sumB += c & 0xFF;
-                count++;
-            }
-        }
-        if (count > 0) {
-            out.avg = 0xFF000000
-                    | ((int) (sumR / count) << 16)
-                    | ((int) (sumG / count) << 8)
-                    | (int) (sumB / count);
-        }
-    }
-
-    private static Mesh mesh(int[] cells, int side) {
-        boolean[] used = new boolean[cells.length];
-        int[] rects = new int[cells.length];
-        int[] colors = new int[cells.length];
-        int n = 0;
-        for (int z = 0; z < side; z++) {
-            for (int x = 0; x < side; x++) {
-                int i = z * side + x;
-                int c = cells[i];
-                if (c == 0 || used[i]) {
-                    continue;
-                }
-                int w = 1;
-                while (x + w < side && !used[i + w] && cells[i + w] == c) {
-                    w++;
-                }
-                int h = 1;
-                grow:
-                while (z + h < side) {
-                    int row = (z + h) * side + x;
-                    for (int k = 0; k < w; k++) {
-                        if (used[row + k] || cells[row + k] != c) {
-                            break grow;
-                        }
-                    }
-                    h++;
-                }
-                for (int dz = 0; dz < h; dz++) {
-                    for (int dx = 0; dx < w; dx++) {
-                        used[(z + dz) * side + x + dx] = true;
-                    }
-                }
-                rects[n] = x | (z << 8) | (w << 16) | (h << 24);
-                colors[n] = c;
-                n++;
-            }
-        }
-        return new Mesh(Arrays.copyOf(rects, n), Arrays.copyOf(colors, n), n);
-    }
-
-    private static void downsample(int[] src, int srcSide, int[] dst, int dstSide) {
-        int factor = srcSide / dstSide;
-        for (int dz = 0; dz < dstSide; dz++) {
-            for (int dx = 0; dx < dstSide; dx++) {
-                long r = 0;
-                long g = 0;
-                long b = 0;
-                int n = 0;
-                for (int oz = 0; oz < factor; oz++) {
-                    for (int ox = 0; ox < factor; ox++) {
-                        int c = src[(dz * factor + oz) * srcSide + (dx * factor + ox)];
-                        if (c != 0) {
-                            r += (c >> 16) & 0xFF;
-                            g += (c >> 8) & 0xFF;
-                            b += c & 0xFF;
-                            n++;
-                        }
-                    }
-                }
-                dst[dz * dstSide + dx] = n == 0 ? 0
-                        : 0xFF000000 | ((int) (r / n) << 16) | ((int) (g / n) << 8) | (int) (b / n);
-            }
-        }
-    }
-
     private static int netherFloor(LevelChunk chunk, int worldX, int worldZ, int minY, int maxY,
                                    BlockPos.MutableBlockPos pos) {
         int y = Math.min(maxY, 127);
@@ -630,6 +546,18 @@ public final class MapCache {
                 || "minecraft:cave_air".equals(blockId) || "minecraft:void_air".equals(blockId)) {
             return 0;
         }
+        Integer cached = BLOCK_ID_COLOR_CACHE.get(blockId);
+        if (cached != null) {
+            return cached;
+        }
+        int computed = computeColorForBlockId(blockId);
+        if (BLOCK_ID_COLOR_CACHE.size() < 4096) {
+            BLOCK_ID_COLOR_CACHE.put(blockId, computed);
+        }
+        return computed;
+    }
+
+    private static int computeColorForBlockId(String blockId) {
         Identifier id = Identifier.tryParse(blockId);
         if (id == null) {
             return 0;

@@ -12,6 +12,7 @@ import com.chunkvault.state.ChunkVaultSettings.MinimapHudItem;
 import com.chunkvault.state.MapPinFilter;
 import com.chunkvault.state.RecordingState;
 import com.chunkvault.state.UiInputGuard;
+import com.chunkvault.state.WaypointStore;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.textures.FilterMode;
@@ -31,8 +32,12 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.world.level.chunk.EmptyLevelChunk;
 import net.minecraft.world.level.chunk.LevelChunk;
 
+import java.io.IOException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -40,7 +45,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.stream.Stream;
 
 public final class MinimapOverlay {
 
@@ -193,8 +197,6 @@ public final class MinimapOverlay {
 
         boolean hasProject = ProjectMap.isOpen();
         if (hasProject) {
-            Map<Long, MapCache.ChunkColors> cache = ProjectMap.forDimension(dimensionId);
-
             var manager = RecordingState.get().saveManager();
             boolean recording = RecordingState.get().isActive() && manager != null;
             if (!recording) {
@@ -204,7 +206,7 @@ public final class MinimapOverlay {
                 updateZone(mc, level, player);
             }
 
-            MapTextures.beginFrame(frame, dimensionId, cache);
+            MapTextures.beginFrame(frame, dimensionId);
             boolean useTex = MapTextures.available();
 
             double half = (mapSize / 2.0) / scale;
@@ -219,18 +221,19 @@ public final class MinimapOverlay {
             g.pose().scale(inv, inv);
 
             if (useTex) {
-                drawTerrain(g, dimensionId, cache, mapCX, mapCY, centerX, centerZ, scale, dev, minCx, maxCx, minCz, maxCz);
+                drawTerrain(g, dimensionId, mapCX, mapCY, centerX, centerZ, scale, dev, minCx, maxCx, minCz, maxCz);
             } else {
                 double ppcDev = scale * 16.0 * dev;
                 for (int cz = minCz; cz <= maxCz; cz++) {
                     for (int cx = minCx; cx <= maxCx; cx++) {
-                        MapCache.ChunkColors c = cache.get(MapCache.key(cx, cz));
-                        if (c != null && c.avg != 0) {
+                        int[] px = ProjectMap.getChunkPixelsCached(dimensionId, cx, cz, true);
+                        int avg = MapCache.averageColor(px);
+                        if (avg != 0) {
                             int sx0 = (int) Math.round((mapCX + (cx * 16.0 - centerX) * scale) * dev);
                             int sy0 = (int) Math.round((mapCY + (cz * 16.0 - centerZ) * scale) * dev);
                             int sx1 = (int) Math.round(sx0 + ppcDev);
                             int sy1 = (int) Math.round(sy0 + ppcDev);
-                            fillI(g, sx0, sy0, Math.max(sx0 + 1, sx1), Math.max(sy0 + 1, sy1), c.avg);
+                            fillI(g, sx0, sy0, Math.max(sx0 + 1, sx1), Math.max(sy0 + 1, sy1), avg);
                         }
                     }
                 }
@@ -295,8 +298,9 @@ public final class MinimapOverlay {
             drawPins(g, dimensionId, mapCX, mapCY, centerX, centerZ, scale, dev, minCx, maxCx, minCz, maxCz);
             if (settings.autopilotShowStructuresOnMap() && settings.autopilotStructureSeedSet()
                     && settings.autopilotStructureType().requiredDimension().equals(dimensionId)) {
-                drawPredictedStructures(g, cache, dimensionId, mapCX, mapCY, centerX, centerZ, scale, dev, minCx, maxCx, minCz, maxCz);
+                drawPredictedStructures(g, dimensionId, mapCX, mapCY, centerX, centerZ, scale, dev, minCx, maxCx, minCz, maxCz);
             }
+            drawWaypointsDev(g, dimensionId, mapCX, mapCY, centerX, centerZ, scale, dev);
 
             double pcx = mapCX * dev;
             double pcy = mapCY * dev;
@@ -304,9 +308,23 @@ public final class MinimapOverlay {
             if (settings.autopilotShowRoute() && AreaPlan.isActive() && dimensionId.equals(AreaPlan.dimension())) {
                 drawRouteOverlay(g, mapCX, mapCY, centerX, centerZ, scale, dev, pcx, pcy);
             }
+            ElytraAutopilot elytra = ElytraAutopilot.get();
+            if (elytra.isGotoMode() && dimensionId.equals(elytra.gotoDimension())) {
+                drawGotoOverlay(g, mapCX, mapCY, centerX, centerZ, scale, dev, pcx, pcy,
+                        elytra.gotoTarget(), elytra.isGotoLandOnArrival());
+            }
             drawArrow(g, pcx, pcy, -Math.sin(yaw), Math.cos(yaw), 2.2 * dev + 3.0);
 
             g.pose().popMatrix();
+            if (ProjectMap.isLoading()) {
+                String loadTxt = ProjectMap.loadingStatusText();
+                int maxW = Math.max(16, mapSize - 10);
+                if (font.width(loadTxt) > maxW) {
+                    loadTxt = font.plainSubstrByWidth(loadTxt, Math.max(8, maxW - 6)) + "…";
+                }
+                g.fill(x0 + 2, mapY0 + 2, x1 - 2, mapY0 + 14, 0xD0121620);
+                g.centeredText(font, loadTxt, x0 + mapSize / 2, mapY0 + 4, 0xFF38D8FF);
+            }
             g.disableScissor();
         } else {
             g.enableScissor(x0, mapY0, x1, mapY1);
@@ -376,7 +394,7 @@ public final class MinimapOverlay {
         }
         if (s.isMinimapHudItemEnabled(MinimapHudItem.CHUNKS)) {
             int count = recording ? manager.chunksSaved()
-                    : (hasProject ? ProjectMap.forDimension(dimId).size() : 0);
+                    : (hasProject ? ProjectMap.chunkCount(dimId) : 0);
             out.add(new HudSegment(formatCompact(count) + " " + Lang.s("minimap.hud.short.chunks"), 0xFFE6ECF5));
         }
         if (s.isMinimapHudItemEnabled(MinimapHudItem.COORDS)) {
@@ -459,27 +477,32 @@ public final class MinimapOverlay {
             cachedSizeBytes = -1L;
             lastSizeScanMs = 0L;
         }
-        if ((projChanged || now - lastSizeScanMs >= 10000L) && SIZE_SCANNING.compareAndSet(false, true)) {
+        long intervalMs = cachedSizeBytes > 512L * 1024L * 1024L ? 60000L : 30000L;
+        if ((projChanged || now - lastSizeScanMs >= intervalMs) && SIZE_SCANNING.compareAndSet(false, true)) {
             lastSizeScanMs = now;
             final String target = projectName;
             Thread t = new Thread(() -> {
                 try {
                     Path dir = ProjectMap.root().resolve(target);
-                    long total = 0L;
+                    long[] total = {0L};
                     if (Files.isDirectory(dir)) {
-                        try (Stream<Path> walk = Files.walk(dir)) {
-                            for (Path p : (Iterable<Path>) walk::iterator) {
-                                if (Files.isRegularFile(p)) {
-                                    try {
-                                        total += Files.size(p);
-                                    } catch (Exception ignored) {
-                                    }
-                                }
+                        Files.walkFileTree(dir, new SimpleFileVisitor<>() {
+                            @Override
+                            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                                total[0] += attrs.size();
+                                return target.equals(cachedSizeProject)
+                                        ? FileVisitResult.CONTINUE
+                                        : FileVisitResult.TERMINATE;
                             }
-                        }
+
+                            @Override
+                            public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                                return FileVisitResult.CONTINUE;
+                            }
+                        });
                     }
                     if (target.equals(cachedSizeProject)) {
-                        cachedSizeBytes = total;
+                        cachedSizeBytes = total[0];
                     }
                 } catch (Exception ignored) {
                 } finally {
@@ -555,7 +578,6 @@ public final class MinimapOverlay {
     }
 
     private static void drawTerrain(GuiGraphicsExtractor g, String dimensionId,
-                                    Map<Long, MapCache.ChunkColors> cache,
                                     double mapCX, double mapCY, double centerX, double centerZ,
                                     double scale, double dev, int minCx, int maxCx, int minCz, int maxCz) {
         double pxPerBlock = scale * dev;
@@ -580,7 +602,7 @@ public final class MinimapOverlay {
                 if (!regionKeys.contains(MapCache.key(rx, rz))) {
                     continue;
                 }
-                MapTextures.Lod lod = MapTextures.acquire(dimensionId, rx, rz, lodIdx, cache, frame, true);
+                MapTextures.Lod lod = MapTextures.acquire(dimensionId, rx, rz, lodIdx, frame, true);
                 if (lod == null) {
                     continue;
                 }
@@ -726,7 +748,7 @@ public final class MinimapOverlay {
         return chunk instanceof LevelChunk && !(chunk instanceof EmptyLevelChunk);
     }
 
-    private static void drawPredictedStructures(GuiGraphicsExtractor g, Map<Long, MapCache.ChunkColors> cache,
+    private static void drawPredictedStructures(GuiGraphicsExtractor g,
                                                 String dimensionId, double mapCX, double mapCY,
                                                 double centerX, double centerZ, double scale, double dev,
                                                 int minCx, int maxCx, int minCz, int maxCz) {
@@ -764,8 +786,8 @@ public final class MinimapOverlay {
             if (sxDev < clipX0 - pad || sxDev > clipX1 + pad || syDev < clipY0 - pad || syDev > clipY1 + pad) {
                 continue;
             }
-            boolean visited = cache.containsKey(MapCache.key(st.chunkX(), st.chunkZ()))
-                    || cache.containsKey(MapCache.key(st.blockX() >> 4, st.blockZ() >> 4));
+            boolean visited = ProjectMap.hasChunk(dimensionId, st.chunkX(), st.chunkZ())
+                    || ProjectMap.hasChunk(dimensionId, st.blockX() >> 4, st.blockZ() >> 4);
             int fillCol = visited ? 0x9950D070 : 0xFFFF55FF;
             int borderCol = visited ? 0xCC1E4A28 : 0xFFFFD040;
             drawDiamondDev(g, sxDev, syDev, r, borderW, borderCol, fillCol);
@@ -814,6 +836,47 @@ public final class MinimapOverlay {
         int r = Math.max(1, (int) Math.round(2.0 * dev));
         fillI(g, tx - r - 1, ty - r - 1, tx + r + 1, ty + r + 1, 0xE0000000);
         fillI(g, tx - r, ty - r, tx + r, ty + r, 0xFFFFD070);
+    }
+
+    private static void drawGotoOverlay(GuiGraphicsExtractor g, double mapCX, double mapCY,
+                                        double centerX, double centerZ, double scale, double dev,
+                                        double pcx, double pcy, BlockPos target, boolean land) {
+        if (target == null) {
+            return;
+        }
+        double gx = (mapCX + (target.getX() + 0.5 - centerX) * scale) * dev;
+        double gy = (mapCY + (target.getZ() + 0.5 - centerZ) * scale) * dev;
+        int lineW = Math.max(1, (int) Math.round(dev));
+        drawDevLine(g, pcx, pcy, gx, gy, lineW, land ? 0xCCF0B840 : 0xCC38D8FF);
+        int tx = (int) Math.round(gx);
+        int ty = (int) Math.round(gy);
+        int r = Math.max(2, (int) Math.round(3.0 * dev));
+        int borderW = Math.max(1, (int) Math.round(dev));
+        drawDiamondDev(g, tx, ty, r, borderW, 0xFFFFFFFF, land ? 0xFFFFC040 : 0xFF38D8FF);
+    }
+
+    private static void drawWaypointsDev(GuiGraphicsExtractor g, String dimensionId,
+                                         double mapCX, double mapCY,
+                                         double centerX, double centerZ, double scale, double dev) {
+        List<WaypointStore.Waypoint> wps = WaypointStore.forDimension(dimensionId);
+        if (wps.isEmpty()) {
+            return;
+        }
+        int r = Math.max(2, (int) Math.round(3.0 * dev));
+        int borderW = Math.max(1, (int) Math.round(dev));
+        int pad = r + borderW + 2;
+        for (int i = 0; i < wps.size(); i++) {
+            WaypointStore.Waypoint wp = wps.get(i);
+            if (!wp.visible()) {
+                continue;
+            }
+            int sx = (int) Math.round((mapCX + (wp.x() + 0.5 - centerX) * scale) * dev);
+            int sy = (int) Math.round((mapCY + (wp.z() + 0.5 - centerZ) * scale) * dev);
+            if (sx < clipX0 - pad || sx > clipX1 + pad || sy < clipY0 - pad || sy > clipY1 + pad) {
+                continue;
+            }
+            drawDiamondDev(g, sx, sy, r, borderW, 0xFF0A0C12, wp.color());
+        }
     }
 
     private static void drawDevLine(GuiGraphicsExtractor g, double x0, double y0, double x1, double y1, int thickness, int color) {

@@ -8,6 +8,7 @@ import net.minecraft.nbt.IntArrayTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.StringTag;
+import net.minecraft.nbt.Tag;
 
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
@@ -62,6 +63,31 @@ public final class LevelDatWriter {
         return new int[]{(int) (most >> 32), (int) most, (int) (least >> 32), (int) least};
     }
 
+    public static void applyMobSpawningRule(Path worldDir, boolean allowMobSpawning) {
+        if (worldDir == null || !Files.isDirectory(worldDir)) {
+            return;
+        }
+        try {
+            writeGameRules(worldDir, allowMobSpawning);
+            Path levelDat = worldDir.resolve("level.dat");
+            if (Files.isRegularFile(levelDat)) {
+                CompoundTag root = readNbt(levelDat);
+                CompoundTag data = root.getCompound("Data").orElse(null);
+                if (data != null) {
+                    CompoundTag legacyRules = data.getCompound("GameRules").orElse(null);
+                    if (legacyRules != null) {
+                        legacyRules.putString("doMobSpawning", Boolean.toString(allowMobSpawning));
+                        data.put("GameRules", legacyRules);
+                        root.put("Data", data);
+                        writeGzipNbt(levelDat, root);
+                    }
+                }
+            }
+        } catch (IOException e) {
+            System.err.println("[ChunkVault] Failed to update mob spawning game rule: " + e);
+        }
+    }
+
     private static void writeGameRules(Path worldDir, boolean spawnMobs) throws IOException {
         Path file = worldDir.resolve("data").resolve("minecraft").resolve("game_rules.dat");
         CompoundTag root;
@@ -78,11 +104,21 @@ public final class LevelDatWriter {
         CompoundTag data = root.getCompound("data").orElseGet(CompoundTag::new);
         CompoundTag rules = data.getCompound("rules").orElse(null);
         if (rules != null) {
-            rules.putBoolean("minecraft:spawn_mobs", spawnMobs);
-            data.put("rules", rules);
-        } else {
-            data.putBoolean("minecraft:spawn_mobs", spawnMobs);
+            for (String key : rules.keySet()) {
+                Tag val = rules.get(key);
+                if (val != null) {
+                    data.put(key, val.copy());
+                }
+            }
+            data.remove("rules");
         }
+        data.putBoolean("minecraft:spawn_mobs", spawnMobs);
+        data.putBoolean("minecraft:spawn_monsters", spawnMobs);
+        data.putBoolean("minecraft:spawn_patrols", spawnMobs);
+        data.putBoolean("minecraft:spawn_phantoms", spawnMobs);
+        data.putBoolean("minecraft:spawn_wandering_traders", spawnMobs);
+        data.putBoolean("minecraft:spawn_wardens", spawnMobs);
+        data.putBoolean("minecraft:spawner_blocks_work", spawnMobs);
         root.put("data", data);
         Files.createDirectories(file.getParent());
         writeGzipNbt(file, root);

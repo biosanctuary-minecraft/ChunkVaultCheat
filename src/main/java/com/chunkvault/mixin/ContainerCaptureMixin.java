@@ -2,13 +2,19 @@ package com.chunkvault.mixin;
 
 import com.chunkvault.Lang;
 import com.chunkvault.gui.CenterToastOverlay;
+import com.chunkvault.gui.UiSound;
 import com.chunkvault.save.WorldSaveManager;
 import com.chunkvault.state.AreaPlan;
+import com.chunkvault.state.BaseAreaStore;
 import com.chunkvault.state.ChunkVaultSettings;
 import com.chunkvault.state.LastInteraction;
 import com.chunkvault.state.RecordingState;
+import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
@@ -23,18 +29,23 @@ import net.minecraft.world.inventory.DispenserMenu;
 import net.minecraft.world.inventory.HopperMenu;
 import net.minecraft.world.inventory.ShulkerBoxMenu;
 import net.minecraft.world.inventory.Slot;
+import net.minecraft.world.level.block.BarrelBlock;
 import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.EnderChestBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.ChestType;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(AbstractContainerScreen.class)
 public abstract class ContainerCaptureMixin {
@@ -42,11 +53,37 @@ public abstract class ContainerCaptureMixin {
     @Shadow
     protected AbstractContainerMenu menu;
 
+    @Shadow
+    @Final
+    protected int imageWidth;
+
+    @Shadow
+    @Final
+    protected int imageHeight;
+
+    @Shadow
+    protected int leftPos;
+
+    @Shadow
+    protected int topPos;
+
     @Unique
     private boolean chunkvault$checked;
 
     @Unique
     private BlockPos chunkvault$targetPos;
+
+    @Unique
+    private BlockPos chunkvault$bufferPos;
+
+    @Unique
+    private BlockPos chunkvault$bufferOtherHalf;
+
+    @Unique
+    private String chunkvault$bufferDim;
+
+    @Unique
+    private boolean chunkvault$consumedBufferPress;
 
     @Inject(method = "init", at = @At("HEAD"))
     private void chunkvault$onContainerOpened(CallbackInfo ci) {
@@ -54,6 +91,31 @@ public abstract class ContainerCaptureMixin {
             return;
         }
         chunkvault$checked = true;
+
+        BlockPos pos = LastInteraction.consumeRecent();
+        Minecraft client = Minecraft.getInstance();
+        if (pos == null && this.menu instanceof ChestMenu
+                && client.hitResult instanceof BlockHitResult bhr
+                && bhr.getType() == HitResult.Type.BLOCK) {
+            pos = bhr.getBlockPos();
+        }
+        if (pos == null || client.player == null || client.level == null
+                || client.player.distanceToSqr(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5) > 64.0) {
+            return;
+        }
+
+        if (this.menu instanceof ChestMenu) {
+            BlockState state = client.level.getBlockState(pos);
+            BlockEntity be = client.level.getBlockEntity(pos);
+            if (!(be instanceof EnderChestBlockEntity)
+                    && (state.getBlock() instanceof ChestBlock || state.getBlock() instanceof BarrelBlock)) {
+                chunkvault$bufferPos = pos.immutable();
+                BlockPos other = findOtherHalf(client.level, state, pos);
+                chunkvault$bufferOtherHalf = other != null ? other.immutable() : null;
+                chunkvault$bufferDim = client.level.dimension().identifier().toString();
+            }
+        }
+
         ChunkVaultSettings settings = ChunkVaultSettings.get();
         ChunkVaultSettings.ContainerCategory category = categoryOf(this.menu);
         boolean canCaptureAny = (settings.saveContainers() && category != null && settings.isContainerEnabled(category))
@@ -61,20 +123,88 @@ public abstract class ContainerCaptureMixin {
         if (!RecordingState.get().isActive() || !canCaptureAny) {
             return;
         }
-        BlockPos pos = LastInteraction.consumeRecent();
-        if (pos == null) {
+        chunkvault$targetPos = pos.immutable();
+    }
+
+    @Unique
+    private int[] chunkvault$bufferBtnRect(Font font) {
+        String label = Lang.s("bot.chest.buffer_btn");
+        int btnW = Math.max(58, font.width(label) + 20);
+        int btnH = 16;
+        int bx;
+        int by;
+        if (this.topPos >= btnH + 4) {
+            bx = this.leftPos + this.imageWidth - btnW;
+            by = this.topPos - btnH - 2;
+        } else {
+            bx = this.leftPos + this.imageWidth + 4;
+            by = this.topPos + 2;
+        }
+        return new int[]{bx, by, btnW, btnH};
+    }
+
+    @Inject(method = "extractRenderState", at = @At("TAIL"))
+    private void chunkvault$renderBufferButton(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick, CallbackInfo ci) {
+        if (chunkvault$bufferPos == null || chunkvault$bufferDim == null) {
             return;
         }
-        Minecraft client = Minecraft.getInstance();
-        if (client.player == null
-                || client.player.distanceToSqr(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5) > 64.0) {
+        Font font = Minecraft.getInstance().font;
+        int[] rect = chunkvault$bufferBtnRect(font);
+        int bx = rect[0];
+        int by = rect[1];
+        int btnW = rect[2];
+        int btnH = rect[3];
+        boolean hovered = mouseX >= bx && mouseX < bx + btnW && mouseY >= by && mouseY < by + btnH;
+        boolean active = BaseAreaStore.state().isBufferChest(chunkvault$bufferPos, chunkvault$bufferOtherHalf);
+
+        int border = active ? 0xFF55FF99 : (hovered ? 0xFF7B85A3 : 0xFF4F576E);
+        int bg = active
+                ? (hovered ? 0xFF28A462 : 0xFF1E844C)
+                : (hovered ? 0xFF333A4D : 0xFF212634);
+        int dot = active ? 0xFF7BFFB5 : 0xFF757E94;
+        int textColor = active ? 0xFFFFFFFF : 0xFFD0D6E4;
+
+        g.fill(bx, by, bx + btnW, by + btnH, border);
+        g.fill(bx + 1, by + 1, bx + btnW - 1, by + btnH - 1, bg);
+        int dotY = by + (btnH - 4) / 2;
+        g.fill(bx + 5, dotY, bx + 9, dotY + 4, dot);
+        String label = Lang.s("bot.chest.buffer_btn");
+        g.centeredText(font, label, bx + 12 + (btnW - 15) / 2, by + (btnH - 8) / 2, textColor);
+    }
+
+    @Inject(method = "mouseClicked", at = @At("HEAD"), cancellable = true)
+    private void chunkvault$onMouseClicked(MouseButtonEvent event, boolean isDoubleClick, CallbackInfoReturnable<Boolean> cir) {
+        if (chunkvault$bufferPos == null || chunkvault$bufferDim == null) {
             return;
         }
-        chunkvault$targetPos = pos;
+        if (event.button() != InputConstants.MOUSE_BUTTON_LEFT) {
+            return;
+        }
+        Font font = Minecraft.getInstance().font;
+        int[] rect = chunkvault$bufferBtnRect(font);
+        int bx = rect[0];
+        int by = rect[1];
+        int btnW = rect[2];
+        int btnH = rect[3];
+        if (event.x() >= bx && event.x() < bx + btnW && event.y() >= by && event.y() < by + btnH) {
+            BaseAreaStore.state().toggleBufferChest(chunkvault$bufferPos, chunkvault$bufferOtherHalf, chunkvault$bufferDim);
+            UiSound.click();
+            chunkvault$consumedBufferPress = true;
+            cir.setReturnValue(true);
+        }
+    }
+
+    @Inject(method = "mouseReleased", at = @At("HEAD"), cancellable = true)
+    private void chunkvault$onMouseReleased(MouseButtonEvent event, CallbackInfoReturnable<Boolean> cir) {
+        if (chunkvault$consumedBufferPress && event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
+            chunkvault$consumedBufferPress = false;
+            cir.setReturnValue(true);
+        }
     }
 
     @Inject(method = "removed", at = @At("HEAD"))
     private void chunkvault$onContainerClosed(CallbackInfo ci) {
+        chunkvault$consumedBufferPress = false;
         try {
             chunkvault$capture();
         } catch (Throwable t) {

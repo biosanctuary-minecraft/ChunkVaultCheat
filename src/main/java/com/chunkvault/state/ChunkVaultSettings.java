@@ -1,6 +1,7 @@
 package com.chunkvault.state;
 
 import com.chunkvault.autopilot.ElytraFlightMode;
+import com.chunkvault.autopilot.ElytraLandingMode;
 import com.chunkvault.autopilot.RouteMode;
 import com.chunkvault.autopilot.SeedStructureLocator;
 import com.chunkvault.autopilot.StructureTargetType;
@@ -11,7 +12,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.EnumSet;
+import java.util.HashSet;
+import java.util.OptionalLong;
 import java.util.Properties;
+import java.util.Set;
 
 public final class ChunkVaultSettings {
 
@@ -147,12 +151,54 @@ public final class ChunkVaultSettings {
     private volatile int autopilotEndCitySalt = SeedStructureLocator.DEFAULT_END_CITY_SALT;
     private volatile boolean autopilotShowStructuresOnMap = true;
     private volatile ElytraFlightMode autopilotElytraMode = ElytraFlightMode.ROCKETS;
+    private volatile ElytraLandingMode autopilotLandingMode = ElytraLandingMode.FAST_DIVE;
     private volatile int autopilotElytraSpeed = 24;
     private volatile boolean autopilotElytraAutoSwap = true;
     private volatile boolean autopilotBaritoneRepair = true;
     private volatile int autopilotElytraRepairPercent = 5;
     private volatile boolean autopilotAutoRestock = true;
-    private volatile boolean autopilotAutoLog = true;
+    private volatile boolean autopilotAutoLog = false;
+    private volatile boolean botAskBeforeActions = true;
+    private final Set<String> botAutoAllowTypes = new HashSet<>();
+    private volatile boolean botSeedOverrideSet = false;
+    private volatile long botSeedOverride = 0L;
+    private volatile String botWoodType = "ANY";
+    private volatile int botTargetLogs = 0;
+    private volatile int botScanRadius = 48;
+    private volatile int botMaxChopHeight = 6;
+    private volatile boolean botReplantSaplings = true;
+    private volatile boolean botCollectDrops = true;
+    private volatile boolean botDepositSaplings = false;
+    private volatile boolean botUseSeedSearch = true;
+    private volatile int botSeedSearchRadius = 4000;
+    private volatile int botBaseExcludeMargin = 32;
+    private volatile int botZoneSafetyBuffer = 3;
+    private volatile boolean botAllowBaritoneBreakOutside = false;
+    private volatile boolean botUseElytra = true;
+    private volatile int botElytraMinDist = 70;
+    private volatile int botElytraMinDurability = 40;
+    private volatile int botMinRockets = 4;
+    private volatile boolean botFetchGearFromBase = true;
+    private volatile boolean botSwapChestplateOnLand = true;
+    private volatile int botMinFreeSlots = 4;
+    private volatile int botMinAxeDurability = 25;
+    private volatile boolean botAutoSwapAxe = true;
+    private volatile int botChestClickDelay = 2;
+    private volatile boolean botAutoEat = true;
+    private volatile int botMinHunger = 14;
+    private volatile boolean botSleepAtNight = true;
+    private volatile int botSleepIntervalDays = 2;
+    private volatile String botEnemyAction = "PAUSE";
+    private volatile int botEnemyRange = 48;
+    private volatile boolean botLowHpDisconnect = true;
+    private volatile double botMinHealth = 8.0;
+    private volatile boolean botAutoScanBase = true;
+    private volatile String botSmartCleanupMode = "AUTO";
+    private volatile boolean botFetchTotems = true;
+    private volatile int botTotemTargetCount = 2;
+    private volatile boolean botAskIfNoTotems = true;
+    private volatile boolean botPauseForCombat = true;
+    private volatile double botCombatPauseRange = 4.8;
     private final EnumSet<ContainerCategory> enabledContainers = EnumSet.allOf(ContainerCategory.class);
     private final EnumSet<MinimapHudItem> enabledHudItems = defaultHudItems();
 
@@ -647,6 +693,15 @@ public final class ChunkVaultSettings {
         save();
     }
 
+    public ElytraLandingMode autopilotLandingMode() {
+        return autopilotLandingMode;
+    }
+
+    public void setAutopilotLandingMode(ElytraLandingMode mode) {
+        this.autopilotLandingMode = mode == null ? ElytraLandingMode.FAST_DIVE : mode;
+        save();
+    }
+
     public int autopilotElytraSpeed() {
         return autopilotElytraSpeed;
     }
@@ -703,6 +758,399 @@ public final class ChunkVaultSettings {
 
     public void setAutopilotAutoLog(boolean value) {
         this.autopilotAutoLog = value;
+        save();
+    }
+
+    // --- FarmBot / Base Bot settings ---
+
+    public boolean botAskBeforeActions() {
+        return botAskBeforeActions;
+    }
+
+    public void setBotAskBeforeActions(boolean value) {
+        this.botAskBeforeActions = value;
+        save();
+    }
+
+    public synchronized boolean isBotActionAutoAllowed(String actionId) {
+        return actionId != null && botAutoAllowTypes.contains(actionId);
+    }
+
+    public synchronized void setBotActionAutoAllowed(String actionId, boolean allowed) {
+        if (actionId == null) return;
+        if (allowed) botAutoAllowTypes.add(actionId);
+        else botAutoAllowTypes.remove(actionId);
+        save();
+    }
+
+    public synchronized void resetAllBotAutoAllows() {
+        if (!botAutoAllowTypes.isEmpty()) {
+            botAutoAllowTypes.clear();
+            save();
+        }
+    }
+
+    public boolean botSeedOverrideSet() {
+        return botSeedOverrideSet;
+    }
+
+    public long botSeedOverride() {
+        return botSeedOverride;
+    }
+
+    public void setBotSeedOverride(long seed) {
+        this.botSeedOverride = seed;
+        this.botSeedOverrideSet = true;
+        save();
+    }
+
+    public void clearBotSeedOverride() {
+        this.botSeedOverrideSet = false;
+        this.botSeedOverride = 0L;
+        save();
+    }
+
+    public OptionalLong effectiveBotSeed() {
+        if (botSeedOverrideSet) return OptionalLong.of(botSeedOverride);
+        if (autopilotStructureSeedSet) return OptionalLong.of(autopilotStructureSeed);
+        if (useSeed) return OptionalLong.of(seed);
+        return OptionalLong.empty();
+    }
+
+    public String botWoodType() {
+        return botWoodType;
+    }
+
+    public void setBotWoodType(String woodType) {
+        this.botWoodType = woodType == null || woodType.isBlank() ? "ANY" : woodType;
+        save();
+    }
+
+    public int botTargetLogs() {
+        return botTargetLogs;
+    }
+
+    public void setBotTargetLogs(int targetLogs) {
+        this.botTargetLogs = Math.max(0, targetLogs);
+        save();
+    }
+
+    public int botScanRadius() {
+        return botScanRadius;
+    }
+
+    public void setBotScanRadius(int radius) {
+        this.botScanRadius = Math.max(16, Math.min(96, radius));
+        save();
+    }
+
+    public int botMaxChopHeight() {
+        return botMaxChopHeight;
+    }
+
+    public void setBotMaxChopHeight(int height) {
+        this.botMaxChopHeight = Math.max(3, Math.min(16, height));
+        save();
+    }
+
+    public boolean botReplantSaplings() {
+        return botReplantSaplings;
+    }
+
+    public void setBotReplantSaplings(boolean value) {
+        this.botReplantSaplings = value;
+        save();
+    }
+
+    public boolean botCollectDrops() {
+        return botCollectDrops;
+    }
+
+    public void setBotCollectDrops(boolean value) {
+        this.botCollectDrops = value;
+        save();
+    }
+
+    public boolean botDepositSaplings() {
+        return botDepositSaplings;
+    }
+
+    public void setBotDepositSaplings(boolean value) {
+        this.botDepositSaplings = value;
+        save();
+    }
+
+    public boolean botUseSeedSearch() {
+        return botUseSeedSearch;
+    }
+
+    public void setBotUseSeedSearch(boolean value) {
+        this.botUseSeedSearch = value;
+        save();
+    }
+
+    public int botSeedSearchRadius() {
+        return botSeedSearchRadius;
+    }
+
+    public void setBotSeedSearchRadius(int radius) {
+        this.botSeedSearchRadius = Math.max(256, Math.min(20000, radius));
+        save();
+    }
+
+    public int botBaseExcludeMargin() {
+        return botBaseExcludeMargin;
+    }
+
+    public void setBotBaseExcludeMargin(int margin) {
+        this.botBaseExcludeMargin = Math.max(0, Math.min(256, margin));
+        save();
+    }
+
+    public int botZoneSafetyBuffer() {
+        return botZoneSafetyBuffer;
+    }
+
+    public void setBotZoneSafetyBuffer(int buffer) {
+        this.botZoneSafetyBuffer = Math.max(0, Math.min(32, buffer));
+        save();
+    }
+
+    public boolean botAllowBaritoneBreakOutside() {
+        return botAllowBaritoneBreakOutside;
+    }
+
+    public void setBotAllowBaritoneBreakOutside(boolean value) {
+        this.botAllowBaritoneBreakOutside = value;
+        save();
+    }
+
+    public boolean botUseElytra() {
+        return botUseElytra;
+    }
+
+    public void setBotUseElytra(boolean value) {
+        this.botUseElytra = value;
+        save();
+    }
+
+    public int botElytraMinDist() {
+        return botElytraMinDist;
+    }
+
+    public void setBotElytraMinDist(int dist) {
+        this.botElytraMinDist = Math.max(32, Math.min(2000, dist));
+        save();
+    }
+
+    public int botElytraMinDurability() {
+        return botElytraMinDurability;
+    }
+
+    public void setBotElytraMinDurability(int dur) {
+        this.botElytraMinDurability = Math.max(10, Math.min(400, dur));
+        save();
+    }
+
+    public int botMinRockets() {
+        return botMinRockets;
+    }
+
+    public void setBotMinRockets(int count) {
+        this.botMinRockets = Math.max(1, Math.min(64, count));
+        save();
+    }
+
+    public boolean botFetchGearFromBase() {
+        return botFetchGearFromBase;
+    }
+
+    public void setBotFetchGearFromBase(boolean value) {
+        this.botFetchGearFromBase = value;
+        save();
+    }
+
+    public boolean botSwapChestplateOnLand() {
+        return botSwapChestplateOnLand;
+    }
+
+    public void setBotSwapChestplateOnLand(boolean value) {
+        this.botSwapChestplateOnLand = value;
+        save();
+    }
+
+    public int botMinFreeSlots() {
+        return botMinFreeSlots;
+    }
+
+    public void setBotMinFreeSlots(int slots) {
+        this.botMinFreeSlots = Math.max(1, Math.min(20, slots));
+        save();
+    }
+
+    public int botMinAxeDurability() {
+        return botMinAxeDurability;
+    }
+
+    public void setBotMinAxeDurability(int dur) {
+        this.botMinAxeDurability = Math.max(5, Math.min(200, dur));
+        save();
+    }
+
+    public boolean botAutoSwapAxe() {
+        return botAutoSwapAxe;
+    }
+
+    public void setBotAutoSwapAxe(boolean value) {
+        this.botAutoSwapAxe = value;
+        save();
+    }
+
+    public int botChestClickDelay() {
+        return botChestClickDelay;
+    }
+
+    public void setBotChestClickDelay(int delay) {
+        this.botChestClickDelay = Math.max(1, Math.min(10, delay));
+        save();
+    }
+
+    public boolean botAutoEat() {
+        return botAutoEat;
+    }
+
+    public void setBotAutoEat(boolean value) {
+        this.botAutoEat = value;
+        save();
+    }
+
+    public int botMinHunger() {
+        return botMinHunger;
+    }
+
+    public void setBotMinHunger(int hunger) {
+        this.botMinHunger = Math.max(2, Math.min(19, hunger));
+        save();
+    }
+
+    public boolean botSleepAtNight() {
+        return botSleepAtNight;
+    }
+
+    public void setBotSleepAtNight(boolean value) {
+        this.botSleepAtNight = value;
+        save();
+    }
+
+    public int botSleepIntervalDays() {
+        return botSleepIntervalDays;
+    }
+
+    public void setBotSleepIntervalDays(int days) {
+        this.botSleepIntervalDays = Math.max(1, Math.min(3, days));
+        save();
+    }
+
+    public String botEnemyAction() {
+        return botEnemyAction;
+    }
+
+    public void setBotEnemyAction(String action) {
+        this.botEnemyAction = ("OFF".equals(action) || "DISCONNECT".equals(action)) ? action : "PAUSE";
+        save();
+    }
+
+    public int botEnemyRange() {
+        return botEnemyRange;
+    }
+
+    public void setBotEnemyRange(int range) {
+        this.botEnemyRange = Math.max(8, Math.min(128, range));
+        save();
+    }
+
+    public boolean botLowHpDisconnect() {
+        return botLowHpDisconnect;
+    }
+
+    public void setBotLowHpDisconnect(boolean value) {
+        this.botLowHpDisconnect = value;
+        save();
+    }
+
+    public double botMinHealth() {
+        return botMinHealth;
+    }
+
+    public void setBotMinHealth(double hp) {
+        this.botMinHealth = Math.max(1.0, Math.min(19.0, hp));
+        save();
+    }
+
+    public boolean botAutoScanBase() {
+        return botAutoScanBase;
+    }
+
+    public void setBotAutoScanBase(boolean value) {
+        this.botAutoScanBase = value;
+        save();
+    }
+
+    public String botSmartCleanupMode() {
+        return botSmartCleanupMode;
+    }
+
+    public void setBotSmartCleanupMode(String mode) {
+        if ("BASE_CHEST".equals(mode) || "SHULKER".equals(mode) || "OFF".equals(mode)) {
+            this.botSmartCleanupMode = mode;
+        } else {
+            this.botSmartCleanupMode = "AUTO";
+        }
+        save();
+    }
+
+    public boolean botFetchTotems() {
+        return botFetchTotems;
+    }
+
+    public void setBotFetchTotems(boolean value) {
+        this.botFetchTotems = value;
+        save();
+    }
+
+    public int botTotemTargetCount() {
+        return botTotemTargetCount;
+    }
+
+    public void setBotTotemTargetCount(int count) {
+        this.botTotemTargetCount = Math.max(0, Math.min(6, count));
+        save();
+    }
+
+    public boolean botAskIfNoTotems() {
+        return botAskIfNoTotems;
+    }
+
+    public void setBotAskIfNoTotems(boolean value) {
+        this.botAskIfNoTotems = value;
+        save();
+    }
+
+    public boolean botPauseForCombat() {
+        return botPauseForCombat;
+    }
+
+    public void setBotPauseForCombat(boolean value) {
+        this.botPauseForCombat = value;
+        save();
+    }
+
+    public double botCombatPauseRange() {
+        return botCombatPauseRange;
+    }
+
+    public void setBotCombatPauseRange(double range) {
+        this.botCombatPauseRange = Math.max(3.0, Math.min(8.0, Math.round(range * 10.0) / 10.0));
         save();
     }
 
@@ -811,13 +1259,64 @@ public final class ChunkVaultSettings {
             autopilotEndCitySalt = Integer.parseInt(p.getProperty("autopilotEndCitySalt", Integer.toString(SeedStructureLocator.DEFAULT_END_CITY_SALT)));
             autopilotShowStructuresOnMap = Boolean.parseBoolean(p.getProperty("autopilotShowStructuresOnMap", "true"));
             autopilotElytraMode = ElytraFlightMode.byId(p.getProperty("autopilotElytraMode", "rockets"));
+            autopilotLandingMode = ElytraLandingMode.byId(p.getProperty("autopilotLandingMode", "fast_dive"));
             int rawElytraSpd = Integer.parseInt(p.getProperty("autopilotElytraSpeed", "24"));
             autopilotElytraSpeed = rawElytraSpd <= 18 ? 18 : (rawElytraSpd >= 29 ? 29 : 24);
             autopilotElytraAutoSwap = Boolean.parseBoolean(p.getProperty("autopilotElytraAutoSwap", "true"));
             autopilotBaritoneRepair = Boolean.parseBoolean(p.getProperty("autopilotBaritoneRepair", "true"));
             autopilotElytraRepairPercent = Math.max(3, Math.min(20, Integer.parseInt(p.getProperty("autopilotElytraRepairPercent", "5"))));
             autopilotAutoRestock = Boolean.parseBoolean(p.getProperty("autopilotAutoRestock", "true"));
-            autopilotAutoLog = Boolean.parseBoolean(p.getProperty("autopilotAutoLog", "true"));
+            autopilotAutoLog = Boolean.parseBoolean(p.getProperty("autopilotAutoLog", "false"));
+            botAskBeforeActions = Boolean.parseBoolean(p.getProperty("botAskBeforeActions", "true"));
+            botAutoAllowTypes.clear();
+            String allowRaw = p.getProperty("botAutoAllowTypes", "");
+            if (!allowRaw.isBlank()) {
+                for (String token : allowRaw.split(",")) {
+                    String t = token.trim();
+                    if (!t.isEmpty()) botAutoAllowTypes.add(t);
+                }
+            }
+            botSeedOverrideSet = Boolean.parseBoolean(p.getProperty("botSeedOverrideSet", "false"));
+            botSeedOverride = Long.parseLong(p.getProperty("botSeedOverride", "0"));
+            botWoodType = p.getProperty("botWoodType", "ANY");
+            botTargetLogs = Math.max(0, Integer.parseInt(p.getProperty("botTargetLogs", "0")));
+            botScanRadius = Math.max(16, Math.min(96, Integer.parseInt(p.getProperty("botScanRadius", "48"))));
+            botMaxChopHeight = Math.max(3, Math.min(16, Integer.parseInt(p.getProperty("botMaxChopHeight", "6"))));
+            botReplantSaplings = Boolean.parseBoolean(p.getProperty("botReplantSaplings", "true"));
+            botCollectDrops = Boolean.parseBoolean(p.getProperty("botCollectDrops", "true"));
+            botDepositSaplings = Boolean.parseBoolean(p.getProperty("botDepositSaplings", "false"));
+            botUseSeedSearch = Boolean.parseBoolean(p.getProperty("botUseSeedSearch", "true"));
+            botSeedSearchRadius = Math.max(256, Math.min(20000, Integer.parseInt(p.getProperty("botSeedSearchRadius", "4000"))));
+            botBaseExcludeMargin = Math.max(0, Math.min(256, Integer.parseInt(p.getProperty("botBaseExcludeMargin", "32"))));
+            botZoneSafetyBuffer = Math.max(0, Math.min(32, Integer.parseInt(p.getProperty("botZoneSafetyBuffer", "3"))));
+            botAllowBaritoneBreakOutside = Boolean.parseBoolean(p.getProperty("botAllowBaritoneBreakOutside", "false"));
+            botUseElytra = Boolean.parseBoolean(p.getProperty("botUseElytra", "true"));
+            botElytraMinDist = Math.max(32, Math.min(2000, Integer.parseInt(p.getProperty("botElytraMinDist", "70"))));
+            botElytraMinDurability = Math.max(10, Math.min(400, Integer.parseInt(p.getProperty("botElytraMinDurability", "40"))));
+            botMinRockets = Math.max(1, Math.min(64, Integer.parseInt(p.getProperty("botMinRockets", "4"))));
+            botFetchGearFromBase = Boolean.parseBoolean(p.getProperty("botFetchGearFromBase", "true"));
+            botSwapChestplateOnLand = Boolean.parseBoolean(p.getProperty("botSwapChestplateOnLand", "true"));
+            botMinFreeSlots = Math.max(1, Math.min(20, Integer.parseInt(p.getProperty("botMinFreeSlots", "4"))));
+            botMinAxeDurability = Math.max(5, Math.min(200, Integer.parseInt(p.getProperty("botMinAxeDurability", "25"))));
+            botAutoSwapAxe = Boolean.parseBoolean(p.getProperty("botAutoSwapAxe", "true"));
+            botChestClickDelay = Math.max(1, Math.min(10, Integer.parseInt(p.getProperty("botChestClickDelay", "2"))));
+            botAutoEat = Boolean.parseBoolean(p.getProperty("botAutoEat", "true"));
+            botMinHunger = Math.max(2, Math.min(19, Integer.parseInt(p.getProperty("botMinHunger", "14"))));
+            botSleepAtNight = Boolean.parseBoolean(p.getProperty("botSleepAtNight", "true"));
+            botSleepIntervalDays = Math.max(1, Math.min(3, Integer.parseInt(p.getProperty("botSleepIntervalDays", "2"))));
+            String ea = p.getProperty("botEnemyAction", "PAUSE");
+            botEnemyAction = ("OFF".equals(ea) || "DISCONNECT".equals(ea)) ? ea : "PAUSE";
+            botEnemyRange = Math.max(8, Math.min(128, Integer.parseInt(p.getProperty("botEnemyRange", "48"))));
+            botLowHpDisconnect = Boolean.parseBoolean(p.getProperty("botLowHpDisconnect", "true"));
+            botMinHealth = Math.max(1.0, Math.min(19.0, Double.parseDouble(p.getProperty("botMinHealth", "8.0"))));
+            botAutoScanBase = Boolean.parseBoolean(p.getProperty("botAutoScanBase", "true"));
+            String scm = p.getProperty("botSmartCleanupMode", "AUTO");
+            botSmartCleanupMode = ("BASE_CHEST".equals(scm) || "SHULKER".equals(scm) || "OFF".equals(scm)) ? scm : "AUTO";
+            botFetchTotems = Boolean.parseBoolean(p.getProperty("botFetchTotems", "true"));
+            botTotemTargetCount = Math.max(0, Math.min(6, Integer.parseInt(p.getProperty("botTotemTargetCount", "2"))));
+            botAskIfNoTotems = Boolean.parseBoolean(p.getProperty("botAskIfNoTotems", "true"));
+            botPauseForCombat = Boolean.parseBoolean(p.getProperty("botPauseForCombat", "true"));
+            botCombatPauseRange = Math.max(3.0, Math.min(8.0, Double.parseDouble(p.getProperty("botCombatPauseRange", "4.8"))));
             enabledContainers.clear();
             for (ContainerCategory c : ContainerCategory.values()) {
                 if (Boolean.parseBoolean(p.getProperty("container." + c.key(), "true"))) {
@@ -879,12 +1378,56 @@ public final class ChunkVaultSettings {
         p.setProperty("autopilotEndCitySalt", Integer.toString(autopilotEndCitySalt));
         p.setProperty("autopilotShowStructuresOnMap", Boolean.toString(autopilotShowStructuresOnMap));
         p.setProperty("autopilotElytraMode", autopilotElytraMode.id());
+        p.setProperty("autopilotLandingMode", autopilotLandingMode.id());
         p.setProperty("autopilotElytraSpeed", Integer.toString(autopilotElytraSpeed));
         p.setProperty("autopilotElytraAutoSwap", Boolean.toString(autopilotElytraAutoSwap));
         p.setProperty("autopilotBaritoneRepair", Boolean.toString(autopilotBaritoneRepair));
         p.setProperty("autopilotElytraRepairPercent", Integer.toString(autopilotElytraRepairPercent));
         p.setProperty("autopilotAutoRestock", Boolean.toString(autopilotAutoRestock));
         p.setProperty("autopilotAutoLog", Boolean.toString(autopilotAutoLog));
+        p.setProperty("botAskBeforeActions", Boolean.toString(botAskBeforeActions));
+        synchronized (this) {
+            p.setProperty("botAutoAllowTypes", String.join(",", botAutoAllowTypes));
+        }
+        p.setProperty("botSeedOverrideSet", Boolean.toString(botSeedOverrideSet));
+        p.setProperty("botSeedOverride", Long.toString(botSeedOverride));
+        p.setProperty("botWoodType", botWoodType);
+        p.setProperty("botTargetLogs", Integer.toString(botTargetLogs));
+        p.setProperty("botScanRadius", Integer.toString(botScanRadius));
+        p.setProperty("botMaxChopHeight", Integer.toString(botMaxChopHeight));
+        p.setProperty("botReplantSaplings", Boolean.toString(botReplantSaplings));
+        p.setProperty("botCollectDrops", Boolean.toString(botCollectDrops));
+        p.setProperty("botDepositSaplings", Boolean.toString(botDepositSaplings));
+        p.setProperty("botUseSeedSearch", Boolean.toString(botUseSeedSearch));
+        p.setProperty("botSeedSearchRadius", Integer.toString(botSeedSearchRadius));
+        p.setProperty("botBaseExcludeMargin", Integer.toString(botBaseExcludeMargin));
+        p.setProperty("botZoneSafetyBuffer", Integer.toString(botZoneSafetyBuffer));
+        p.setProperty("botAllowBaritoneBreakOutside", Boolean.toString(botAllowBaritoneBreakOutside));
+        p.setProperty("botUseElytra", Boolean.toString(botUseElytra));
+        p.setProperty("botElytraMinDist", Integer.toString(botElytraMinDist));
+        p.setProperty("botElytraMinDurability", Integer.toString(botElytraMinDurability));
+        p.setProperty("botMinRockets", Integer.toString(botMinRockets));
+        p.setProperty("botFetchGearFromBase", Boolean.toString(botFetchGearFromBase));
+        p.setProperty("botSwapChestplateOnLand", Boolean.toString(botSwapChestplateOnLand));
+        p.setProperty("botMinFreeSlots", Integer.toString(botMinFreeSlots));
+        p.setProperty("botMinAxeDurability", Integer.toString(botMinAxeDurability));
+        p.setProperty("botAutoSwapAxe", Boolean.toString(botAutoSwapAxe));
+        p.setProperty("botChestClickDelay", Integer.toString(botChestClickDelay));
+        p.setProperty("botAutoEat", Boolean.toString(botAutoEat));
+        p.setProperty("botMinHunger", Integer.toString(botMinHunger));
+        p.setProperty("botSleepAtNight", Boolean.toString(botSleepAtNight));
+        p.setProperty("botSleepIntervalDays", Integer.toString(botSleepIntervalDays));
+        p.setProperty("botEnemyAction", botEnemyAction);
+        p.setProperty("botEnemyRange", Integer.toString(botEnemyRange));
+        p.setProperty("botLowHpDisconnect", Boolean.toString(botLowHpDisconnect));
+        p.setProperty("botMinHealth", Double.toString(botMinHealth));
+        p.setProperty("botAutoScanBase", Boolean.toString(botAutoScanBase));
+        p.setProperty("botSmartCleanupMode", botSmartCleanupMode);
+        p.setProperty("botFetchTotems", Boolean.toString(botFetchTotems));
+        p.setProperty("botTotemTargetCount", Integer.toString(botTotemTargetCount));
+        p.setProperty("botAskIfNoTotems", Boolean.toString(botAskIfNoTotems));
+        p.setProperty("botPauseForCombat", Boolean.toString(botPauseForCombat));
+        p.setProperty("botCombatPauseRange", Double.toString(botCombatPauseRange));
         for (ContainerCategory c : ContainerCategory.values()) {
             p.setProperty("container." + c.key(), Boolean.toString(enabledContainers.contains(c)));
         }

@@ -14,9 +14,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
-import java.util.HashMap;
-import java.util.Map;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.zip.CRC32;
@@ -50,7 +50,6 @@ public final class MapPngExporter {
 
         String projectName = ProjectMap.name();
         Path projectDir = ProjectMap.root().resolve(projectName);
-        Map<Long, MapCache.ChunkColors> snapshot = new HashMap<>(ProjectMap.forDimension(dimensionId));
         boolean useArea = AreaPlan.isActive() && dimensionId.equals(AreaPlan.dimension());
         int areaMinCx = AreaPlan.minCx();
         int areaMaxCx = AreaPlan.maxCx();
@@ -63,33 +62,17 @@ public final class MapPngExporter {
 
         Thread t = new Thread(() -> {
             try {
-                if (snapshot.isEmpty()) {
+                int[] bounds = useArea
+                        ? new int[]{areaMinCx, areaMaxCx, areaMinCz, areaMaxCz}
+                        : ProjectMap.getBounds(dimensionId);
+                if (bounds == null || ProjectMap.chunkCount(dimensionId) == 0) {
                     notifyUser(onStatus, Lang.s("export.empty"), false);
                     return;
                 }
-                int minCx;
-                int maxCx;
-                int minCz;
-                int maxCz;
-                if (useArea) {
-                    minCx = areaMinCx;
-                    maxCx = areaMaxCx;
-                    minCz = areaMinCz;
-                    maxCz = areaMaxCz;
-                } else {
-                    minCx = Integer.MAX_VALUE;
-                    maxCx = Integer.MIN_VALUE;
-                    minCz = Integer.MAX_VALUE;
-                    maxCz = Integer.MIN_VALUE;
-                    for (long key : snapshot.keySet()) {
-                        int cx = MapCache.keyX(key);
-                        int cz = MapCache.keyZ(key);
-                        if (cx < minCx) minCx = cx;
-                        if (cx > maxCx) maxCx = cx;
-                        if (cz < minCz) minCz = cz;
-                        if (cz > maxCz) maxCz = cz;
-                    }
-                }
+                int minCx = bounds[0];
+                int maxCx = bounds[1];
+                int minCz = bounds[2];
+                int maxCz = bounds[3];
 
                 long chunksW = (long) maxCx - minCx + 1L;
                 long chunksH = (long) maxCz - minCz + 1L;
@@ -114,25 +97,54 @@ public final class MapPngExporter {
                     rgb[i + 2] = 15;
                 }
 
-                for (var entry : snapshot.entrySet()) {
-                    long key = entry.getKey();
-                    int cx = MapCache.keyX(key);
-                    int cz = MapCache.keyZ(key);
-                    if (cx < minCx || cx > maxCx || cz < minCz || cz > maxCz) {
+                int rMinX = minCx >> 4;
+                int rMaxX = maxCx >> 4;
+                int rMinZ = minCz >> 4;
+                int rMaxZ = maxCz >> 4;
+                List<Long> regionList = new ArrayList<>(ProjectMap.regionKeys(dimensionId));
+                int factor = ppc > 1 ? (16 / ppc) : 16;
+
+                for (long rKey : regionList) {
+                    int rx = MapCache.keyX(rKey);
+                    int rz = MapCache.keyZ(rKey);
+                    if (rx < rMinX || rx > rMaxX || rz < rMinZ || rz > rMaxZ) {
                         continue;
                     }
-                    int gx = (cx - minCx) / stepChunks;
-                    int gz = (cz - minCz) / stepChunks;
-                    int baseX = gx * ppc;
-                    int baseY = gz * ppc;
-                    MapCache.ChunkColors c = entry.getValue();
-                    if (ppc == 1) {
-                        putPixel(rgb, width, height, baseX, baseY, c.avg);
-                    } else {
-                        int[] src = ppc == 16 ? c.px : (ppc == 8 ? c.l8 : (ppc == 4 ? c.l4 : c.l2));
-                        for (int py = 0; py < ppc; py++) {
-                            for (int px = 0; px < ppc; px++) {
-                                putPixel(rgb, width, height, baseX + px, baseY + py, src[py * ppc + px]);
+                    int[][] chunks = ProjectMap.readRegionForExport(dimensionId, rx, rz);
+                    if (chunks == null) {
+                        continue;
+                    }
+                    int baseCx = rx << 4;
+                    int baseCz = rz << 4;
+                    for (int i = 0; i < 256; i++) {
+                        int[] px = chunks[i];
+                        if (px == null) {
+                            continue;
+                        }
+                        int cx = baseCx + (i & 15);
+                        int cz = baseCz + (i >>> 4);
+                        if (cx < minCx || cx > maxCx || cz < minCz || cz > maxCz) {
+                            continue;
+                        }
+                        int gx = (cx - minCx) / stepChunks;
+                        int gz = (cz - minCz) / stepChunks;
+                        int baseX = gx * ppc;
+                        int baseY = gz * ppc;
+                        if (ppc == 1) {
+                            putPixel(rgb, width, height, baseX, baseY, MapCache.averageColor(px));
+                        } else if (ppc == 16) {
+                            for (int py = 0; py < 16; py++) {
+                                int row = py << 4;
+                                for (int lx = 0; lx < 16; lx++) {
+                                    putPixel(rgb, width, height, baseX + lx, baseY + py, px[row + lx]);
+                                }
+                            }
+                        } else {
+                            for (int py = 0; py < ppc; py++) {
+                                for (int lx = 0; lx < ppc; lx++) {
+                                    putPixel(rgb, width, height, baseX + lx, baseY + py,
+                                            MapCache.downsampleBlock(px, lx, py, factor));
+                                }
                             }
                         }
                     }

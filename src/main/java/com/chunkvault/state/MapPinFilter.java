@@ -59,7 +59,7 @@ public final class MapPinFilter {
     });
 
     private static boolean showOpened = true;
-    private static boolean hideNatural = false;
+    private static boolean hideNatural = true;
     private static boolean onlyPlayer = false;
     private static boolean chests = true;
     private static boolean barrels = true;
@@ -500,7 +500,7 @@ public final class MapPinFilter {
                 p.load(in);
             }
             showOpened = Boolean.parseBoolean(p.getProperty("showOpened", "true"));
-            hideNatural = Boolean.parseBoolean(p.getProperty("hideNatural", "false"));
+            hideNatural = Boolean.parseBoolean(p.getProperty("hideNatural", "true"));
             onlyPlayer = Boolean.parseBoolean(p.getProperty("onlyPlayer", "false"));
             chests = Boolean.parseBoolean(p.getProperty("chests", "true"));
             barrels = Boolean.parseBoolean(p.getProperty("barrels", "true"));

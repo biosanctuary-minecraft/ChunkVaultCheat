@@ -27,6 +27,11 @@ import java.util.Locale;
 public final class AreaHudOverlay {
 
     private static final String[] ARROWS = {"↑", "↗", "→", "↘", "↓", "↙", "←", "↖"};
+    private static volatile int lastRenderedBottomY;
+
+    public static int lastBottomY() {
+        return lastRenderedBottomY;
+    }
 
     private AreaHudOverlay() {}
 
@@ -41,9 +46,18 @@ public final class AreaHudOverlay {
     private static void extract(GuiGraphicsExtractor g, DeltaTracker deltaTracker) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null || mc.gui.hud.isHidden()) {
+            lastRenderedBottomY = 0;
             return;
         }
-        if (!ProjectMap.isOpen() || !AreaPlan.isActive() || !AreaPlan.isHudVisible()) {
+        ElytraAutopilot elytra = ElytraAutopilot.get();
+        boolean gotoActive = elytra.isGotoMode() && elytra.isActive();
+        boolean areaVisible = ProjectMap.isOpen() && AreaPlan.isActive() && AreaPlan.isHudVisible();
+        if (!areaVisible) {
+            if (gotoActive) {
+                renderGotoOnlyHud(g, mc, elytra);
+            } else {
+                lastRenderedBottomY = 0;
+            }
             return;
         }
 
@@ -64,7 +78,6 @@ public final class AreaHudOverlay {
         ChunkVaultSettings settings = ChunkVaultSettings.get();
         GhastAutopilot auto = GhastAutopilot.get();
         GhastAutopilot.State st = auto.state();
-        ElytraAutopilot elytra = ElytraAutopilot.get();
         ElytraAutopilot.State est = elytra.state();
         RoutePlanner planner = RoutePlanner.get();
         boolean structMode = settings.autopilotRouteMode() == RouteMode.STRUCTURES
@@ -171,20 +184,45 @@ public final class AreaHudOverlay {
             } else if (est == ElytraAutopilot.State.REPAIR_MINING) {
                 sb.append("ELYTRA: MENDING (BARITONE)");
                 autoColor = 0xFFFFD070;
+            } else if (est == ElytraAutopilot.State.REPAIR_XP) {
+                if (elytra.isXpRepairPausedForCombat()) {
+                    sb.append("ELYTRA: XP REPAIR (KILLAURA)");
+                    autoColor = 0xFFFF9050;
+                } else {
+                    sb.append("ELYTRA: XP REPAIR");
+                    autoColor = 0xFF55FFAA;
+                }
             } else if (est == ElytraAutopilot.State.REPAIR_SURFACE) {
                 sb.append("ELYTRA: SURFACING…");
                 autoColor = 0xFF38D8FF;
-            } else if (est == ElytraAutopilot.State.REPAIR_TAKEOFF) {
-                sb.append("ELYTRA: TAKEOFF…");
-                autoColor = 0xFF70FF90;
+            } else if (est == ElytraAutopilot.State.REPAIR_TAKEOFF || elytra.isVerticalTakeoff()) {
+                if (elytra.isVerticalTakeoff()) {
+                    sb.append("ELYTRA: VERTICAL TAKEOFF…");
+                    autoColor = 0xFF38D8FF;
+                } else {
+                    sb.append("ELYTRA: TAKEOFF…");
+                    autoColor = 0xFF70FF90;
+                }
             } else if (est == ElytraAutopilot.State.ORBIT_WAIT) {
-                sb.append(planner.isWaitingForStructures() ? "ELYTRA: SCANNING…" : "ELYTRA: ORBIT…");
+                if (elytra.isGotoMode() && elytra.gotoTarget() != null) {
+                    BlockPos gt = elytra.gotoTarget();
+                    sb.append("ELYTRA GOTO: X:").append(gt.getX()).append(" Z:").append(gt.getZ()).append(" (ORBIT)");
+                } else {
+                    sb.append(planner.isWaitingForStructures() ? "ELYTRA: SCANNING…" : "ELYTRA: ORBIT…");
+                }
                 autoColor = 0xFFFFD070;
             } else {
-                String modeName = RoutePlanner.get().activePhase().name();
-                int targetY = ChunkVaultSettings.get().autopilotTargetY(curDim);
-                sb.append("ELYTRA: ").append(modeName).append(" • Y:").append(targetY);
-                autoColor = est == ElytraAutopilot.State.AVOIDING ? 0xFFFFD070 : 0xFF70FF90;
+                int targetY = elytra.effectiveTargetY(curDim);
+                if (elytra.isGotoMode() && elytra.gotoTarget() != null) {
+                    BlockPos gt = elytra.gotoTarget();
+                    double gDist = Math.hypot(gt.getX() + 0.5 - mc.player.getX(), gt.getZ() + 0.5 - mc.player.getZ());
+                    sb.append("ELYTRA GOTO: X:").append(gt.getX()).append(" Z:").append(gt.getZ())
+                            .append(" (").append(formatDist(gDist)).append(") • Y:").append(targetY);
+                } else {
+                    String modeName = RoutePlanner.get().activePhase().name();
+                    sb.append("ELYTRA: ").append(modeName).append(" • Y:").append(targetY);
+                }
+                autoColor = 0xFFFFD070;
             }
             int elytraPct = ElytraAutopilot.elytraDurabilityPercent(mc.player);
             if (elytraPct >= 0) {
@@ -244,6 +282,7 @@ public final class AreaHudOverlay {
         int y0 = 8;
         int x1 = x0 + cardW;
         int y1 = y0 + cardH;
+        lastRenderedBottomY = y1;
 
         g.fill(x0 - 1, y0 - 1, x1 + 1, y1 + 1, 0xFF3A3A48);
         g.fill(x0, y0, x1, y1, 0xD814161C);
@@ -280,6 +319,95 @@ public final class AreaHudOverlay {
         if (!autoLine.isEmpty()) {
             g.text(font, autoLine, x0 + 8, nextY, autoColor, true);
         }
+    }
+
+    private static void renderGotoOnlyHud(GuiGraphicsExtractor g, Minecraft mc, ElytraAutopilot elytra) {
+        BlockPos target = elytra.gotoTarget();
+        if (target == null) {
+            return;
+        }
+        Font font = mc.font;
+        String curDim = mc.level.dimension().identifier().toString();
+        int targetY = elytra.effectiveTargetY(curDim);
+        boolean recording = RecordingState.get().isActive();
+        String title = Lang.s(elytra.isGotoLandOnArrival() ? "hud.goto_title_land" : "hud.goto_title");
+        String recBadge = recording ? "● REC" : "";
+
+        double dx = target.getX() + 0.5 - mc.player.getX();
+        double dz = target.getZ() + 0.5 - mc.player.getZ();
+        double dist = Math.hypot(dx, dz);
+        String arrow = relativeArrow(dx, dz, mc.player.getYRot());
+        String navLine = arrow + " " + formatDist(dist) + "  (X: " + target.getX() + ", Z: " + target.getZ() + ")";
+
+        double spd = elytra.smoothedSpeedBps();
+        long etaSec = (spd >= 0.3 && dist > 1.0) ? Math.round(dist / spd) : -1L;
+        String etaText = dist <= 1.0 ? Lang.s("hud.eta_s", 0) : AreaEtaTracker.formatEta(etaSec);
+        String speedText = String.format(Locale.ROOT, "%.1f", spd);
+        String etaLine = Lang.s("hud.area_eta", etaText, speedText) + " • Y:" + targetY;
+        if (etaSec > 0L) {
+            long estRockets = Math.max(1L, Math.round(etaSec * elytra.estimatedRocketsPerSecond()));
+            etaLine += " • 🚀 " + ElytraAutopilot.formatRocketEstimate(estRockets);
+        }
+
+        ElytraAutopilot.State est = elytra.state();
+        StringBuilder sb = new StringBuilder();
+        int statusColor = 0xFF70FF90;
+        if (est == ElytraAutopilot.State.EMERGENCY_LAND) {
+            sb.append("ELYTRA: LANDING…");
+            statusColor = 0xFFFF6060;
+        } else if (est == ElytraAutopilot.State.REPAIR_LANDING) {
+            sb.append("ELYTRA: DIVE TO REPAIR…");
+            statusColor = 0xFFFFD070;
+        } else if (est == ElytraAutopilot.State.REPAIR_MINING) {
+            sb.append("ELYTRA: MENDING (BARITONE)");
+            statusColor = 0xFFFFD070;
+        } else if (est == ElytraAutopilot.State.REPAIR_XP) {
+            sb.append(elytra.isXpRepairPausedForCombat() ? "ELYTRA: XP REPAIR (KILLAURA)" : "ELYTRA: XP REPAIR");
+            statusColor = elytra.isXpRepairPausedForCombat() ? 0xFFFF9050 : 0xFF55FFAA;
+        } else if (est == ElytraAutopilot.State.RESTOCK_LANDING || est == ElytraAutopilot.State.RESTOCK_WORK) {
+            sb.append("ELYTRA: RESTOCK…");
+            statusColor = 0xFFFFD070;
+        } else if (est == ElytraAutopilot.State.REPAIR_TAKEOFF || elytra.isVerticalTakeoff()) {
+            sb.append(elytra.isVerticalTakeoff() ? "ELYTRA: VERTICAL TAKEOFF…" : "ELYTRA: TAKEOFF…");
+            statusColor = elytra.isVerticalTakeoff() ? 0xFF38D8FF : 0xFF70FF90;
+        } else if (est == ElytraAutopilot.State.ORBIT_WAIT) {
+            sb.append("ELYTRA: ORBIT…");
+            statusColor = 0xFFFFD070;
+        } else {
+            sb.append(est == ElytraAutopilot.State.AVOIDING ? "ELYTRA: AVOIDING" : "ELYTRA: FLYING");
+            statusColor = 0xFFFFD070;
+        }
+        int elytraPct = ElytraAutopilot.elytraDurabilityPercent(mc.player);
+        if (elytraPct >= 0) {
+            sb.append(" • ✈ ").append(elytraPct).append("%");
+        }
+        sb.append(" • 🚀 ").append(ElytraAutopilot.countSafeRockets(mc.player));
+        String statusLine = sb.toString();
+
+        int titleRowW = font.width(title) + (recBadge.isEmpty() ? 0 : font.width(recBadge) + 12);
+        int textMaxW = Math.max(titleRowW, Math.max(font.width(navLine),
+                Math.max(font.width(etaLine), font.width(statusLine))));
+        int cardW = Math.max(176, textMaxW + 16);
+        int cardH = 62;
+
+        int screenW = mc.getWindow().getGuiScaledWidth();
+        int x0 = Math.max(8, screenW - cardW - 8);
+        int y0 = 8;
+        int x1 = x0 + cardW;
+        int y1 = y0 + cardH;
+        lastRenderedBottomY = y1;
+
+        g.fill(x0 - 1, y0 - 1, x1 + 1, y1 + 1, 0xFF38D8FF);
+        g.fill(x0, y0, x1, y1, 0xD814161C);
+
+        g.text(font, title, x0 + 8, y0 + 6, 0xFFFFFFFF, true);
+        if (!recBadge.isEmpty()) {
+            g.text(font, recBadge, x1 - font.width(recBadge) - 8, y0 + 6, 0xFFFF6060, true);
+        }
+        g.fill(x0 + 8, y0 + 18, x1 - 8, y0 + 20, 0xFF38D8FF);
+        g.text(font, navLine, x0 + 8, y0 + 24, 0xFF38D8FF, true);
+        g.text(font, etaLine, x0 + 8, y0 + 36, 0xFFB8C4D8, true);
+        g.text(font, statusLine, x0 + 8, y0 + 48, statusColor, true);
     }
 
     private static String relativeArrow(double dx, double dz, float playerYawDeg) {

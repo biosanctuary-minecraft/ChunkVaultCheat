@@ -2,6 +2,7 @@ package com.chunkvault.mixin;
 
 import com.chunkvault.gui.MapCache;
 import com.chunkvault.gui.ProjectMap;
+import com.chunkvault.save.ContainerDatabase;
 import com.chunkvault.state.ChunkVaultSettings;
 import com.chunkvault.state.DirtyChunkTracker;
 import com.chunkvault.state.RecordingState;
@@ -40,8 +41,10 @@ public abstract class ChunkCaptureMixin {
             String dim = level.dimension().identifier().toString();
             DirtyChunkTracker.consume(dim, levelChunk.getPos().x(), levelChunk.getPos().z());
             if (manager.saveChunk(level, levelChunk)) {
-                MapCache.update(level, levelChunk);
-                ProjectMap.onChunkRecorded(dim, levelChunk.getPos().x(), levelChunk.getPos().z());
+                int[] px = MapCache.update(level, levelChunk);
+                if (px != null) {
+                    ProjectMap.onChunkRecorded(dim, levelChunk.getPos().x(), levelChunk.getPos().z(), px);
+                }
             }
         }
     }
@@ -49,23 +52,38 @@ public abstract class ChunkCaptureMixin {
     @Inject(method = "handleBlockUpdate", at = @At("RETURN"))
     private void chunkvault$onBlockUpdate(ClientboundBlockUpdatePacket packet, CallbackInfo ci) {
         ClientLevel level = Minecraft.getInstance().level;
-        if (level == null || !RecordingState.get().isActive()) {
+        if (level == null) {
             return;
         }
         BlockPos pos = packet.getPos();
-        DirtyChunkTracker.mark(level.dimension().identifier().toString(), pos.getX() >> 4, pos.getZ() >> 4);
+        String dim = level.dimension().identifier().toString();
+        if (ProjectMap.isOpen() && !ContainerDatabase.isTrackedContainerBlock(packet.getBlockState().getBlock())) {
+            ContainerDatabase.removeAt(dim, pos);
+        }
+        if (!RecordingState.get().isActive()) {
+            return;
+        }
+        DirtyChunkTracker.mark(dim, pos.getX() >> 4, pos.getZ() >> 4);
     }
 
     @Inject(method = "handleChunkBlocksUpdate", at = @At("RETURN"))
     private void chunkvault$onSectionBlocksUpdate(ClientboundSectionBlocksUpdatePacket packet, CallbackInfo ci) {
         ClientLevel level = Minecraft.getInstance().level;
-        if (level == null || !RecordingState.get().isActive()) {
+        if (level == null) {
             return;
         }
         String dim = level.dimension().identifier().toString();
+        boolean checkDb = ProjectMap.isOpen();
+        boolean rec = RecordingState.get().isActive();
+        if (!checkDb && !rec) {
+            return;
+        }
         boolean[] marked = {false};
         packet.runUpdates((pos, state) -> {
-            if (!marked[0]) {
+            if (checkDb && !ContainerDatabase.isTrackedContainerBlock(state.getBlock())) {
+                ContainerDatabase.removeAt(dim, pos);
+            }
+            if (rec && !marked[0]) {
                 marked[0] = true;
                 DirtyChunkTracker.mark(dim, pos.getX() >> 4, pos.getZ() >> 4);
             }
@@ -95,8 +113,10 @@ public abstract class ChunkCaptureMixin {
         var chunk = level.getChunk(cx, cz);
         if (chunk instanceof LevelChunk levelChunk && !(chunk instanceof EmptyLevelChunk)) {
             if (manager.saveChunk(level, levelChunk)) {
-                MapCache.update(level, levelChunk);
-                ProjectMap.onChunkRecorded(dim, cx, cz);
+                int[] px = MapCache.update(level, levelChunk);
+                if (px != null) {
+                    ProjectMap.onChunkRecorded(dim, cx, cz, px);
+                }
             }
         }
     }

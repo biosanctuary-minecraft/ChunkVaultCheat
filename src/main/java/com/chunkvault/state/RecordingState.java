@@ -46,10 +46,16 @@ public final class RecordingState {
         if (active.get()) {
             return false;
         }
-        awaitFinished();
+        WorldSaveManager prevFinishing = finishingManager;
         Path target = gameDir.resolve("chunkvault").resolve(sanitize(name));
-        this.saveManager = new WorldSaveManager(target, gameDir, name);
-        this.saveManager.init();
+        WorldSaveManager next = new WorldSaveManager(target, gameDir, name);
+        if (prevFinishing != null) {
+            // Wait for the previous session to close region files on the background I/O thread,
+            // never blocking the main client render/tick thread.
+            next.waitForPreviousOnIoThread(prevFinishing);
+        }
+        next.init();
+        this.saveManager = next;
         this.sessionName = name;
         active.set(true);
         return true;
@@ -65,7 +71,14 @@ public final class RecordingState {
         Path dir = mgr.rootDir();
         saveManager = null;
         sessionName = null;
-        mgr.closeAndFinish(spawnPos, uuid, playerTag);
+        finishingManager = mgr;
+        try {
+            mgr.closeAndFinish(spawnPos, uuid, playerTag);
+        } finally {
+            if (finishingManager == mgr) {
+                finishingManager = null;
+            }
+        }
         return dir;
     }
 

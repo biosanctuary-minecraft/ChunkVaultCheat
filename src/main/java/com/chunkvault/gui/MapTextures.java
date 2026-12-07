@@ -7,8 +7,11 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.resources.Identifier;
 
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -17,10 +20,12 @@ final class MapTextures {
     static final int[] SIZE = {256, 128, 64};
     private static final int[] PX_PER_CHUNK = {16, 8, 4};
 
-    private static final int BUILD_PER_FRAME = 8;
-    private static final int UPLOAD_PER_FRAME = 12;
+    private static final int BUILD_PER_FRAME = 10;
+    private static final int UPLOAD_PER_FRAME = 14;
     private static final int DIRTY_CHUNKS_PER_FRAME = 96;
+    private static final int DIRTY_REGIONS_PER_FRAME = 16;
     private static final long EVICT_AFTER_MS = 15000L;
+    private static final int MAX_GPU_REGIONS = 512;
 
     private static final class RegionTexture extends DynamicTexture {
         private boolean linear;
@@ -80,7 +85,7 @@ final class MapTextures {
         ok = false;
     }
 
-    static void beginFrame(long frame, String dimension, Map<Long, MapCache.ChunkColors> cache) {
+    static void beginFrame(long frame, String dimension) {
         buildLeft = BUILD_PER_FRAME;
         uploadLeft = UPLOAD_PER_FRAME;
 
@@ -91,6 +96,40 @@ final class MapTextures {
         }
 
         Map<Long, Region> regions = REGIONS.get(dimension);
+        Set<Long> dirtyRegs = ProjectMap.dirtyRegions(dimension);
+        if (regions != null && !dirtyRegs.isEmpty()) {
+            int n = 0;
+            Iterator<Long> it = dirtyRegs.iterator();
+            while (it.hasNext() && n < DIRTY_REGIONS_PER_FRAME) {
+                long rKey = it.next();
+                it.remove();
+                n++;
+                Region r = regions.get(rKey);
+                if (r == null) {
+                    continue;
+                }
+                int rx = MapCache.keyX(rKey);
+                int rz = MapCache.keyZ(rKey);
+                ProjectMap.RegionTile tile = ProjectMap.getRegionTile(dimension, rx, rz, false);
+                if (tile == null) {
+                    continue;
+                }
+                try {
+                    for (int i = 0; i < 3; i++) {
+                        Lod lod = r.lods[i];
+                        if (lod != null) {
+                            fullFill(lod, i, tile);
+                        }
+                    }
+                } catch (Throwable t) {
+                    fail(t);
+                    return;
+                }
+            }
+        } else if (regions == null && !dirtyRegs.isEmpty()) {
+            dirtyRegs.clear();
+        }
+
         Set<Long> dirty = ProjectMap.dirtyChunks(dimension);
         if (regions != null && !dirty.isEmpty()) {
             int n = 0;
@@ -101,16 +140,19 @@ final class MapTextures {
                 n++;
                 int cx = MapCache.keyX(key);
                 int cz = MapCache.keyZ(key);
-                Region r = regions.get(MapCache.key(cx >> 4, cz >> 4));
+                int rx = cx >> 4;
+                int rz = cz >> 4;
+                Region r = regions.get(MapCache.key(rx, rz));
                 if (r == null) {
                     continue;
                 }
-                MapCache.ChunkColors c = cache.get(key);
+                ProjectMap.RegionTile tile = ProjectMap.getRegionTile(dimension, rx, rz, false);
+                int[] px = tile == null ? null : tile.getChunk(cx & 15, cz & 15);
                 try {
                     for (int i = 0; i < 3; i++) {
                         Lod lod = r.lods[i];
                         if (lod != null) {
-                            writeChunk(lod, i, cx & 15, cz & 15, c);
+                            writeChunk(lod, i, cx & 15, cz & 15, px);
                             lod.needsUpload = true;
                         }
                     }
@@ -130,23 +172,38 @@ final class MapTextures {
         }
     }
 
-    static Lod acquire(String dimension, int rx, int rz, int lodIdx,
-                       Map<Long, MapCache.ChunkColors> cache, long frame) {
-        return acquire(dimension, rx, rz, lodIdx, cache, frame, false);
+    static Lod acquire(String dimension, int rx, int rz, int lodIdx, long frame) {
+        return acquire(dimension, rx, rz, lodIdx, frame, false);
     }
 
-    static Lod acquire(String dimension, int rx, int rz, int lodIdx,
-                       Map<Long, MapCache.ChunkColors> cache, long frame, boolean linear) {
+    static Lod acquire(String dimension, int rx, int rz, int lodIdx, long frame, boolean linear) {
         if (!ok) {
             return null;
         }
         try {
             Map<Long, Region> regions = REGIONS.computeIfAbsent(dimension, k -> new HashMap<>());
-            Region r = regions.computeIfAbsent(MapCache.key(rx, rz), k -> new Region());
-            r.lastUsed = System.currentTimeMillis();
+            long rKey = MapCache.key(rx, rz);
+            Region r = regions.get(rKey);
+            Lod lod = r == null ? null : r.lods[lodIdx];
 
-            Lod lod = r.lods[lodIdx];
             if (lod == null) {
+                ProjectMap.RegionTile tile = ProjectMap.getRegionTile(dimension, rx, rz, true);
+                if (tile == null) {
+                    if (r != null) {
+                        r.lastUsed = System.currentTimeMillis();
+                        Lod fb = fallbackReady(r, lodIdx);
+                        if (fb != null) {
+                            fb.setLinear(linear);
+                        }
+                        return fb;
+                    }
+                    return null;
+                }
+                if (r == null) {
+                    r = new Region();
+                    regions.put(rKey, r);
+                }
+                r.lastUsed = System.currentTimeMillis();
                 int cost = lodIdx == 0 ? 2 : 1;
                 if (buildLeft < cost) {
                     Lod fb = fallbackReady(r, lodIdx);
@@ -158,7 +215,9 @@ final class MapTextures {
                 buildLeft -= cost;
                 lod = createLod(lodIdx);
                 r.lods[lodIdx] = lod;
-                fullFill(lod, lodIdx, rx, rz, cache);
+                fullFill(lod, lodIdx, tile);
+            } else {
+                r.lastUsed = System.currentTimeMillis();
             }
 
             if (lod.needsUpload && uploadLeft > 0) {
@@ -212,34 +271,48 @@ final class MapTextures {
         return lod;
     }
 
-    private static void fullFill(Lod lod, int lodIdx, int rx, int rz,
-                                 Map<Long, MapCache.ChunkColors> cache) {
+    private static void fullFill(Lod lod, int lodIdx, ProjectMap.RegionTile tile) {
         for (int lz = 0; lz < 16; lz++) {
             for (int lx = 0; lx < 16; lx++) {
-                MapCache.ChunkColors c = cache.get(MapCache.key(rx * 16 + lx, rz * 16 + lz));
-                if (c != null) {
-                    writeChunk(lod, lodIdx, lx, lz, c);
-                }
+                int[] px = tile.getChunk(lx, lz);
+                writeChunk(lod, lodIdx, lx, lz, px);
             }
         }
         lod.needsUpload = true;
     }
 
-    private static void writeChunk(Lod lod, int lodIdx, int lx, int lz, MapCache.ChunkColors c) {
+    private static void writeChunk(Lod lod, int lodIdx, int lx, int lz, int[] px) {
         int n = PX_PER_CHUNK[lodIdx];
-        int[] src = c == null ? null : (lodIdx == 0 ? c.px : lodIdx == 1 ? c.l8 : c.l4);
         NativeImage img = lod.img;
         int baseX = lx * n;
         int baseY = lz * n;
+        if (px == null) {
+            for (int y = 0; y < n; y++) {
+                for (int x = 0; x < n; x++) {
+                    img.setPixel(baseX + x, baseY + y, 0);
+                }
+            }
+            return;
+        }
+        if (lodIdx == 0) {
+            for (int y = 0; y < 16; y++) {
+                int row = y << 4;
+                for (int x = 0; x < 16; x++) {
+                    img.setPixel(baseX + x, baseY + y, px[row + x]);
+                }
+            }
+            return;
+        }
+        int factor = 16 / n;
         for (int y = 0; y < n; y++) {
             for (int x = 0; x < n; x++) {
-                int v = src == null ? 0 : src[y * n + x];
-                img.setPixel(baseX + x, baseY + y, v);
+                img.setPixel(baseX + x, baseY + y, MapCache.downsampleBlock(px, x, y, factor));
             }
         }
     }
 
     private static void evict(long nowMs) {
+        int totalRegions = 0;
         for (Map<Long, Region> regions : REGIONS.values()) {
             Iterator<Region> it = regions.values().iterator();
             while (it.hasNext()) {
@@ -249,6 +322,31 @@ final class MapTextures {
                         closeLod(lod);
                     }
                     it.remove();
+                } else {
+                    totalRegions++;
+                }
+            }
+        }
+        if (totalRegions > MAX_GPU_REGIONS) {
+            List<Map.Entry<Long, Region>> all = new ArrayList<>(totalRegions);
+            Map<Region, Map<Long, Region>> owner = new HashMap<>(totalRegions);
+            for (Map<Long, Region> regions : REGIONS.values()) {
+                for (var e : regions.entrySet()) {
+                    all.add(e);
+                    owner.put(e.getValue(), regions);
+                }
+            }
+            all.sort(Comparator.comparingLong(e -> e.getValue().lastUsed));
+            int toDrop = totalRegions - (MAX_GPU_REGIONS * 3 / 4);
+            for (int i = 0; i < toDrop && i < all.size(); i++) {
+                var e = all.get(i);
+                Region r = e.getValue();
+                for (Lod lod : r.lods) {
+                    closeLod(lod);
+                }
+                Map<Long, Region> map = owner.get(r);
+                if (map != null) {
+                    map.remove(e.getKey());
                 }
             }
         }

@@ -20,8 +20,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
+import java.util.function.LongPredicate;
 
 public final class RoutePlanner {
 
@@ -39,6 +42,9 @@ public final class RoutePlanner {
     private static final int DEFER_FAR_CHUNKS = 64;
     private static final int RUN_MERGE_GAP_CHUNKS = 12;
     private static final int BEHIND_TOLERANCE_CHUNKS = 3;
+    private static final int MAX_GAPS_QUEUE = 16;
+    private static final long GAPS_BUILD_BUDGET_NS = 15_000_000L;
+    private static final int MAX_SKIPPED_GAPS = 1024;
 
     private static final RoutePlanner INSTANCE = new RoutePlanner();
 
@@ -106,6 +112,11 @@ public final class RoutePlanner {
     private boolean lastPersistedExhausted;
 
     private final List<BlockPos> queue = new ArrayList<>();
+    private final List<Long> queueGapAnchors = new ArrayList<>();
+    private final Set<Long> temporarilySkippedGaps = new HashSet<>();
+    private int lastGapAnchorCx = Integer.MIN_VALUE;
+    private int lastGapAnchorCz = Integer.MIN_VALUE;
+    private int sameGapAttempts;
     private int cursor;
 
     private RoutePlanner() {}
@@ -195,6 +206,11 @@ public final class RoutePlanner {
             saveSnakeProgress(true);
         }
         queue.clear();
+        queueGapAnchors.clear();
+        temporarilySkippedGaps.clear();
+        lastGapAnchorCx = Integer.MIN_VALUE;
+        lastGapAnchorCz = Integer.MIN_VALUE;
+        sameGapAttempts = 0;
         cursor = 0;
         completed = false;
         waitingForStructures = false;
@@ -276,6 +292,7 @@ public final class RoutePlanner {
         if (mc == null || level == null || !ProjectMap.isOpen() || !AreaPlan.isActive()) {
             completed = false;
             queue.clear();
+            queueGapAnchors.clear();
             cursor = 0;
             return null;
         }
@@ -283,6 +300,7 @@ public final class RoutePlanner {
         if (!dim.equals(AreaPlan.dimension())) {
             completed = false;
             queue.clear();
+            queueGapAnchors.clear();
             cursor = 0;
             return null;
         }
@@ -334,11 +352,12 @@ public final class RoutePlanner {
             completed = true;
             waitingForStructures = false;
             queue.clear();
+            queueGapAnchors.clear();
             cursor = 0;
             return null;
         }
 
-        Map<Long, MapCache.ChunkColors> cache = ProjectMap.forDimension(dim);
+        ProjectMap.ChunkLookup cache = ProjectMap.lookup(dim);
 
         if (mode == RouteMode.STRUCTURES) {
             return currentStructureTarget(level, wb, cache, settings, dim, px, pz, targetY);
@@ -346,17 +365,58 @@ public final class RoutePlanner {
 
         while (cursor < queue.size()) {
             BlockPos wp = queue.get(cursor);
+            long anchorKey = (activePhase == RouteMode.GAPS && cursor < queueGapAnchors.size())
+                    ? queueGapAnchors.get(cursor)
+                    : Long.MIN_VALUE;
             double dx = wp.getX() + 0.5 - px;
             double dz = wp.getZ() + 0.5 - pz;
             boolean nearEdge = isNearFlyEdge(wp.getX() >> 4, wp.getZ() >> 4);
+            boolean directGapRetry = anchorKey != Long.MIN_VALUE
+                    && MapCache.keyX(anchorKey) == lastGapAnchorCx
+                    && MapCache.keyZ(anchorKey) == lastGapAnchorCz
+                    && sameGapAttempts >= 1;
             double reachSq = ElytraAutopilot.get().isActive()
-                    ? (nearEdge ? ELYTRA_BORDER_REACH_DIST_SQ : ELYTRA_REACH_DIST_SQ)
+                    ? ((nearEdge || directGapRetry) ? ELYTRA_BORDER_REACH_DIST_SQ : ELYTRA_REACH_DIST_SQ)
                     : REACH_DIST_SQ;
             if (dx * dx + dz * dz <= reachSq) {
+                if (anchorKey != Long.MIN_VALUE) {
+                    int ax = MapCache.keyX(anchorKey);
+                    int az = MapCache.keyZ(anchorKey);
+                    if (!cache.has(ax, az)) {
+                        if (ax == lastGapAnchorCx && az == lastGapAnchorCz) {
+                            sameGapAttempts++;
+                            if (sameGapAttempts >= 2 && temporarilySkippedGaps.size() < MAX_SKIPPED_GAPS) {
+                                temporarilySkippedGaps.add(anchorKey);
+                                lastGapAnchorCx = Integer.MIN_VALUE;
+                                lastGapAnchorCz = Integer.MIN_VALUE;
+                                sameGapAttempts = 0;
+                            }
+                        } else {
+                            lastGapAnchorCx = ax;
+                            lastGapAnchorCz = az;
+                            sameGapAttempts = 1;
+                            queue.clear();
+                            queueGapAnchors.clear();
+                            cursor = 0;
+                            break;
+                        }
+                    } else if (ax == lastGapAnchorCx && az == lastGapAnchorCz) {
+                        lastGapAnchorCx = Integer.MIN_VALUE;
+                        lastGapAnchorCz = Integer.MIN_VALUE;
+                        sameGapAttempts = 0;
+                    }
+                }
                 cursor++;
                 continue;
             }
-            if (isWaypointSwathCovered(cache, wp.getX() >> 4, wp.getZ() >> 4, effR)) {
+            if (anchorKey != Long.MIN_VALUE) {
+                int safeR = Math.max(1, effR - Math.max(1, overlapChunks) - 1);
+                if (cache.has(MapCache.keyX(anchorKey), MapCache.keyZ(anchorKey))
+                        && isWaypointSwathCovered(cache, wp.getX() >> 4, wp.getZ() >> 4, safeR)) {
+                    cursor++;
+                    continue;
+                }
+            } else if (isWaypointSwathCovered(cache, wp.getX() >> 4, wp.getZ() >> 4, effR)) {
                 cursor++;
                 continue;
             }
@@ -364,6 +424,7 @@ public final class RoutePlanner {
         }
 
         queue.clear();
+        queueGapAnchors.clear();
         cursor = 0;
         refillQueue(cache, wb, effR, stride, (int) Math.floor(px / 16.0), (int) Math.floor(pz / 16.0), targetY);
 
@@ -466,6 +527,11 @@ public final class RoutePlanner {
         }
 
         queue.clear();
+        queueGapAnchors.clear();
+        temporarilySkippedGaps.clear();
+        lastGapAnchorCx = Integer.MIN_VALUE;
+        lastGapAnchorCz = Integer.MIN_VALUE;
+        sameGapAttempts = 0;
         cursor = 0;
         completed = false;
         waitingForStructures = false;
@@ -513,7 +579,7 @@ public final class RoutePlanner {
     }
 
     private BlockPos currentStructureTarget(ClientLevel level, WorldBorder wb,
-                                            Map<Long, MapCache.ChunkColors> cache,
+                                            ProjectMap.ChunkLookup cache,
                                             ChunkVaultSettings settings, String dim,
                                             double px, double pz, int targetY) {
         activePhase = RouteMode.STRUCTURES;
@@ -562,10 +628,15 @@ public final class RoutePlanner {
     }
 
     private void buildStructureRoute(ClientLevel level, WorldBorder wb,
-                                     Map<Long, MapCache.ChunkColors> cache,
+                                     ProjectMap.ChunkLookup cache,
                                      List<SeedStructureLocator.PredictedStructure> found,
                                      double px, double pz, int targetY) {
         queue.clear();
+        queueGapAnchors.clear();
+        temporarilySkippedGaps.clear();
+        lastGapAnchorCx = Integer.MIN_VALUE;
+        lastGapAnchorCz = Integer.MIN_VALUE;
+        sameGapAttempts = 0;
         cursor = 0;
         List<SeedStructureLocator.PredictedStructure> unvisited = new ArrayList<>();
         int totalInBounds = 0;
@@ -575,7 +646,7 @@ public final class RoutePlanner {
                 continue;
             }
             totalInBounds++;
-            boolean visited = cache.containsKey(MapCache.key(st.blockX() >> 4, st.blockZ() >> 4));
+            boolean visited = cache.has(st.blockX() >> 4, st.blockZ() >> 4);
             if (!visited) {
                 unvisited.add(st);
             }
@@ -673,7 +744,7 @@ public final class RoutePlanner {
         }
     }
 
-    private void refillQueue(Map<Long, MapCache.ChunkColors> cache, WorldBorder wb,
+    private void refillQueue(ProjectMap.ChunkLookup cache, WorldBorder wb,
                              int effR, int stride, int pcx, int pcz, int targetY) {
         if (mode == RouteMode.SPIRAL && !spiralExhausted) {
             activePhase = RouteMode.SPIRAL;
@@ -703,7 +774,7 @@ public final class RoutePlanner {
         fillGapTarget(cache, wb, effR, pcx, pcz, targetY);
     }
 
-    private void fillSpiral(Map<Long, MapCache.ChunkColors> cache, WorldBorder wb,
+    private void fillSpiral(ProjectMap.ChunkLookup cache, WorldBorder wb,
                             int effR, int stride, int targetY) {
         int lineReach = computeLineReach(effR);
         int budget = MAX_SCAN_STEPS_PER_BUILD;
@@ -790,7 +861,7 @@ public final class RoutePlanner {
         }
     }
 
-    private void fillSnake(Map<Long, MapCache.ChunkColors> cache, WorldBorder wb,
+    private void fillSnake(ProjectMap.ChunkLookup cache, WorldBorder wb,
                            int effR, int stride, int pcx, int pcz, int targetY) {
         int lineReach = computeLineReach(effR);
         int budget = MAX_SCAN_STEPS_PER_BUILD;
@@ -871,7 +942,7 @@ public final class RoutePlanner {
         }
     }
 
-    private int emitHorizontalSegment(Map<Long, MapCache.ChunkColors> cache, WorldBorder wb,
+    private int emitHorizontalSegment(ProjectMap.ChunkLookup cache, WorldBorder wb,
                                       int x0, int x1, int laneZ, boolean defaultForward,
                                       boolean pickNearest, int playerCx, int outwardDir,
                                       int effR, int lineReach, int targetY) {
@@ -997,7 +1068,7 @@ public final class RoutePlanner {
         return steps;
     }
 
-    private int emitVerticalSegment(Map<Long, MapCache.ChunkColors> cache, WorldBorder wb,
+    private int emitVerticalSegment(ProjectMap.ChunkLookup cache, WorldBorder wb,
                                     int z0, int z1, int laneX, boolean defaultForward,
                                     boolean pickNearest, int playerCz, int outwardDir,
                                     int effR, int lineReach, int targetY) {
@@ -1244,7 +1315,7 @@ public final class RoutePlanner {
         return distF <= distB ? fwd : bwd;
     }
 
-    private int findSmoothedFrontierZ(Map<Long, MapCache.ChunkColors> cache, int cx, int x0, int x1,
+    private int findSmoothedFrontierZ(ProjectMap.ChunkLookup cache, int cx, int x0, int x1,
                                       int z0, int z1, int outwardDir) {
         int[] vals = new int[5];
         int count = 0;
@@ -1265,7 +1336,7 @@ public final class RoutePlanner {
         return vals[count / 2];
     }
 
-    private int findSmoothedFrontierX(Map<Long, MapCache.ChunkColors> cache, int cz, int z0, int z1,
+    private int findSmoothedFrontierX(ProjectMap.ChunkLookup cache, int cz, int z0, int z1,
                                       int x0, int x1, int outwardDir) {
         int[] vals = new int[5];
         int count = 0;
@@ -1286,7 +1357,7 @@ public final class RoutePlanner {
         return vals[count / 2];
     }
 
-    private int optimizeLateralZ(Map<Long, MapCache.ChunkColors> cache, int fixedX, int frontierZ,
+    private int optimizeLateralZ(ProjectMap.ChunkLookup cache, int fixedX, int frontierZ,
                                  int outwardDir, int lineReach, int effR, int fallbackZ) {
         int lo = outwardDir >= 0
                 ? clampInt(frontierZ, flyMinCz, flyMaxCz)
@@ -1312,7 +1383,7 @@ public final class RoutePlanner {
         return bestScore == Integer.MIN_VALUE ? fallbackZ : bestZ;
     }
 
-    private int optimizeLateralX(Map<Long, MapCache.ChunkColors> cache, int fixedZ, int frontierX,
+    private int optimizeLateralX(ProjectMap.ChunkLookup cache, int fixedZ, int frontierX,
                                  int outwardDir, int lineReach, int effR, int fallbackX) {
         int lo = outwardDir >= 0
                 ? clampInt(frontierX, flyMinCx, flyMaxCx)
@@ -1366,57 +1437,57 @@ public final class RoutePlanner {
         return queue.size() > before;
     }
 
-    private int findFrontierZ(Map<Long, MapCache.ChunkColors> cache, int cx, int z0, int z1, int outwardDir) {
+    private int findFrontierZ(ProjectMap.ChunkLookup cache, int cx, int z0, int z1, int outwardDir) {
         if (outwardDir >= 0) {
             int scanEnd = Math.min(effMaxCz, z1 + 4);
-            if (cache.containsKey(MapCache.key(cx, scanEnd))) {
+            if (cache.has(cx, scanEnd)) {
                 return Integer.MIN_VALUE;
             }
             for (int cz = scanEnd; cz >= z0; cz--) {
-                if (cache.containsKey(MapCache.key(cx, cz))) {
+                if (cache.has(cx, cz)) {
                     return cz + 1;
                 }
             }
             return z0;
         }
         int scanStart = Math.max(effMinCz, z0 - 4);
-        if (cache.containsKey(MapCache.key(cx, scanStart))) {
+        if (cache.has(cx, scanStart)) {
             return Integer.MIN_VALUE;
         }
         for (int cz = scanStart; cz <= z1; cz++) {
-            if (cache.containsKey(MapCache.key(cx, cz))) {
+            if (cache.has(cx, cz)) {
                 return cz - 1;
             }
         }
         return z1;
     }
 
-    private int findFrontierX(Map<Long, MapCache.ChunkColors> cache, int cz, int x0, int x1, int outwardDir) {
+    private int findFrontierX(ProjectMap.ChunkLookup cache, int cz, int x0, int x1, int outwardDir) {
         if (outwardDir >= 0) {
             int scanEnd = Math.min(effMaxCx, x1 + 4);
-            if (cache.containsKey(MapCache.key(scanEnd, cz))) {
+            if (cache.has(scanEnd, cz)) {
                 return Integer.MIN_VALUE;
             }
             for (int cx = scanEnd; cx >= x0; cx--) {
-                if (cache.containsKey(MapCache.key(cx, cz))) {
+                if (cache.has(cx, cz)) {
                     return cx + 1;
                 }
             }
             return x0;
         }
         int scanStart = Math.max(effMinCx, x0 - 4);
-        if (cache.containsKey(MapCache.key(scanStart, cz))) {
+        if (cache.has(scanStart, cz)) {
             return Integer.MIN_VALUE;
         }
         for (int cx = scanStart; cx <= x1; cx++) {
-            if (cache.containsKey(MapCache.key(cx, cz))) {
+            if (cache.has(cx, cz)) {
                 return cx - 1;
             }
         }
         return x1;
     }
 
-    private long findFirstMissingNear(Map<Long, MapCache.ChunkColors> cache, int cx, int cz, int r) {
+    private long findFirstMissingNear(ProjectMap.ChunkLookup cache, int cx, int cz, int r) {
         int x0 = Math.max(effMinCx, cx - r);
         int x1 = Math.min(effMaxCx, cx + r);
         int z0 = Math.max(effMinCz, cz - r);
@@ -1426,7 +1497,7 @@ public final class RoutePlanner {
         int bestD = Integer.MAX_VALUE;
         for (int z = z0; z <= z1; z++) {
             for (int x = x0; x <= x1; x++) {
-                if (!cache.containsKey(MapCache.key(x, z))) {
+                if (!cache.has(x, z)) {
                     int d = (x - cx) * (x - cx) + (z - cz) * (z - cz);
                     if (d < bestD) {
                         bestD = d;
@@ -1439,7 +1510,7 @@ public final class RoutePlanner {
         return MapCache.key(bestX, bestZ);
     }
 
-    private long optimizeWaypointIntoUnrecorded(Map<Long, MapCache.ChunkColors> cache,
+    private long optimizeWaypointIntoUnrecorded(ProjectMap.ChunkLookup cache,
                                                 int mustCoverCx, int mustCoverCz, int effR) {
         int lineReach = computeLineReach(effR);
         int minCandX = clampInt(mustCoverCx - lineReach, flyMinCx, flyMaxCx);
@@ -1483,7 +1554,7 @@ public final class RoutePlanner {
         return MapCache.key(bestX, bestZ);
     }
 
-    private int scoreWaypoint(Map<Long, MapCache.ChunkColors> cache, int cx, int cz, int effR) {
+    private int scoreWaypoint(ProjectMap.ChunkLookup cache, int cx, int cz, int effR) {
         int r = effR + 1;
         int missingInside = 0;
         int recordedInside = 0;
@@ -1494,7 +1565,7 @@ public final class RoutePlanner {
                     continue;
                 }
                 int x = cx + dx;
-                if (cache.containsKey(MapCache.key(x, z))) {
+                if (cache.has(x, z)) {
                     recordedInside++;
                 } else if (x >= effMinCx && x <= effMaxCx && z >= effMinCz && z <= effMaxCz) {
                     missingInside++;
@@ -1504,7 +1575,7 @@ public final class RoutePlanner {
         return missingInside * 4 - recordedInside;
     }
 
-    private int countRecordedInOctagon(Map<Long, MapCache.ChunkColors> cache, int cx, int cz, int effR) {
+    private int countRecordedInOctagon(ProjectMap.ChunkLookup cache, int cx, int cz, int effR) {
         int r = effR + 1;
         int recorded = 0;
         for (int dz = -r; dz <= r; dz++) {
@@ -1513,7 +1584,7 @@ public final class RoutePlanner {
                 if (!isInServerOctagon(dx, dz, effR)) {
                     continue;
                 }
-                if (cache.containsKey(MapCache.key(cx + dx, z))) {
+                if (cache.has(cx + dx, z)) {
                     recorded++;
                 }
             }
@@ -1521,14 +1592,122 @@ public final class RoutePlanner {
         return recorded;
     }
 
-    private void fillGapTarget(Map<Long, MapCache.ChunkColors> cache, WorldBorder wb,
+    private long optimizeGapWaypoint(ProjectMap.ChunkLookup cache,
+                                     int mustCoverCx, int mustCoverCz, int effR) {
+        int safeR = Math.max(1, effR - Math.max(1, overlapChunks) - 1);
+        int searchR = Math.max(0, safeR - 1);
+        int bestX = clampInt(mustCoverCx, effMinCx, effMaxCx);
+        int bestZ = clampInt(mustCoverCz, effMinCz, effMaxCz);
+        if (searchR <= 0) {
+            return MapCache.key(bestX, bestZ);
+        }
+
+        int minCandX = clampInt(mustCoverCx - searchR, effMinCx, effMaxCx);
+        int maxCandX = clampInt(mustCoverCx + searchR, effMinCx, effMaxCx);
+        int minCandZ = clampInt(mustCoverCz - searchR, effMinCz, effMaxCz);
+        int maxCandZ = clampInt(mustCoverCz + searchR, effMinCz, effMaxCz);
+        int step = searchR <= 4 ? 1 : 2;
+
+        int bestAdjScore = Integer.MIN_VALUE;
+        int bestDistSq = Integer.MAX_VALUE;
+        for (int candX = minCandX; ; candX = (candX == maxCandX ? maxCandX + 1 : Math.min(maxCandX, candX + step))) {
+            if (candX > maxCandX) {
+                break;
+            }
+            for (int candZ = minCandZ; ; candZ = (candZ == maxCandZ ? maxCandZ + 1 : Math.min(maxCandZ, candZ + step))) {
+                if (candZ > maxCandZ) {
+                    break;
+                }
+                if (!isInServerOctagon(mustCoverCx - candX, mustCoverCz - candZ, safeR)) {
+                    continue;
+                }
+                int score = scoreWaypoint(cache, candX, candZ, safeR);
+                int manhattan = Math.abs(candX - mustCoverCx) + Math.abs(candZ - mustCoverCz);
+                int adjScore = score * 2 - manhattan;
+                int distSq = (candX - mustCoverCx) * (candX - mustCoverCx)
+                        + (candZ - mustCoverCz) * (candZ - mustCoverCz);
+                if (adjScore > bestAdjScore || (adjScore == bestAdjScore && distSq < bestDistSq)) {
+                    bestAdjScore = adjScore;
+                    bestDistSq = distSq;
+                    bestX = candX;
+                    bestZ = candZ;
+                }
+            }
+        }
+        return MapCache.key(bestX, bestZ);
+    }
+
+    private void fillGapTarget(ProjectMap.ChunkLookup cache, WorldBorder wb,
                                int effR, int pcx, int pcz, int targetY) {
-        AreaPlan.Progress prog = AreaPlan.computeProgress(pcx, pcz);
-        if (!prog.hasMissing() || prog.remaining() <= 0) {
+        if (!hasValidBounds || effMinCx > effMaxCx || effMinCz > effMaxCz) {
             return;
         }
-        long opt = optimizeWaypointIntoUnrecorded(cache, prog.nearestCx(), prog.nearestCz(), effR);
-        addClampedChunkWaypoint(wb, MapCache.keyX(opt), (int) opt, targetY);
+        int safeR = Math.max(1, effR - Math.max(1, overlapChunks) - 1);
+        List<Long> plannedCenters = new ArrayList<>(MAX_GAPS_QUEUE);
+        int curCx = clampInt(pcx, effMinCx, effMaxCx);
+        int curCz = clampInt(pcz, effMinCz, effMaxCz);
+        long deadlineNs = System.nanoTime() + GAPS_BUILD_BUDGET_NS;
+
+        LongPredicate skipPred = key -> {
+            if (temporarilySkippedGaps.contains(key)) {
+                return true;
+            }
+            if (plannedCenters.isEmpty()) {
+                return false;
+            }
+            int kx = MapCache.keyX(key);
+            int kz = MapCache.keyZ(key);
+            for (int i = 0; i < plannedCenters.size(); i++) {
+                long pc = plannedCenters.get(i);
+                int wx = MapCache.keyX(pc);
+                int wz = MapCache.keyZ(pc);
+                if (isInServerOctagon(kx - wx, kz - wz, safeR)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        for (int i = 0; i < MAX_GAPS_QUEUE; i++) {
+            if (i > 0 && System.nanoTime() > deadlineNs) {
+                break;
+            }
+            long missing = ProjectMap.findNearestMissingInBounds(
+                    lastDim, effMinCx, effMaxCx, effMinCz, effMaxCz, curCx, curCz, skipPred);
+            if (missing == Long.MIN_VALUE) {
+                break;
+            }
+            int mx = MapCache.keyX(missing);
+            int mz = MapCache.keyZ(missing);
+            int wx;
+            int wz;
+            if (i == 0 && mx == lastGapAnchorCx && mz == lastGapAnchorCz && sameGapAttempts >= 1) {
+                wx = clampInt(mx, effMinCx, effMaxCx);
+                wz = clampInt(mz, effMinCz, effMaxCz);
+            } else {
+                long opt = optimizeGapWaypoint(cache, mx, mz, effR);
+                wx = MapCache.keyX(opt);
+                wz = MapCache.keyZ(opt);
+            }
+            addClampedGapWaypoint(wb, wx, wz, missing, targetY);
+            plannedCenters.add(MapCache.key(wx, wz));
+            curCx = wx;
+            curCz = wz;
+        }
+    }
+
+    private void addClampedGapWaypoint(WorldBorder wb, int cx, int cz, long anchorKey, int targetY) {
+        int bx = (int) Math.round(clampXToBorder(wb, cx * 16.0 + 8.0, BORDER_MARGIN));
+        int bz = (int) Math.round(clampZToBorder(wb, cz * 16.0 + 8.0, BORDER_MARGIN));
+        BlockPos wp = new BlockPos(bx, targetY, bz);
+        if (!queue.isEmpty()) {
+            BlockPos prev = queue.get(queue.size() - 1);
+            if (prev.getX() == wp.getX() && prev.getZ() == wp.getZ()) {
+                return;
+            }
+        }
+        queue.add(wp);
+        queueGapAnchors.add(anchorKey);
     }
 
     private void addClampedChunkWaypoint(WorldBorder wb, int cx, int cz, int targetY) {
@@ -1542,13 +1721,14 @@ public final class RoutePlanner {
             }
         }
         queue.add(wp);
+        queueGapAnchors.add(Long.MIN_VALUE);
     }
 
-    private boolean hasMissingInColumn(Map<Long, MapCache.ChunkColors> cache, int cx, int z0, int z1) {
+    private boolean hasMissingInColumn(ProjectMap.ChunkLookup cache, int cx, int z0, int z1) {
         int need = Math.max(1, Math.min(MIN_MISSING_PER_LINE, z1 - z0 + 1));
         int missing = 0;
         for (int cz = z0; cz <= z1; cz++) {
-            if (!cache.containsKey(MapCache.key(cx, cz))) {
+            if (!cache.has(cx, cz)) {
                 if (++missing >= need) {
                     return true;
                 }
@@ -1557,11 +1737,11 @@ public final class RoutePlanner {
         return false;
     }
 
-    private boolean hasMissingInRow(Map<Long, MapCache.ChunkColors> cache, int cz, int x0, int x1) {
+    private boolean hasMissingInRow(ProjectMap.ChunkLookup cache, int cz, int x0, int x1) {
         int need = Math.max(1, Math.min(MIN_MISSING_PER_LINE, x1 - x0 + 1));
         int missing = 0;
         for (int cx = x0; cx <= x1; cx++) {
-            if (!cache.containsKey(MapCache.key(cx, cz))) {
+            if (!cache.has(cx, cz)) {
                 if (++missing >= need) {
                     return true;
                 }
@@ -1570,7 +1750,7 @@ public final class RoutePlanner {
         return false;
     }
 
-    private boolean isWaypointSwathCovered(Map<Long, MapCache.ChunkColors> cache, int cx, int cz, int effR) {
+    private boolean isWaypointSwathCovered(ProjectMap.ChunkLookup cache, int cx, int cz, int effR) {
         int r = computeLineReach(effR);
         for (int dz = -r; dz <= r; dz++) {
             int z = cz + dz;
@@ -1585,7 +1765,7 @@ public final class RoutePlanner {
                 if (!isInServerOctagon(dx, dz, effR)) {
                     continue;
                 }
-                if (!cache.containsKey(MapCache.key(x, z))) {
+                if (!cache.has(x, z)) {
                     return false;
                 }
             }
