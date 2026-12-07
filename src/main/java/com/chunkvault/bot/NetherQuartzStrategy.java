@@ -148,7 +148,7 @@ public final class NetherQuartzStrategy implements GatherStrategy {
         ChunkVaultSettings cfg = ctx.settings();
 
         if (phase != Phase.WAIT_APPROVAL) {
-            if (CombatGuard.isCombatPaused(mc, cfg)) {
+            if (phase == Phase.MINING_NETHER && CombatGuard.isCombatPaused(mc, cfg)) {
                 if (!combatPaused) {
                     combatPaused = true;
                     BotBlockBreaker.stop(mc);
