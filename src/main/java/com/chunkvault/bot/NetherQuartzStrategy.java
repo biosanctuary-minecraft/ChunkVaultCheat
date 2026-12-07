@@ -134,7 +134,14 @@ public final class NetherQuartzStrategy implements GatherStrategy {
     @Override
     public BotTask.Status tick(BotContext ctx) {
         Minecraft mc = ctx.mc();
+        if (mc == null) {
+            stop(ctx, "");
+            return BotTask.Status.FAILED;
+        }
         if (mc.player == null || mc.level == null || mc.gameMode == null) {
+            if (mc.getConnection() != null) {
+                return BotTask.Status.RUNNING;
+            }
             stop(ctx, "");
             return BotTask.Status.FAILED;
         }
@@ -185,9 +192,14 @@ public final class NetherQuartzStrategy implements GatherStrategy {
                     equipGroundArmorAndGold(mc, cfg);
                     phase = Phase.MINING_NETHER;
                 } else if (ps == TravelService.PortalState.FAILED) {
-                    chat(mc, "§c[ChunkVault] " + Lang.s("bot.quartz.portal_failed"));
-                    phase = Phase.FAILED;
-                    return BotTask.Status.FAILED;
+                    if ("minecraft:the_nether".equals(mc.level.dimension().identifier().toString())) {
+                        equipGroundArmorAndGold(mc, cfg);
+                        phase = Phase.MINING_NETHER;
+                    } else {
+                        chat(mc, "§c[ChunkVault] " + Lang.s("bot.quartz.portal_failed"));
+                        phase = Phase.FAILED;
+                        return BotTask.Status.FAILED;
+                    }
                 }
             }
             case MINING_NETHER -> tickMiningNether(mc, cfg, ctx);
@@ -196,9 +208,13 @@ public final class NetherQuartzStrategy implements GatherStrategy {
                 if (ps == TravelService.PortalState.DONE) {
                     startDepositOverworld(mc, cfg, ctx);
                 } else if (ps == TravelService.PortalState.FAILED) {
-                    chat(mc, "§c[ChunkVault] " + Lang.s("bot.quartz.portal_failed"));
-                    phase = Phase.FAILED;
-                    return BotTask.Status.FAILED;
+                    if ("minecraft:overworld".equals(mc.level.dimension().identifier().toString())) {
+                        startDepositOverworld(mc, cfg, ctx);
+                    } else {
+                        chat(mc, "§c[ChunkVault] " + Lang.s("bot.quartz.portal_failed"));
+                        phase = Phase.FAILED;
+                        return BotTask.Status.FAILED;
+                    }
                 }
             }
             case FLYING_TO_BASE_OVERWORLD -> {

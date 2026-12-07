@@ -941,4 +941,23 @@ class BotCoreTest {
         assertFalse(missing.isFeasible());
         assertTrue(missing.unobtainable().contains("minecraft:netherite_upgrade_smithing_template"));
     }
+
+    @Test
+    void portalTransitTimersHandleLongApproachAndDimensionSwitch() {
+        // Walking up to the portal for 260 ticks + standing inside for 120 ticks must NOT fail prematurely.
+        assertFalse(TravelService.shouldFailStandInPortal(true, 120, 260, 0));
+        assertTrue(TravelService.shouldFailStandInPortal(true, TravelService.MAX_INSIDE_PORTAL_TICKS + 1, 0, 0));
+
+        // Brief chunk unload / portal block disappearance while approaching gets grace, prolonged absence fails.
+        assertFalse(TravelService.shouldFailStandInPortal(false, 40, 100, 40));
+        assertTrue(TravelService.shouldFailStandInPortal(false, 40, 100, TravelService.MAX_MISSING_PORTAL_TICKS + 1));
+
+        // Exceeding overall approach budget fails cleanly.
+        assertTrue(TravelService.shouldFailStandInPortal(false, 0, TravelService.MAX_APPROACH_PORTAL_TICKS + 1, 0));
+
+        // Null player/level during active server connection is treated as dimension switch within grace window.
+        assertTrue(TravelService.isTransientDimensionSwitch(true, true, 15));
+        assertFalse(TravelService.isTransientDimensionSwitch(false, true, 0));
+        assertFalse(TravelService.isTransientDimensionSwitch(true, true, TravelService.MAX_NULL_LEVEL_GRACE_TICKS));
+    }
 }

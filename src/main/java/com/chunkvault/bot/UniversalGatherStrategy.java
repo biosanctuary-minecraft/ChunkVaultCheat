@@ -137,7 +137,15 @@ public final class UniversalGatherStrategy implements GatherStrategy {
     public BotTask.Status tick(BotContext ctx) {
         Minecraft mc = ctx.mc();
         ChunkVaultSettings cfg = ctx.settings();
-        if (mc == null || mc.player == null || mc.level == null) {
+        if (mc == null) {
+            cleanupActiveControllers(null);
+            phase = Phase.FAILED;
+            return BotTask.Status.FAILED;
+        }
+        if (mc.player == null || mc.level == null) {
+            if (mc.getConnection() != null) {
+                return BotTask.Status.RUNNING;
+            }
             cleanupActiveControllers(mc);
             phase = Phase.FAILED;
             return BotTask.Status.FAILED;
@@ -544,6 +552,13 @@ public final class UniversalGatherStrategy implements GatherStrategy {
 
     private void tickTransitDim(Minecraft mc, BotContext ctx) {
         TravelService.PortalState ps = ctx.travel().tickPortalTransit(mc);
+        if (ps == TravelService.PortalState.FAILED) {
+            String targetDim = ctx.travel().portalTargetDim();
+            if (targetDim != null && !targetDim.isEmpty()
+                    && targetDim.equals(mc.level.dimension().identifier().toString())) {
+                ps = TravelService.PortalState.DONE;
+            }
+        }
         if (ps == TravelService.PortalState.DONE) {
             Phase next = phaseAfterTransit;
             phaseAfterTransit = Phase.IDLE;

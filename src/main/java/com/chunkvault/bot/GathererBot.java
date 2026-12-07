@@ -24,6 +24,7 @@ public final class GathererBot {
     private volatile boolean active;
     private GatherRequest currentRequest;
     private GatherStrategy currentStrategy;
+    private int nullWorldGraceTicks;
 
     private GathererBot() {
         registerStrategy(new TreeHarvestStrategy());
@@ -136,6 +137,7 @@ public final class GathererBot {
             Minecraft.getInstance().player.sendSystemMessage(Component.literal("§e[ChunkVault] " + reason));
         }
         currentRequest = null;
+        nullWorldGraceTicks = 0;
     }
 
     public void onDisconnect() {
@@ -143,23 +145,36 @@ public final class GathererBot {
         utilityRunner.clear(null);
         currentStrategy = null;
         currentRequest = null;
+        nullWorldGraceTicks = 0;
         WoodcutterBot.get().onDisconnect();
     }
 
     public void tick(Minecraft client) {
         if (!utilityRunner.isEmpty()) {
             if (client == null || client.player == null || client.level == null) {
+                if (client != null && TravelService.isTransientDimensionSwitch(
+                        client.getConnection() != null, true, nullWorldGraceTicks)) {
+                    nullWorldGraceTicks++;
+                    return;
+                }
                 onDisconnect();
                 return;
             }
+            nullWorldGraceTicks = 0;
             utilityRunner.tick(BotContext.current());
             return;
         }
         if (!active) return;
         if (client == null || client.player == null || client.level == null) {
+            if (client != null && TravelService.isTransientDimensionSwitch(
+                    client.getConnection() != null, true, nullWorldGraceTicks)) {
+                nullWorldGraceTicks++;
+                return;
+            }
             onDisconnect();
             return;
         }
+        nullWorldGraceTicks = 0;
         if (currentStrategy == null) {
             advanceNext(BotContext.current());
             return;

@@ -22,6 +22,10 @@ import java.util.List;
 public final class TravelService {
     public static final double DIRECT_WALK_MAX_DIST = 10.0;
     public static final double ELYTRA_MIN_DIST = 70.0;
+    public static final int MAX_INSIDE_PORTAL_TICKS = 360;
+    public static final int MAX_APPROACH_PORTAL_TICKS = 600;
+    public static final int MAX_MISSING_PORTAL_TICKS = 100;
+    public static final int MAX_NULL_LEVEL_GRACE_TICKS = 200;
 
     public enum TravelMode {
         DIRECT_WALK,
@@ -49,6 +53,11 @@ public final class TravelService {
     private BlockPos lastOverworldPortalPos;
     private BlockPos lastNetherPortalPos;
     private int portalTicks;
+    private int insidePortalTicks;
+    private int approachPortalTicks;
+    private int missingPortalTicks;
+    private int nullLevelGraceTicks;
+    private int stepOutWaitChunkTicks;
     private int walkNoMoveTicks;
     private BlockPos walkLastPos;
     private boolean walkPathIssued;
@@ -162,6 +171,11 @@ public final class TravelService {
         portalBlockPos = null;
         stepOutPos = null;
         portalTicks = 0;
+        insidePortalTicks = 0;
+        approachPortalTicks = 0;
+        missingPortalTicks = 0;
+        nullLevelGraceTicks = 0;
+        stepOutWaitChunkTicks = 0;
         walkNoMoveTicks = 0;
         walkLastPos = null;
         walkPathIssued = false;
@@ -172,6 +186,33 @@ public final class TravelService {
 
     public PortalState portalState() {
         return portalState;
+    }
+
+    public String portalTargetDim() {
+        return portalTargetDim;
+    }
+
+    public static boolean shouldFailStandInPortal(
+            boolean insidePortal,
+            int insidePortalTicks,
+            int approachPortalTicks,
+            int missingPortalTicks
+    ) {
+        if (insidePortal) {
+            return insidePortalTicks > MAX_INSIDE_PORTAL_TICKS;
+        }
+        if (missingPortalTicks > MAX_MISSING_PORTAL_TICKS) {
+            return true;
+        }
+        return approachPortalTicks > MAX_APPROACH_PORTAL_TICKS;
+    }
+
+    public static boolean isTransientDimensionSwitch(
+            boolean hasConnection,
+            boolean playerOrLevelMissing,
+            int nullGraceTicks
+    ) {
+        return playerOrLevelMissing && hasConnection && nullGraceTicks < MAX_NULL_LEVEL_GRACE_TICKS;
     }
 
     public BlockPos lastNetherPortalPos() {
@@ -232,7 +273,7 @@ public final class TravelService {
     }
 
     public PortalState tickPortalTransit(Minecraft mc) {
-        if (mc == null || mc.player == null || mc.level == null) {
+        if (mc == null) {
             BotDirectWalker.stop();
             BaritoneBridge.restoreAllowBreak();
             portalState = PortalState.FAILED;
@@ -241,6 +282,17 @@ public final class TravelService {
         if (portalState == PortalState.IDLE || portalState == PortalState.DONE || portalState == PortalState.FAILED) {
             return portalState;
         }
+        if (mc.player == null || mc.level == null) {
+            BotDirectWalker.stop();
+            if (isTransientDimensionSwitch(mc.getConnection() != null, true, nullLevelGraceTicks)) {
+                nullLevelGraceTicks++;
+                return portalState;
+            }
+            BaritoneBridge.restoreAllowBreak();
+            portalState = PortalState.FAILED;
+            return portalState;
+        }
+        nullLevelGraceTicks = 0;
 
         portalTicks++;
         if (baritoneGraceTicks > 0) {
@@ -261,12 +313,16 @@ public final class TravelService {
             } else if ("minecraft:overworld".equals(curDim)) {
                 lastOverworldPortalPos = savePos;
             }
-            stepOutPos = pickStepOutPos(mc.level, arrivedAt);
+            stepOutPos = mc.level.hasChunkAt(arrivedAt) ? pickStepOutPos(mc.level, arrivedAt) : null;
             BaritoneBridge.stop();
             BaritoneBridge.saveAndApplyAllowBreak(false);
             walkUseBaritoneFallback = false;
             portalState = PortalState.STEP_OUT;
             portalTicks = 0;
+            insidePortalTicks = 0;
+            approachPortalTicks = 0;
+            missingPortalTicks = 0;
+            stepOutWaitChunkTicks = 0;
             return portalState;
         }
 
@@ -307,6 +363,19 @@ public final class TravelService {
                 }
             }
             case WALK_TO_PORTAL -> {
+                if (isPlayerInsidePortal(mc.level, mc.player)) {
+                    BotDirectWalker.stop();
+                    BaritoneBridge.stop();
+                    MaintenanceService.get().prepareForGroundWork(mc, ChunkVaultSettings.get());
+                    portalState = PortalState.STAND_IN_PORTAL;
+                    portalTicks = 0;
+                    insidePortalTicks = 0;
+                    approachPortalTicks = 0;
+                    missingPortalTicks = 0;
+                    walkUseBaritoneFallback = false;
+                    baritoneGraceTicks = 0;
+                    return portalState;
+                }
                 BlockPos nearbyPortal = findPortalEntryBlock(mc.level, mc.player.blockPosition(), 10);
                 if (nearbyPortal == null && portalAnchorPos != null && mc.level.isLoaded(portalAnchorPos)) {
                     nearbyPortal = findPortalEntryBlock(mc.level, portalAnchorPos, 12);
@@ -323,6 +392,9 @@ public final class TravelService {
                         MaintenanceService.get().prepareForGroundWork(mc, ChunkVaultSettings.get());
                         portalState = PortalState.STAND_IN_PORTAL;
                         portalTicks = 0;
+                        insidePortalTicks = 0;
+                        approachPortalTicks = 0;
+                        missingPortalTicks = 0;
                         walkUseBaritoneFallback = false;
                         baritoneGraceTicks = 0;
                         return portalState;
@@ -390,12 +462,15 @@ public final class TravelService {
                 if (isPlayerInsidePortal(mc.level, mc.player)) {
                     BotDirectWalker.stop();
                     BaritoneBridge.stop();
-                    if (portalTicks > 240) {
+                    missingPortalTicks = 0;
+                    insidePortalTicks++;
+                    if (shouldFailStandInPortal(true, insidePortalTicks, approachPortalTicks, missingPortalTicks)) {
                         BaritoneBridge.restoreAllowBreak();
                         portalState = PortalState.FAILED;
                     }
                     return portalState;
                 }
+                approachPortalTicks++;
                 BlockPos refreshed = findPortalEntryBlock(
                         mc.level, portalBlockPos != null ? portalBlockPos : mc.player.blockPosition(), 10
                 );
@@ -405,11 +480,16 @@ public final class TravelService {
                     portalBlockPos = findNearestPortalBlock(mc.level, mc.player.blockPosition(), 10);
                 }
                 if (portalBlockPos == null) {
+                    missingPortalTicks++;
                     BotDirectWalker.stop();
-                    BaritoneBridge.restoreAllowBreak();
-                    portalState = PortalState.FAILED;
+                    if (shouldFailStandInPortal(false, insidePortalTicks, approachPortalTicks, missingPortalTicks)) {
+                        BaritoneBridge.stop();
+                        BaritoneBridge.restoreAllowBreak();
+                        portalState = PortalState.FAILED;
+                    }
                     return portalState;
                 }
+                missingPortalTicks = 0;
                 double pDistHoriz = Math.hypot(
                         portalBlockPos.getX() + 0.5 - mc.player.getX(),
                         portalBlockPos.getZ() + 0.5 - mc.player.getZ()
@@ -432,7 +512,7 @@ public final class TravelService {
                         baritoneGraceTicks = 12;
                     }
                 }
-                if (portalTicks > 320) {
+                if (shouldFailStandInPortal(false, insidePortalTicks, approachPortalTicks, missingPortalTicks)) {
                     BotDirectWalker.stop();
                     BaritoneBridge.stop();
                     BaritoneBridge.restoreAllowBreak();
@@ -440,6 +520,14 @@ public final class TravelService {
                 }
             }
             case STEP_OUT -> {
+                if (!mc.level.hasChunkAt(mc.player.blockPosition()) && stepOutWaitChunkTicks < 100) {
+                    stepOutWaitChunkTicks++;
+                    portalTicks = Math.max(0, portalTicks - 1);
+                    return portalState;
+                }
+                if (stepOutPos == null && mc.level.hasChunkAt(mc.player.blockPosition())) {
+                    stepOutPos = pickStepOutPos(mc.level, mc.player.blockPosition());
+                }
                 if (!isPlayerInsidePortal(mc.level, mc.player) && portalTicks >= 10) {
                     BotDirectWalker.stop();
                     BaritoneBridge.stop();
