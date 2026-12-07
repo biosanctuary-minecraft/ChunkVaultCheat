@@ -34,6 +34,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
 
     private enum Phase {
         IDLE,
+        WAITING_APPROVAL,
         TRANSIT_DIM,
         TRAVEL_TO_TARGET,
         FETCH_STEP,
@@ -103,20 +104,18 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         initialTargetInvCount = BotInventoryHelper.countItemById(mc.player, targetItemId);
 
         Map<String, Integer> inv = BotInventoryHelper.snapshotInventoryCounts(mc.player);
-        Map<String, Integer> storage = StorageService.get().countItemsInBaseStorage(mc.level);
+        String storageMode = ctx.settings().botBaseStorageMode();
+        Map<String, Integer> storage = "OFF".equals(storageMode)
+                ? Map.of()
+                : StorageService.get().countItemsInBaseStorage(mc.level);
         BaseAreaStore.BaseState base = BaseAreaStore.state();
         boolean hasSilk = BotInventoryHelper.hasSilkTouchPickaxe(mc.player);
         boolean hasTable = findWorkstationPos(mc, base.craftingTables, Blocks.CRAFTING_TABLE) != null;
         boolean hasFurnace = findWorkstationPos(mc, base.furnaces, Blocks.FURNACE) != null;
         boolean hasSmithingTable = findWorkstationPos(mc, base.smithingTables, Blocks.SMITHING_TABLE) != null;
+        ResourcePlanner.Capabilities caps = new ResourcePlanner.Capabilities(hasSilk, hasTable, hasFurnace, hasSmithingTable);
 
-        plan = ResourcePlanner.plan(
-                targetItemId,
-                targetCount,
-                inv,
-                storage,
-                new ResourcePlanner.Capabilities(hasSilk, hasTable, hasFurnace, hasSmithingTable)
-        );
+        plan = ResourcePlanner.plan(targetItemId, targetCount, inv, storage, caps);
         if (!plan.isFeasible()) {
             String missing = plan.unobtainable().isEmpty()
                     ? targetItemId
@@ -124,6 +123,38 @@ public final class UniversalGatherStrategy implements GatherStrategy {
             chat(mc, "§c[ChunkVault] " + Lang.s("bot.univ.unobtainable", missing));
             phase = Phase.FAILED;
             return false;
+        }
+
+        boolean hasFetchStep = plan.steps().stream().anyMatch(st -> st instanceof ResourcePlanner.FetchFromBase);
+        if ("ASK".equals(storageMode) && hasFetchStep) {
+            String itemName = VanillaRecipeCatalog.get().displayName(targetItemId);
+            phase = Phase.WAITING_APPROVAL;
+            stateTicks = 0;
+            BotApprovalManager.get().request(
+                    BotApprovalManager.ActionType.TAKE_FROM_STORAGE,
+                    "Взять ресурсы со склада базы (" + itemName + ")?",
+                    "Разрешить = взять со склада | Отклонить = добыть с нуля",
+                    () -> {
+                        chat(mc, "§b[ChunkVault] " + Lang.s("bot.univ.plan", itemName, targetCount, plan.summarize()));
+                        stepIndex = 0;
+                        advanceToNextStep(ctx);
+                    },
+                    () -> {
+                        plan = ResourcePlanner.plan(targetItemId, targetCount, inv, Map.of(), caps);
+                        if (!plan.isFeasible()) {
+                            String missing = plan.unobtainable().isEmpty()
+                                    ? targetItemId
+                                    : VanillaRecipeCatalog.get().displayName(plan.unobtainable().get(0));
+                            chat(mc, "§c[ChunkVault] " + Lang.s("bot.univ.unobtainable", missing));
+                            phase = Phase.FAILED;
+                            return;
+                        }
+                        chat(mc, "§b[ChunkVault] " + Lang.s("bot.univ.plan", itemName, targetCount, plan.summarize()));
+                        stepIndex = 0;
+                        advanceToNextStep(ctx);
+                    }
+            );
+            return true;
         }
 
         chat(mc, "§b[ChunkVault] " + Lang.s("bot.univ.plan",
@@ -153,6 +184,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
 
         if (phase == Phase.DONE) return BotTask.Status.SUCCEEDED;
         if (phase == Phase.FAILED || phase == Phase.IDLE) return BotTask.Status.FAILED;
+        if (phase == Phase.WAITING_APPROVAL) return BotTask.Status.RUNNING;
 
         stateTicks++;
 
@@ -220,6 +252,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
     public String statusText() {
         String name = VanillaRecipeCatalog.get().displayName(targetItemId);
         return switch (phase) {
+            case WAITING_APPROVAL -> Lang.s("bot.state.waiting_approval");
             case TRANSIT_DIM -> Lang.s("bot.quartz.transit_nether");
             case TRAVEL_TO_TARGET -> name + " -> ...";
             case FETCH_STEP -> Lang.s("bot.univ.status_fetch", name);
