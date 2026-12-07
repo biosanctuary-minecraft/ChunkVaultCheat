@@ -1,0 +1,210 @@
+package com.chunkvault.bot;
+
+import com.chunkvault.Lang;
+import com.chunkvault.state.ChunkVaultSettings;
+import net.minecraft.client.Minecraft;
+import net.minecraft.network.chat.Component;
+
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Coordinator for the «Добытчик» module: manages queued {@link GatherRequest}s
+ * and delegates execution to the matching {@link GatherStrategy}.
+ */
+public final class GathererBot {
+    private static final GathererBot INSTANCE = new GathererBot();
+
+    private final List<GatherRequest> queue = new ArrayList<>();
+    private final Map<GatherRequest.ResourceKind, GatherStrategy> strategies = new EnumMap<>(GatherRequest.ResourceKind.class);
+    private final BotTaskRunner utilityRunner = new BotTaskRunner();
+
+    private volatile boolean active;
+    private GatherRequest currentRequest;
+    private GatherStrategy currentStrategy;
+
+    private GathererBot() {
+        registerStrategy(new TreeHarvestStrategy());
+        registerStrategy(new NetherQuartzStrategy());
+        registerStrategy(new UniversalGatherStrategy());
+    }
+
+    public static GathererBot get() {
+        return INSTANCE;
+    }
+
+    public void registerStrategy(GatherStrategy strategy) {
+        if (strategy != null) {
+            strategies.put(strategy.kind(), strategy);
+        }
+    }
+
+    public synchronized List<GatherRequest> queue() {
+        return List.copyOf(queue);
+    }
+
+    public synchronized void enqueue(GatherRequest req) {
+        if (req == null) return;
+        for (int i = 0; i < queue.size(); i++) {
+            GatherRequest existing = queue.get(i);
+            if (existing.sameTarget(req)) {
+                int merged = (existing.targetCount() <= 0 || req.targetCount() <= 0)
+                        ? 0
+                        : existing.targetCount() + req.targetCount();
+                queue.set(i, new GatherRequest(existing.kind(), existing.variant(), merged));
+                return;
+            }
+        }
+        queue.add(req);
+    }
+
+    public synchronized void enqueueAll(List<GatherRequest> requests) {
+        if (requests == null) return;
+        for (GatherRequest req : requests) {
+            enqueue(req);
+        }
+    }
+
+    public synchronized void clearQueue() {
+        queue.clear();
+    }
+
+    public synchronized void replaceQueue(List<GatherRequest> requests) {
+        queue.clear();
+        enqueueAll(requests);
+    }
+
+    public synchronized void removeAt(int index) {
+        if (index >= 0 && index < queue.size()) {
+            queue.remove(index);
+        }
+    }
+
+    public synchronized GatherRequest currentRequest() {
+        return currentRequest;
+    }
+
+    public boolean isActive() {
+        return active || WoodcutterBot.get().isActive() || !utilityRunner.isEmpty();
+    }
+
+    public boolean runUtilityTask(BotTask task) {
+        if (task == null || isActive()) return false;
+        utilityRunner.push(task);
+        return true;
+    }
+
+    public String statusText() {
+        if (!utilityRunner.isEmpty()) {
+            return utilityRunner.currentLabel();
+        }
+        if (currentStrategy != null && active) {
+            return currentStrategy.statusText();
+        }
+        if (WoodcutterBot.get().isActive()) {
+            return Lang.s(WoodcutterBot.get().stateLangKey()) + " (" + WoodcutterBot.get().choppedLogs() + ")";
+        }
+        return Lang.s("bot.state.idle") + " [" + queue.size() + "]";
+    }
+
+    public boolean toggle() {
+        if (isActive()) {
+            stop(Lang.s("bot.msg.stopped_user"));
+            return false;
+        }
+        return start();
+    }
+
+    public boolean start() {
+        if (isActive()) return true;
+        active = true;
+        return advanceNext(BotContext.current());
+    }
+
+    public void stop(String reason) {
+        active = false;
+        BotContext ctx = BotContext.current();
+        utilityRunner.clear(ctx);
+        if (currentStrategy != null) {
+            currentStrategy.stop(ctx, reason);
+            currentStrategy = null;
+        } else if (WoodcutterBot.get().isActive()) {
+            WoodcutterBot.get().stop(reason);
+        } else if (reason != null && !reason.isEmpty() && Minecraft.getInstance().player != null) {
+            Minecraft.getInstance().player.sendSystemMessage(Component.literal("§e[ChunkVault] " + reason));
+        }
+        currentRequest = null;
+    }
+
+    public void onDisconnect() {
+        active = false;
+        utilityRunner.clear(null);
+        currentStrategy = null;
+        currentRequest = null;
+        WoodcutterBot.get().onDisconnect();
+    }
+
+    public void tick(Minecraft client) {
+        if (!utilityRunner.isEmpty()) {
+            if (client == null || client.player == null || client.level == null) {
+                onDisconnect();
+                return;
+            }
+            utilityRunner.tick(BotContext.current());
+            return;
+        }
+        if (!active) return;
+        if (client == null || client.player == null || client.level == null) {
+            onDisconnect();
+            return;
+        }
+        if (currentStrategy == null) {
+            advanceNext(BotContext.current());
+            return;
+        }
+        BotContext ctx = BotContext.current();
+        BotTask.Status status = currentStrategy.tick(ctx);
+        if (status == BotTask.Status.RUNNING) {
+            return;
+        }
+        currentStrategy = null;
+        currentRequest = null;
+        if (status == BotTask.Status.SUCCEEDED && !queue.isEmpty()) {
+            advanceNext(ctx);
+        } else {
+            active = false;
+        }
+    }
+
+    private boolean advanceNext(BotContext ctx) {
+        GatherRequest next;
+        synchronized (this) {
+            if (!queue.isEmpty()) {
+                next = queue.remove(0);
+            } else {
+                ChunkVaultSettings cfg = ctx.settings();
+                next = new GatherRequest(GatherRequest.ResourceKind.WOOD, cfg.botWoodType(), cfg.botTargetLogs());
+            }
+        }
+        GatherStrategy strategy = strategies.get(next.kind());
+        if (strategy == null) {
+            String msg = Lang.s("bot.gather.no_strategy", next.kind().name());
+            if (ctx.mc().player != null) {
+                ctx.mc().player.sendSystemMessage(Component.literal("§e[ChunkVault] " + msg));
+            }
+            active = false;
+            return false;
+        }
+        currentRequest = next;
+        currentStrategy = strategy;
+        if (!strategy.start(next, ctx)) {
+            currentRequest = null;
+            currentStrategy = null;
+            active = false;
+            return false;
+        }
+        return true;
+    }
+}

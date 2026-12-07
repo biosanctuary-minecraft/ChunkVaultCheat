@@ -1,0 +1,941 @@
+package com.chunkvault.bot;
+
+import com.chunkvault.Lang;
+import com.chunkvault.autopilot.BaritoneBridge;
+import com.chunkvault.autopilot.ElytraAutopilot;
+import com.chunkvault.state.BaseAreaStore;
+import com.chunkvault.state.ChunkVaultSettings;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Universal {@link GatherStrategy} for any vanilla block or item: builds a dependency plan via
+ * {@link ResourcePlanner} (base storage fetch -> Silk Touch check / raw mining -> auto furnace smelting
+ * with fuel -> workstation auto-crafting & placement -> 2x2 / 3x3 crafting -> deposit to base buffer).
+ */
+public final class UniversalGatherStrategy implements GatherStrategy {
+
+    private enum Phase {
+        IDLE,
+        TRANSIT_DIM,
+        TRAVEL_TO_TARGET,
+        FETCH_STEP,
+        ESCAPE_BASE_ZONE,
+        MINE_STEP,
+        PLACE_WORKSTATION,
+        CRAFT_STEP,
+        SMELT_STEP,
+        SMITH_STEP,
+        DEPOSIT_STEP,
+        DONE,
+        FAILED
+    }
+
+    private final BotStorageFetcher fetcher;
+    private final BotChestDepositor depositor;
+    private final BotAutoCrafter crafter;
+    private final BotAutoSmelter smelter;
+    private final BotAutoSmither smither;
+    private final BotSafety safety;
+
+    private ResourcePlanner.CraftingPlan plan;
+    private String targetItemId = "";
+    private int targetCount;
+    private int initialTargetInvCount;
+    private int stepIndex;
+    private Phase phase = Phase.IDLE;
+    private Phase phaseAfterTransit = Phase.IDLE;
+    private Phase phaseAfterTravel = Phase.IDLE;
+    private BlockPos pendingTravelDest;
+    private BlockPos pendingEscapePos;
+    private BlockPos pendingPlacePos;
+
+    private int mineGoalInvCount;
+    private boolean mineBaritoneStarted;
+    private int mineIdleTicks;
+    private int stateTicks;
+    private int placeTicks;
+    private int placeAttempts;
+    private boolean combatPauseLogged;
+
+    public UniversalGatherStrategy() {
+        Minecraft mc = Minecraft.getInstance();
+        this.fetcher = new BotStorageFetcher(mc);
+        this.depositor = new BotChestDepositor(mc);
+        this.crafter = new BotAutoCrafter(mc);
+        this.smelter = new BotAutoSmelter(mc);
+        this.smither = new BotAutoSmither(mc);
+        this.safety = new BotSafety(mc);
+    }
+
+    @Override
+    public GatherRequest.ResourceKind kind() {
+        return GatherRequest.ResourceKind.ITEM;
+    }
+
+    @Override
+    public boolean start(GatherRequest request, BotContext ctx) {
+        Minecraft mc = ctx.mc();
+        if (mc == null || mc.player == null || mc.level == null || request == null || request.variant() == null) {
+            return false;
+        }
+        resetAllHelpers();
+
+        targetItemId = VanillaRecipeCatalog.normalizeId(request.variant());
+        targetCount = Math.max(1, request.targetCount());
+        initialTargetInvCount = BotInventoryHelper.countItemById(mc.player, targetItemId);
+
+        Map<String, Integer> inv = BotInventoryHelper.snapshotInventoryCounts(mc.player);
+        Map<String, Integer> storage = StorageService.get().countItemsInBaseStorage(mc.level);
+        BaseAreaStore.BaseState base = BaseAreaStore.state();
+        boolean hasSilk = BotInventoryHelper.hasSilkTouchPickaxe(mc.player);
+        boolean hasTable = findWorkstationPos(mc, base.craftingTables, Blocks.CRAFTING_TABLE) != null;
+        boolean hasFurnace = findWorkstationPos(mc, base.furnaces, Blocks.FURNACE) != null;
+        boolean hasSmithingTable = findWorkstationPos(mc, base.smithingTables, Blocks.SMITHING_TABLE) != null;
+
+        plan = ResourcePlanner.plan(
+                targetItemId,
+                targetCount,
+                inv,
+                storage,
+                new ResourcePlanner.Capabilities(hasSilk, hasTable, hasFurnace, hasSmithingTable)
+        );
+        if (!plan.isFeasible()) {
+            String missing = plan.unobtainable().isEmpty()
+                    ? targetItemId
+                    : VanillaRecipeCatalog.get().displayName(plan.unobtainable().get(0));
+            chat(mc, "§c[ChunkVault] " + Lang.s("bot.univ.unobtainable", missing));
+            phase = Phase.FAILED;
+            return false;
+        }
+
+        chat(mc, "§b[ChunkVault] " + Lang.s("bot.univ.plan",
+                VanillaRecipeCatalog.get().displayName(targetItemId), targetCount, plan.summarize()));
+        stepIndex = 0;
+        advanceToNextStep(ctx);
+        return phase != Phase.FAILED;
+    }
+
+    @Override
+    public BotTask.Status tick(BotContext ctx) {
+        Minecraft mc = ctx.mc();
+        ChunkVaultSettings cfg = ctx.settings();
+        if (mc == null || mc.player == null || mc.level == null) {
+            cleanupActiveControllers(mc);
+            phase = Phase.FAILED;
+            return BotTask.Status.FAILED;
+        }
+
+        if (phase == Phase.DONE) return BotTask.Status.SUCCEEDED;
+        if (phase == Phase.FAILED || phase == Phase.IDLE) return BotTask.Status.FAILED;
+
+        stateTicks++;
+
+        // Survival: low HP disconnect & player proximity
+        BotSafety.SafetyAction threat = safety.checkThreats(
+                cfg.botLowHpDisconnect(), cfg.botMinHealth(), cfg.botEnemyAction(), cfg.botEnemyRange());
+        if (threat == BotSafety.SafetyAction.DISCONNECT_LOW_HP || threat == BotSafety.SafetyAction.DISCONNECT_ENEMY) {
+            cleanupActiveControllers(mc);
+            if (mc.getConnection() != null) {
+                mc.getConnection().getConnection().disconnect(Component.literal("[ChunkVault] Safety disconnect"));
+            }
+            phase = Phase.FAILED;
+            return BotTask.Status.FAILED;
+        }
+        if (safety.tickAutoEat(cfg.botAutoEat(), cfg.botMinHunger())) {
+            return BotTask.Status.RUNNING;
+        }
+
+        // CombatGuard yield while KillAura/ApexAura is fighting
+        if (phase == Phase.MINE_STEP && CombatGuard.isCombatPaused(mc, cfg)) {
+            if (mineBaritoneStarted) {
+                BaritoneBridge.stop();
+                BaritoneBridge.restoreAllMiningSettings();
+                mineBaritoneStarted = false;
+            }
+            if (!combatPauseLogged) {
+                combatPauseLogged = true;
+                chat(mc, "§e[ChunkVault] " + Lang.s("bot.msg.combat_paused"));
+            }
+            return BotTask.Status.RUNNING;
+        }
+        combatPauseLogged = false;
+
+        switch (phase) {
+            case TRANSIT_DIM -> tickTransitDim(mc, ctx);
+            case TRAVEL_TO_TARGET -> tickTravelToTarget(mc, cfg, ctx);
+            case FETCH_STEP -> tickFetchStep(mc, cfg, ctx);
+            case ESCAPE_BASE_ZONE -> tickEscapeBaseZone(mc, cfg, ctx);
+            case MINE_STEP -> tickMineStep(mc, cfg, ctx);
+            case PLACE_WORKSTATION -> tickPlaceWorkstation(mc, cfg, ctx);
+            case CRAFT_STEP -> tickCraftStep(ctx);
+            case SMELT_STEP -> tickSmeltStep(ctx);
+            case SMITH_STEP -> tickSmithStep(ctx);
+            case DEPOSIT_STEP -> tickDepositStep(mc);
+            default -> {}
+        }
+
+        if (phase == Phase.DONE) return BotTask.Status.SUCCEEDED;
+        if (phase == Phase.FAILED) return BotTask.Status.FAILED;
+        return BotTask.Status.RUNNING;
+    }
+
+    @Override
+    public void stop(BotContext ctx, String reason) {
+        Minecraft mc = ctx != null ? ctx.mc() : Minecraft.getInstance();
+        cleanupActiveControllers(mc);
+        resetAllHelpers();
+        phase = Phase.IDLE;
+        if (reason != null && !reason.isEmpty() && mc != null && mc.player != null) {
+            chat(mc, "§e[ChunkVault] " + reason);
+        }
+    }
+
+    @Override
+    public String statusText() {
+        String name = VanillaRecipeCatalog.get().displayName(targetItemId);
+        return switch (phase) {
+            case TRANSIT_DIM -> Lang.s("bot.quartz.transit_nether");
+            case TRAVEL_TO_TARGET -> name + " -> ...";
+            case FETCH_STEP -> Lang.s("bot.univ.status_fetch", name);
+            case ESCAPE_BASE_ZONE, MINE_STEP -> {
+                String resName = currentStep() instanceof ResourcePlanner.MineResource mr
+                        ? VanillaRecipeCatalog.get().displayName(mr.itemId())
+                        : name;
+                yield Lang.s("bot.univ.status_mine", resName);
+            }
+            case PLACE_WORKSTATION -> Lang.s("bot.univ.status_place", name);
+            case CRAFT_STEP -> Lang.s("bot.univ.status_craft", name);
+            case SMELT_STEP -> Lang.s("bot.univ.status_smelt", name);
+            case SMITH_STEP -> Lang.s("bot.univ.status_smith", name);
+            case DEPOSIT_STEP -> Lang.s("bot.univ.status_deposit", name);
+            default -> name + " (" + collectedCount() + "/" + targetCount + ")";
+        };
+    }
+
+    @Override
+    public int collectedCount() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || targetItemId.isEmpty()) return 0;
+        return Math.max(0, BotInventoryHelper.countItemById(mc.player, targetItemId) - initialTargetInvCount);
+    }
+
+    private ResourcePlanner.PlanStep currentStep() {
+        if (plan == null || stepIndex < 0 || stepIndex >= plan.steps().size()) return null;
+        return plan.steps().get(stepIndex);
+    }
+
+    private void advanceToNextStep(BotContext ctx) {
+        Minecraft mc = ctx.mc();
+        ChunkVaultSettings cfg = ctx.settings();
+        if (plan == null || stepIndex >= plan.steps().size()) {
+            startFinalDeposit(mc, cfg, ctx);
+            return;
+        }
+
+        ResourcePlanner.PlanStep step = plan.steps().get(stepIndex);
+        if (step instanceof ResourcePlanner.FetchFromBase fetch) {
+            beginFetchStep(mc, cfg, ctx, fetch);
+        } else if (step instanceof ResourcePlanner.MineResource mine) {
+            beginMineStep(mc, cfg, ctx, mine);
+        } else if (step instanceof ResourcePlanner.PlaceWorkstation place) {
+            beginPlaceWorkstation(mc, cfg, ctx, place);
+        } else if (step instanceof ResourcePlanner.CraftItem craft) {
+            beginCraftStep(mc, cfg, ctx, craft);
+        } else if (step instanceof ResourcePlanner.SmeltItem smelt) {
+            beginSmeltStep(mc, cfg, ctx, smelt);
+        } else if (step instanceof ResourcePlanner.SmithItem smith) {
+            beginSmithStep(mc, cfg, ctx, smith);
+        } else {
+            stepIndex++;
+            advanceToNextStep(ctx);
+        }
+    }
+
+    // --- Step Initializers ---
+
+    private void beginFetchStep(Minecraft mc, ChunkVaultSettings cfg, BotContext ctx, ResourcePlanner.FetchFromBase fetch) {
+        BaseAreaStore.BaseState base = BaseAreaStore.state();
+        String baseDim = base.baseDimension != null ? base.baseDimension : "minecraft:overworld";
+        String curDim = mc.level.dimension().identifier().toString();
+        if (!curDim.equals(baseDim)) {
+            if (ctx.travel().startPortalTransit(mc, baseDim, null)) {
+                phase = Phase.TRANSIT_DIM;
+                phaseAfterTransit = Phase.FETCH_STEP;
+                stateTicks = 0;
+                return;
+            }
+            stepIndex++;
+            advanceToNextStep(ctx);
+            return;
+        }
+
+        Item target = BotInventoryHelper.itemById(fetch.itemId());
+        if (target == null) {
+            stepIndex++;
+            advanceToNextStep(ctx);
+            return;
+        }
+
+        List<BlockPos> chests = StorageService.get().findBaseStorageChests(
+                mc, s -> !s.isEmpty() && s.is(target), 256);
+        if (chests.isEmpty()) {
+            stepIndex++;
+            advanceToNextStep(ctx);
+            return;
+        }
+
+        BlockPos first = chests.get(0);
+        if (TravelService.chooseTravelMode(mc, cfg, first, false) == TravelService.TravelMode.ELYTRA_FLIGHT
+                && ctx.travel().startElytraGoto(mc, cfg, first, true)) {
+            pendingTravelDest = first;
+            phase = Phase.TRAVEL_TO_TARGET;
+            phaseAfterTravel = Phase.FETCH_STEP;
+            stateTicks = 0;
+            return;
+        }
+
+        fetcher.start(chests, s -> !s.isEmpty() && s.is(target), fetch.count(), cfg.botChestClickDelay());
+        phase = Phase.FETCH_STEP;
+        stateTicks = 0;
+    }
+
+    private void beginMineStep(Minecraft mc, ChunkVaultSettings cfg, BotContext ctx, ResourcePlanner.MineResource mine) {
+        String curDim = mc.level.dimension().identifier().toString();
+        if (!curDim.equals(mine.dimension())) {
+            if (ctx.travel().startPortalTransit(mc, mine.dimension(), null)) {
+                phase = Phase.TRANSIT_DIM;
+                phaseAfterTransit = Phase.MINE_STEP;
+                stateTicks = 0;
+            } else {
+                chat(mc, "§c[ChunkVault] " + Lang.s("bot.quartz.no_portal"));
+                phase = Phase.FAILED;
+            }
+            return;
+        }
+
+        mineGoalInvCount = BotInventoryHelper.countItemById(mc.player, mine.itemId()) + mine.count();
+        mineBaritoneStarted = false;
+        mineIdleTicks = 0;
+        MaintenanceService.get().prepareForGroundWork(mc, cfg);
+
+        BaseAreaStore.BaseState base = BaseAreaStore.state();
+        if (base.isProtectedWithMargin(mc.player.blockPosition(), curDim, 10)) {
+            pendingEscapePos = findNearestPosOutsideBase(mc.level, mc.player.blockPosition(), curDim, base);
+            if (pendingEscapePos != null) {
+                phase = Phase.ESCAPE_BASE_ZONE;
+                stateTicks = 0;
+                return;
+            }
+        }
+        phase = Phase.MINE_STEP;
+        stateTicks = 0;
+    }
+
+    private void beginPlaceWorkstation(Minecraft mc, ChunkVaultSettings cfg, BotContext ctx, ResourcePlanner.PlaceWorkstation place) {
+        BaseAreaStore.BaseState base = BaseAreaStore.state();
+        String baseDim = base.baseDimension != null ? base.baseDimension : "minecraft:overworld";
+        String curDim = mc.level.dimension().identifier().toString();
+        if (!curDim.equals(baseDim)) {
+            if (ctx.travel().startPortalTransit(mc, baseDim, null)) {
+                phase = Phase.TRANSIT_DIM;
+                phaseAfterTransit = Phase.PLACE_WORKSTATION;
+                stateTicks = 0;
+                return;
+            }
+            phase = Phase.FAILED;
+            return;
+        }
+
+        BlockPos baseAnchor = pickBaseWorkAnchor(base, mc.player.blockPosition());
+        if (baseAnchor != null
+                && mc.player.blockPosition().distSqr(baseAnchor) > 48.0 * 48.0
+                && TravelService.chooseTravelMode(mc, cfg, baseAnchor, false) == TravelService.TravelMode.ELYTRA_FLIGHT
+                && ctx.travel().startElytraGoto(mc, cfg, baseAnchor, true)) {
+            pendingTravelDest = baseAnchor;
+            phase = Phase.TRAVEL_TO_TARGET;
+            phaseAfterTravel = Phase.PLACE_WORKSTATION;
+            stateTicks = 0;
+            return;
+        }
+
+        pendingPlacePos = findPlacementSpotNearPlayer(mc.level, mc.player);
+        placeTicks = 0;
+        placeAttempts = 0;
+        phase = Phase.PLACE_WORKSTATION;
+        stateTicks = 0;
+    }
+
+    private void beginCraftStep(Minecraft mc, ChunkVaultSettings cfg, BotContext ctx, ResourcePlanner.CraftItem craft) {
+        BaseAreaStore.BaseState base = BaseAreaStore.state();
+        BlockPos tablePos = null;
+        if (craft.requiresTable()) {
+            String baseDim = base.baseDimension != null ? base.baseDimension : "minecraft:overworld";
+            String curDim = mc.level.dimension().identifier().toString();
+            if (!curDim.equals(baseDim)) {
+                if (ctx.travel().startPortalTransit(mc, baseDim, null)) {
+                    phase = Phase.TRANSIT_DIM;
+                    phaseAfterTransit = Phase.CRAFT_STEP;
+                    stateTicks = 0;
+                    return;
+                }
+                phase = Phase.FAILED;
+                return;
+            }
+            tablePos = findWorkstationPos(mc, base.craftingTables, Blocks.CRAFTING_TABLE);
+            if (tablePos == null) {
+                phase = Phase.FAILED;
+                return;
+            }
+            if (TravelService.chooseTravelMode(mc, cfg, tablePos, false) == TravelService.TravelMode.ELYTRA_FLIGHT
+                    && ctx.travel().startElytraGoto(mc, cfg, tablePos, true)) {
+                pendingTravelDest = tablePos;
+                phase = Phase.TRAVEL_TO_TARGET;
+                phaseAfterTravel = Phase.CRAFT_STEP;
+                stateTicks = 0;
+                return;
+            }
+        }
+
+        crafter.start(craft.recipe(), craft.batches(), craft.requiresTable(), craft.slotItemIds(), tablePos, cfg.botChestClickDelay());
+        phase = Phase.CRAFT_STEP;
+        stateTicks = 0;
+    }
+
+    private void beginSmeltStep(Minecraft mc, ChunkVaultSettings cfg, BotContext ctx, ResourcePlanner.SmeltItem smelt) {
+        BaseAreaStore.BaseState base = BaseAreaStore.state();
+        String baseDim = base.baseDimension != null ? base.baseDimension : "minecraft:overworld";
+        String curDim = mc.level.dimension().identifier().toString();
+        if (!curDim.equals(baseDim)) {
+            if (ctx.travel().startPortalTransit(mc, baseDim, null)) {
+                phase = Phase.TRANSIT_DIM;
+                phaseAfterTransit = Phase.SMELT_STEP;
+                stateTicks = 0;
+                return;
+            }
+            phase = Phase.FAILED;
+            return;
+        }
+        BlockPos furnacePos = findWorkstationPos(mc, base.furnaces, Blocks.FURNACE);
+        if (furnacePos == null) {
+            phase = Phase.FAILED;
+            return;
+        }
+        if (TravelService.chooseTravelMode(mc, cfg, furnacePos, false) == TravelService.TravelMode.ELYTRA_FLIGHT
+                && ctx.travel().startElytraGoto(mc, cfg, furnacePos, true)) {
+            pendingTravelDest = furnacePos;
+            phase = Phase.TRAVEL_TO_TARGET;
+            phaseAfterTravel = Phase.SMELT_STEP;
+            stateTicks = 0;
+            return;
+        }
+
+        smelter.start(smelt.inputItemId(), smelt.outputItemId(), smelt.count(),
+                smelt.fuelItemId(), smelt.fuelCount(), furnacePos, cfg.botChestClickDelay());
+        phase = Phase.SMELT_STEP;
+        stateTicks = 0;
+    }
+
+    private void beginSmithStep(Minecraft mc, ChunkVaultSettings cfg, BotContext ctx, ResourcePlanner.SmithItem smith) {
+        BaseAreaStore.BaseState base = BaseAreaStore.state();
+        String baseDim = base.baseDimension != null ? base.baseDimension : "minecraft:overworld";
+        String curDim = mc.level.dimension().identifier().toString();
+        if (!curDim.equals(baseDim)) {
+            if (ctx.travel().startPortalTransit(mc, baseDim, null)) {
+                phase = Phase.TRANSIT_DIM;
+                phaseAfterTransit = Phase.SMITH_STEP;
+                stateTicks = 0;
+                return;
+            }
+            phase = Phase.FAILED;
+            return;
+        }
+        BlockPos smithingPos = findWorkstationPos(mc, base.smithingTables, Blocks.SMITHING_TABLE);
+        if (smithingPos == null) {
+            phase = Phase.FAILED;
+            return;
+        }
+        if (TravelService.chooseTravelMode(mc, cfg, smithingPos, false) == TravelService.TravelMode.ELYTRA_FLIGHT
+                && ctx.travel().startElytraGoto(mc, cfg, smithingPos, true)) {
+            pendingTravelDest = smithingPos;
+            phase = Phase.TRAVEL_TO_TARGET;
+            phaseAfterTravel = Phase.SMITH_STEP;
+            stateTicks = 0;
+            return;
+        }
+
+        smither.start(smith.templateItemId(), smith.baseItemId(), smith.additionItemId(),
+                smith.outputItemId(), smith.count(), smithingPos, cfg.botChestClickDelay());
+        phase = Phase.SMITH_STEP;
+        stateTicks = 0;
+    }
+
+    private void startFinalDeposit(Minecraft mc, ChunkVaultSettings cfg, BotContext ctx) {
+        BaseAreaStore.BaseState base = BaseAreaStore.state();
+        String baseDim = base.baseDimension != null ? base.baseDimension : "minecraft:overworld";
+        String curDim = mc.level.dimension().identifier().toString();
+        if (!curDim.equals(baseDim)) {
+            if (ctx.travel().startPortalTransit(mc, baseDim, null)) {
+                phase = Phase.TRANSIT_DIM;
+                phaseAfterTransit = Phase.DEPOSIT_STEP;
+                stateTicks = 0;
+                return;
+            }
+            finishDone(mc);
+            return;
+        }
+
+        BlockPos playerPos = mc.player.blockPosition();
+        List<BlockPos> bufferRanked = WoodcutterBot.rankChestsForBase(
+                base.bufferChests, playerPos, java.util.Set.of(), base.beds, java.util.Set.of(), true, 12);
+        List<BlockPos> depositRanked = WoodcutterBot.rankChestsForBase(
+                base.depositChests, playerPos, java.util.Set.of(), base.beds, java.util.Set.of(), false, 12);
+        List<BlockPos> chests = WoodcutterBot.prioritizeBufferThenDeposit(bufferRanked, depositRanked);
+
+        if (chests.isEmpty()) {
+            finishDone(mc);
+            return;
+        }
+
+        BlockPos first = chests.get(0);
+        if (TravelService.chooseTravelMode(mc, cfg, first, false) == TravelService.TravelMode.ELYTRA_FLIGHT
+                && ctx.travel().startElytraGoto(mc, cfg, first, true)) {
+            pendingTravelDest = first;
+            phase = Phase.TRAVEL_TO_TARGET;
+            phaseAfterTravel = Phase.DEPOSIT_STEP;
+            stateTicks = 0;
+            return;
+        }
+
+        Item targetItem = BotInventoryHelper.itemById(targetItemId);
+        if (targetItem == null) {
+            finishDone(mc);
+            return;
+        }
+        depositor.start(chests, s -> !s.isEmpty() && s.is(targetItem), cfg.botChestClickDelay());
+        phase = Phase.DEPOSIT_STEP;
+        stateTicks = 0;
+    }
+
+    private void finishDone(Minecraft mc) {
+        chat(mc, "§a[ChunkVault] " + Lang.s("bot.univ.done",
+                VanillaRecipeCatalog.get().displayName(targetItemId), collectedCount()));
+        phase = Phase.DONE;
+    }
+
+    // --- Step Tickers ---
+
+    private void tickTransitDim(Minecraft mc, BotContext ctx) {
+        TravelService.PortalState ps = ctx.travel().tickPortalTransit(mc);
+        if (ps == TravelService.PortalState.DONE) {
+            Phase next = phaseAfterTransit;
+            phaseAfterTransit = Phase.IDLE;
+            switch (next) {
+                case FETCH_STEP -> beginFetchStep(mc, ctx.settings(), ctx, (ResourcePlanner.FetchFromBase) currentStep());
+                case MINE_STEP -> beginMineStep(mc, ctx.settings(), ctx, (ResourcePlanner.MineResource) currentStep());
+                case PLACE_WORKSTATION -> beginPlaceWorkstation(mc, ctx.settings(), ctx, (ResourcePlanner.PlaceWorkstation) currentStep());
+                case CRAFT_STEP -> beginCraftStep(mc, ctx.settings(), ctx, (ResourcePlanner.CraftItem) currentStep());
+                case SMELT_STEP -> beginSmeltStep(mc, ctx.settings(), ctx, (ResourcePlanner.SmeltItem) currentStep());
+                case SMITH_STEP -> beginSmithStep(mc, ctx.settings(), ctx, (ResourcePlanner.SmithItem) currentStep());
+                case DEPOSIT_STEP -> startFinalDeposit(mc, ctx.settings(), ctx);
+                default -> advanceToNextStep(ctx);
+            }
+        } else if (ps == TravelService.PortalState.FAILED) {
+            chat(mc, "§c[ChunkVault] " + Lang.s("bot.quartz.portal_failed"));
+            phase = Phase.FAILED;
+        }
+    }
+
+    private void tickTravelToTarget(Minecraft mc, ChunkVaultSettings cfg, BotContext ctx) {
+        if (stateTicks < 10) return;
+        ElytraAutopilot ap = ElytraAutopilot.get();
+        if (ap.state() == ElytraAutopilot.State.PAUSED_ALERT) {
+            ap.stop();
+        }
+        if (!ap.isActive() && !mc.player.isFallFlying()) {
+            MaintenanceService.get().prepareForGroundWork(mc, cfg);
+            Phase next = phaseAfterTravel;
+            phaseAfterTravel = Phase.IDLE;
+            pendingTravelDest = null;
+            switch (next) {
+                case FETCH_STEP -> beginFetchStep(mc, cfg, ctx, (ResourcePlanner.FetchFromBase) currentStep());
+                case PLACE_WORKSTATION -> {
+                    pendingPlacePos = findPlacementSpotNearPlayer(mc.level, mc.player);
+                    placeTicks = 0;
+                    placeAttempts = 0;
+                    phase = Phase.PLACE_WORKSTATION;
+                    stateTicks = 0;
+                }
+                case CRAFT_STEP -> beginCraftStep(mc, cfg, ctx, (ResourcePlanner.CraftItem) currentStep());
+                case SMELT_STEP -> beginSmeltStep(mc, cfg, ctx, (ResourcePlanner.SmeltItem) currentStep());
+                case SMITH_STEP -> beginSmithStep(mc, cfg, ctx, (ResourcePlanner.SmithItem) currentStep());
+                case DEPOSIT_STEP -> startFinalDeposit(mc, cfg, ctx);
+                default -> advanceToNextStep(ctx);
+            }
+        }
+    }
+
+    private void tickFetchStep(Minecraft mc, ChunkVaultSettings cfg, BotContext ctx) {
+        fetcher.tick();
+        if (fetcher.isFinished()) {
+            stepIndex++;
+            advanceToNextStep(ctx);
+        }
+    }
+
+    private void tickEscapeBaseZone(Minecraft mc, ChunkVaultSettings cfg, BotContext ctx) {
+        String curDim = mc.level.dimension().identifier().toString();
+        if (!BaseAreaStore.state().isProtectedWithMargin(mc.player.blockPosition(), curDim, 10)) {
+            BotDirectWalker.stop();
+            BaritoneBridge.stop();
+            phase = Phase.MINE_STEP;
+            stateTicks = 0;
+            return;
+        }
+        if (pendingEscapePos == null || stateTicks > 600) {
+            BotDirectWalker.stop();
+            BaritoneBridge.stop();
+            phase = Phase.MINE_STEP;
+            stateTicks = 0;
+            return;
+        }
+        if (mc.player.distanceToSqr(Vec3.atCenterOf(pendingEscapePos)) <= 100.0) {
+            if (BotDirectWalker.walkToward(mc.player, mc.level, Vec3.atCenterOf(pendingEscapePos), 1.5)
+                    == BotDirectWalker.WalkResult.STUCK && !BaritoneBridge.isBusy()) {
+                BotDirectWalker.stop();
+                BaritoneBridge.gotoNear(pendingEscapePos, 1);
+            }
+        } else {
+            BotDirectWalker.stop();
+            if (!BaritoneBridge.isBusy()) {
+                BaritoneBridge.gotoNear(pendingEscapePos, 1);
+            }
+        }
+    }
+
+    private void tickMineStep(Minecraft mc, ChunkVaultSettings cfg, BotContext ctx) {
+        if (!(currentStep() instanceof ResourcePlanner.MineResource mine)) {
+            stepIndex++;
+            advanceToNextStep(ctx);
+            return;
+        }
+
+        int curCount = BotInventoryHelper.countItemById(mc.player, mine.itemId());
+        if (curCount >= mineGoalInvCount) {
+            BaritoneBridge.stop();
+            BaritoneBridge.restoreAllMiningSettings();
+            mineBaritoneStarted = false;
+            stepIndex++;
+            advanceToNextStep(ctx);
+            return;
+        }
+
+        selectBestToolForMine(mc, cfg, mine);
+
+        if (!mineBaritoneStarted) {
+            List<Block> blocks = new ArrayList<>();
+            for (String bId : mine.blockIds()) {
+                Block b = BotInventoryHelper.blockById(bId);
+                if (b != null) blocks.add(b);
+            }
+            if (blocks.isEmpty()) {
+                phase = Phase.FAILED;
+                return;
+            }
+            BaritoneBridge.saveAndApplyAllowBreak(true);
+            BaritoneBridge.saveAndApplyAllowPlace(true);
+            BaritoneBridge.saveAndApplyMineScanDrops(true);
+            if (BaritoneBridge.startMineBlocks(0, blocks.toArray(new Block[0]))) {
+                mineBaritoneStarted = true;
+                mineIdleTicks = 0;
+            } else {
+                BaritoneBridge.restoreAllMiningSettings();
+                phase = Phase.FAILED;
+            }
+            return;
+        }
+
+        if (BaritoneBridge.isMineActive() || BaritoneBridge.isBusy()) {
+            mineIdleTicks = 0;
+        } else {
+            mineIdleTicks++;
+            if (mineIdleTicks >= 80) {
+                BaritoneBridge.stop();
+                BaritoneBridge.restoreAllMiningSettings();
+                mineBaritoneStarted = false;
+                if (BotInventoryHelper.countItemById(mc.player, mine.itemId()) > 0 || stateTicks > 600) {
+                    stepIndex++;
+                    advanceToNextStep(ctx);
+                }
+            }
+        }
+    }
+
+    private void tickPlaceWorkstation(Minecraft mc, ChunkVaultSettings cfg, BotContext ctx) {
+        if (!(currentStep() instanceof ResourcePlanner.PlaceWorkstation place)) {
+            stepIndex++;
+            advanceToNextStep(ctx);
+            return;
+        }
+        Block targetBlock = switch (place.blockItemId()) {
+            case "minecraft:furnace" -> Blocks.FURNACE;
+            case "minecraft:smithing_table" -> Blocks.SMITHING_TABLE;
+            default -> Blocks.CRAFTING_TABLE;
+        };
+        String dim = mc.level.dimension().identifier().toString();
+        BaseAreaStore.BaseState base = BaseAreaStore.state();
+
+        // Already placed?
+        if (pendingPlacePos != null && mc.level.getBlockState(pendingPlacePos).is(targetBlock)) {
+            if (targetBlock == Blocks.FURNACE) base.addFurnace(pendingPlacePos, dim);
+            else if (targetBlock == Blocks.SMITHING_TABLE) base.addSmithingTable(pendingPlacePos, dim);
+            else base.addCraftingTable(pendingPlacePos, dim);
+            stepIndex++;
+            advanceToNextStep(ctx);
+            return;
+        }
+
+        BlockPos nearbyExisting = findNearbyBlock(mc.level, mc.player.blockPosition(), targetBlock, 8);
+        if (nearbyExisting != null) {
+            if (targetBlock == Blocks.FURNACE) base.addFurnace(nearbyExisting, dim);
+            else if (targetBlock == Blocks.SMITHING_TABLE) base.addSmithingTable(nearbyExisting, dim);
+            else base.addCraftingTable(nearbyExisting, dim);
+            stepIndex++;
+            advanceToNextStep(ctx);
+            return;
+        }
+
+        if (pendingPlacePos == null) {
+            pendingPlacePos = findPlacementSpotNearPlayer(mc.level, mc.player);
+            if (pendingPlacePos == null) {
+                phase = Phase.FAILED;
+                return;
+            }
+        }
+
+        int itemSlot = BotInventoryHelper.findItemSlotById(mc.player, place.blockItemId());
+        if (itemSlot < 0) {
+            phase = Phase.FAILED;
+            return;
+        }
+        int hotbar = itemSlot < 9 ? itemSlot : BotInventoryHelper.findSpareHotbarSlot(mc.player.getInventory());
+        if (itemSlot >= 9) {
+            BotInventoryHelper.moveSlotToHotbar(mc, itemSlot, hotbar);
+            return;
+        }
+        if (mc.player.getInventory().getSelectedSlot() != hotbar) {
+            mc.player.getInventory().setSelectedSlot(hotbar);
+        }
+
+        placeTicks++;
+        if (placeTicks % 8 == 2) {
+            BlockPos floor = pendingPlacePos.below();
+            Vec3 hitPos = Vec3.atCenterOf(floor).add(0.0, 0.5, 0.0);
+            BotInventoryHelper.lookAt(mc.player, hitPos);
+            mc.gameMode.useItemOn(mc.player, InteractionHand.MAIN_HAND,
+                    new BlockHitResult(hitPos, Direction.UP, floor, false));
+            placeAttempts++;
+        }
+        if (placeAttempts > 6 || placeTicks > 100) {
+            phase = Phase.FAILED;
+        }
+    }
+
+    private void tickCraftStep(BotContext ctx) {
+        BotAutoCrafter.State st = crafter.tick();
+        if (!crafter.isFinished()) return;
+        if (st == BotAutoCrafter.State.FAILED) {
+            phase = Phase.FAILED;
+            return;
+        }
+        stepIndex++;
+        advanceToNextStep(ctx);
+    }
+
+    private void tickSmeltStep(BotContext ctx) {
+        BotAutoSmelter.State st = smelter.tick();
+        if (!smelter.isFinished()) return;
+        if (st == BotAutoSmelter.State.FAILED) {
+            phase = Phase.FAILED;
+            return;
+        }
+        stepIndex++;
+        advanceToNextStep(ctx);
+    }
+
+    private void tickSmithStep(BotContext ctx) {
+        BotAutoSmither.State st = smither.tick();
+        if (!smither.isFinished()) return;
+        if (st == BotAutoSmither.State.FAILED) {
+            phase = Phase.FAILED;
+            return;
+        }
+        stepIndex++;
+        advanceToNextStep(ctx);
+    }
+
+    private void tickDepositStep(Minecraft mc) {
+        BotChestDepositor.State st = depositor.tick();
+        if (!depositor.isFinished()) return;
+        if (st == BotChestDepositor.State.FAILED) {
+            phase = Phase.FAILED;
+            return;
+        }
+        finishDone(mc);
+    }
+
+    // --- Helpers ---
+
+    private void resetAllHelpers() {
+        fetcher.reset();
+        depositor.reset();
+        crafter.reset();
+        smelter.reset();
+        smither.reset();
+        safety.reset();
+        CombatGuard.reset();
+        plan = null;
+        stepIndex = 0;
+        mineBaritoneStarted = false;
+        mineIdleTicks = 0;
+        stateTicks = 0;
+        pendingTravelDest = null;
+        pendingEscapePos = null;
+        pendingPlacePos = null;
+        combatPauseLogged = false;
+    }
+
+    private void cleanupActiveControllers(Minecraft mc) {
+        BotDirectWalker.stop();
+        BaritoneBridge.stop();
+        BaritoneBridge.restoreAllMiningSettings();
+        if (mc != null) {
+            TravelService.get().resetPortalTransit();
+        }
+    }
+
+    private static void selectBestToolForMine(Minecraft mc, ChunkVaultSettings cfg, ResourcePlanner.MineResource mine) {
+        if (mc.player == null) return;
+        int slot;
+        if (mine.isWoodLog()) {
+            slot = BotInventoryHelper.findBestHealthyAxe(mc, cfg.botMinAxeDurability(), cfg.botAutoSwapAxe());
+        } else if (mine.requiresSilkTouch()) {
+            slot = BotInventoryHelper.findSilkTouchPickaxeSlot(mc.player);
+        } else if (mine.itemId().equals("minecraft:sand") || mine.itemId().equals("minecraft:red_sand")
+                || mine.itemId().equals("minecraft:gravel") || mine.itemId().equals("minecraft:flint")
+                || mine.itemId().equals("minecraft:dirt") || mine.itemId().equals("minecraft:clay_ball")
+                || mine.itemId().equals("minecraft:soul_sand") || mine.itemId().equals("minecraft:soul_soil")) {
+            slot = BotInventoryHelper.findBestShovelSlot(mc.player);
+        } else {
+            slot = BotInventoryHelper.findNonSilkPickaxeSlot(mc.player);
+        }
+        if (slot < 0) return;
+        int hotbar = slot < 9 ? slot : BotInventoryHelper.findSpareHotbarSlot(mc.player.getInventory());
+        if (slot >= 9) {
+            BotInventoryHelper.moveSlotToHotbar(mc, slot, hotbar);
+            return;
+        }
+        if (mc.player.getInventory().getSelectedSlot() != hotbar) {
+            mc.player.getInventory().setSelectedSlot(hotbar);
+        }
+    }
+
+    private static BlockPos findWorkstationPos(Minecraft mc, List<BlockPos> saved, Block expectedBlock) {
+        if (mc == null || mc.level == null || mc.player == null) return null;
+        if (saved != null) {
+            for (BlockPos p : saved) {
+                if (p == null) continue;
+                if (!mc.level.isLoaded(p) || mc.level.getBlockState(p).is(expectedBlock)) {
+                    return p;
+                }
+            }
+        }
+        return findNearbyBlock(mc.level, mc.player.blockPosition(), expectedBlock, 20);
+    }
+
+    private static BlockPos findNearbyBlock(ClientLevel level, BlockPos origin, Block block, int radius) {
+        if (level == null || origin == null || block == null) return null;
+        BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
+        BlockPos best = null;
+        double bestDist = Double.MAX_VALUE;
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dz = -radius; dz <= radius; dz++) {
+                for (int dy = -6; dy <= 6; dy++) {
+                    m.set(origin.getX() + dx, origin.getY() + dy, origin.getZ() + dz);
+                    if (level.getBlockState(m).is(block)) {
+                        double d = m.distSqr(origin);
+                        if (d < bestDist) {
+                            bestDist = d;
+                            best = m.immutable();
+                        }
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
+    private static BlockPos pickBaseWorkAnchor(BaseAreaStore.BaseState base, BlockPos fallback) {
+        if (base.craftingTables != null && !base.craftingTables.isEmpty()) return base.craftingTables.get(0);
+        if (base.furnaces != null && !base.furnaces.isEmpty()) return base.furnaces.get(0);
+        if (base.depositChests != null && !base.depositChests.isEmpty()) return base.depositChests.get(0);
+        if (base.bufferChests != null && !base.bufferChests.isEmpty()) return base.bufferChests.get(0);
+        if (base.effectiveBedPos() != null) return base.effectiveBedPos();
+        return fallback;
+    }
+
+    private static BlockPos findNearestPosOutsideBase(ClientLevel level, BlockPos origin, String dim, BaseAreaStore.BaseState base) {
+        for (int r = 12; r <= 96; r += 8) {
+            for (int[] dir : new int[][]{{r, 0}, {-r, 0}, {0, r}, {0, -r}, {r, r}, {-r, r}, {r, -r}, {-r, -r}}) {
+                BlockPos p = new BlockPos(origin.getX() + dir[0], origin.getY(), origin.getZ() + dir[1]);
+                if (!base.isProtectedWithMargin(p, dim, 12)) {
+                    return p;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static BlockPos findPlacementSpotNearPlayer(ClientLevel level, LocalPlayer player) {
+        if (level == null || player == null) return null;
+        BlockPos origin = player.blockPosition();
+        for (int r = 1; r <= 3; r++) {
+            for (int dx = -r; dx <= r; dx++) {
+                for (int dz = -r; dz <= r; dz++) {
+                    if (dx == 0 && dz == 0) continue;
+                    for (int dy = -1; dy <= 1; dy++) {
+                        BlockPos pos = origin.offset(dx, dy, dz);
+                        if (!level.getBlockState(pos).canBeReplaced()) continue;
+                        if (!LocalPathfinder.isSafeSolidFloor(level, pos.below())) continue;
+                        if (!level.getEntities(null, new AABB(pos)).isEmpty()) continue;
+                        return pos;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static void chat(Minecraft mc, String msg) {
+        if (mc != null && mc.player != null) {
+            mc.player.sendSystemMessage(Component.literal(msg));
+        }
+    }
+}
