@@ -9,7 +9,7 @@ import net.minecraft.world.phys.Vec3;
 import java.util.List;
 
 /**
- * Local 3D path-following ground-walking controller for short distances (<= 10-14 blocks).
+ * Local 3D path-following ground-walking controller for short/medium distances (up to 32 blocks).
  * Uses {@link LocalPathfinder} A* waypoints to steer around trunks, walls, low leaves,
  * cliffs, and pits instead of walking blindly into obstacles.
  */
@@ -99,6 +99,10 @@ public final class BotDirectWalker {
     }
 
     public static WalkResult walkToward(LocalPlayer player, ClientLevel level, Vec3 target, double stopDist) {
+        return walkToward(player, level, target, stopDist, 14);
+    }
+
+    public static WalkResult walkToward(LocalPlayer player, ClientLevel level, Vec3 target, double stopDist, int maxRadius) {
         if (player == null || level == null || target == null) {
             stop();
             return WalkResult.STUCK;
@@ -111,10 +115,11 @@ public final class BotDirectWalker {
             return WalkResult.ARRIVED;
         }
 
+        int searchRadius = Mth.clamp(maxRadius, 8, 32);
         BlockPos goalBlock = BlockPos.containing(target.x, target.y + 0.1, target.z);
         if (activePath == null || plannedGoalBlock == null || plannedGoalBlock.distSqr(goalBlock) > 2.25) {
             int tol = stopDist >= 0.7 ? 1 : 0;
-            List<BlockPos> found = planWithFallbackTolerance(level, player.blockPosition(), goalBlock, tol);
+            List<BlockPos> found = planWithFallbackTolerance(level, player.blockPosition(), goalBlock, searchRadius, tol);
             if (found == null) {
                 active = false;
                 forward = false;
@@ -139,7 +144,7 @@ public final class BotDirectWalker {
 
             if (stuckTicks >= 12 && replanAttempts == 0) {
                 int tol = stopDist >= 0.7 ? 1 : 0;
-                List<BlockPos> replanned = planWithFallbackTolerance(level, player.blockPosition(), goalBlock, tol);
+                List<BlockPos> replanned = planWithFallbackTolerance(level, player.blockPosition(), goalBlock, searchRadius, tol);
                 if (replanned == null) {
                     active = false;
                     forward = false;
@@ -199,10 +204,10 @@ public final class BotDirectWalker {
         return WalkResult.WALKING;
     }
 
-    private static List<BlockPos> planWithFallbackTolerance(ClientLevel level, BlockPos start, BlockPos goal, int tol) {
-        List<BlockPos> found = LocalPathfinder.findPath(level, start, goal, 14, tol);
+    private static List<BlockPos> planWithFallbackTolerance(ClientLevel level, BlockPos start, BlockPos goal, int radius, int tol) {
+        List<BlockPos> found = LocalPathfinder.findPath(level, start, goal, radius, tol);
         if (found == null && tol == 0) {
-            found = LocalPathfinder.findPath(level, start, goal, 14, 1);
+            found = LocalPathfinder.findPath(level, start, goal, radius, 1);
         }
         return found;
     }
