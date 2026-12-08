@@ -35,7 +35,7 @@ import java.util.function.Predicate;
  * Universal {@link GatherStrategy} for any vanilla block or item (single or multi-item batch):
  * builds a unified dependency plan via {@link ResourcePlanner} (base storage fetch ->
  * raw mining -> furnace/blast-furnace smelting -> workstation placement -> 2x2/3x3 crafting ->
- * smithing -> 2-tier base deposit / shulker stash).
+ * smithing -> base deposit / shulker stash fallback).
  */
 public final class UniversalGatherStrategy implements GatherStrategy {
 
@@ -51,8 +51,8 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         CRAFT_STEP,
         SMELT_STEP,
         SMITH_STEP,
-        STASH_STEP,
         DEPOSIT_STEP,
+        STASH_STEP,
         DONE,
         FAILED
     }
@@ -271,8 +271,8 @@ public final class UniversalGatherStrategy implements GatherStrategy {
             case CRAFT_STEP -> tickCraftStep(mc, ctx);
             case SMELT_STEP -> tickSmeltStep(mc, ctx);
             case SMITH_STEP -> tickSmithStep(mc, ctx);
-            case STASH_STEP -> tickStashStep(mc, cfg, ctx);
-            case DEPOSIT_STEP -> tickDepositStep(mc);
+            case DEPOSIT_STEP -> tickDepositStep(mc, cfg);
+            case STASH_STEP -> tickStashStep(mc);
             default -> {}
         }
 
@@ -310,7 +310,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
             case CRAFT_STEP -> Lang.s("bot.univ.status_craft", name);
             case SMELT_STEP -> Lang.s("bot.univ.status_smelt", name);
             case SMITH_STEP -> Lang.s("bot.univ.status_smith", name);
-            case STASH_STEP, DEPOSIT_STEP -> Lang.s("bot.univ.status_deposit", name);
+            case DEPOSIT_STEP, STASH_STEP -> Lang.s("bot.univ.status_deposit", name);
             default -> name + " (" + collectedCount() + "/" + targetCount + ")";
         };
     }
@@ -597,6 +597,11 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         if (finalCollectedSnapshot < 0) {
             finalCollectedSnapshot = collectedCount();
         }
+        if (targetItemSet.isEmpty()) {
+            finishDone(mc);
+            return;
+        }
+
         BaseAreaStore.BaseState base = BaseAreaStore.state();
         String baseDim = base.baseDimension != null ? base.baseDimension : "minecraft:overworld";
         String curDim = mc.level.dimension().identifier().toString();
@@ -611,6 +616,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
             return;
         }
 
+        Predicate<ItemStack> matchTarget = s -> !s.isEmpty() && targetItemSet.contains(s.getItem());
         BlockPos playerPos = mc.player.blockPosition();
         List<BlockPos> bufferRanked = WoodcutterBot.rankChestsForBase(
             base.bufferChests, playerPos, Set.of(), base.beds, Set.of(), true, 12);
@@ -619,24 +625,18 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         List<BlockPos> chests = WoodcutterBot.prioritizeBufferThenDeposit(bufferRanked, depositRanked);
 
         if (chests.isEmpty()) {
+            if (canUseShulkerFallback(cfg, mc.player)) {
+                stasher.start(cfg.botChestClickDelay(), matchTarget);
+                phase = Phase.STASH_STEP;
+                stateTicks = 0;
+                return;
+            }
             finishDone(mc);
             return;
         }
 
         BlockPos first = chests.get(0);
         if (startSmartTravelTo(mc, cfg, ctx, first, Phase.DEPOSIT_STEP)) {
-            return;
-        }
-
-        if (targetItemSet.isEmpty()) {
-            finishDone(mc);
-            return;
-        }
-        Predicate<ItemStack> matchTarget = s -> !s.isEmpty() && targetItemSet.contains(s.getItem());
-        if (cfg.botUseShulkers() && hasShulkerBoxInInventory(mc.player)) {
-            stasher.start(matchTarget, cfg.botChestClickDelay());
-            phase = Phase.STASH_STEP;
-            stateTicks = 0;
             return;
         }
 
@@ -943,36 +943,23 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         advanceToNextStep(ctx);
     }
 
-    private void tickStashStep(Minecraft mc, ChunkVaultSettings cfg, BotContext ctx) {
-        stasher.tick();
-        if (!stasher.isFinished()) return;
-
-        BaseAreaStore.BaseState base = BaseAreaStore.state();
-        BlockPos playerPos = mc.player.blockPosition();
-        List<BlockPos> bufferRanked = WoodcutterBot.rankChestsForBase(
-            base.bufferChests, playerPos, Set.of(), base.beds, Set.of(), true, 12);
-        List<BlockPos> depositRanked = WoodcutterBot.rankChestsForBase(
-            base.depositChests, playerPos, Set.of(), base.beds, Set.of(), false, 12);
-        List<BlockPos> chests = WoodcutterBot.prioritizeBufferThenDeposit(bufferRanked, depositRanked);
-
-        if (chests.isEmpty()) {
-            finishDone(mc);
-            return;
-        }
-        Predicate<ItemStack> matchTargetOrShulker = s -> !s.isEmpty()
-            && (targetItemSet.contains(s.getItem()) || isShulkerStack(s));
-        depositor.start(chests, matchTargetOrShulker, cfg.botChestClickDelay());
-        phase = Phase.DEPOSIT_STEP;
-        stateTicks = 0;
-    }
-
-    private void tickDepositStep(Minecraft mc) {
+    private void tickDepositStep(Minecraft mc, ChunkVaultSettings cfg) {
         BotChestDepositor.State st = depositor.tick();
         if (!depositor.isFinished()) return;
-        if (st == BotChestDepositor.State.FAILED) {
-            phase = Phase.FAILED;
+        if (st == BotChestDepositor.State.FAILED && canUseShulkerFallback(cfg, mc.player)
+                && hasRemainingTargetItems(mc.player)) {
+            Predicate<ItemStack> matchTarget = s -> !s.isEmpty() && targetItemSet.contains(s.getItem());
+            stasher.start(cfg.botChestClickDelay(), matchTarget);
+            phase = Phase.STASH_STEP;
+            stateTicks = 0;
             return;
         }
+        finishDone(mc);
+    }
+
+    private void tickStashStep(Minecraft mc) {
+        stasher.tick();
+        if (!stasher.isFinished()) return;
         finishDone(mc);
     }
 
@@ -1007,6 +994,22 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         if (mc != null) {
             TravelService.get().resetPortalTransit();
         }
+    }
+
+    private boolean hasRemainingTargetItems(LocalPlayer player) {
+        if (player == null || targetItemSet.isEmpty()) return false;
+        for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
+            ItemStack st = player.getInventory().getItem(i);
+            if (!st.isEmpty() && targetItemSet.contains(st.getItem())) return true;
+        }
+        return false;
+    }
+
+    private static boolean canUseShulkerFallback(ChunkVaultSettings cfg, LocalPlayer player) {
+        if (cfg == null || player == null) return false;
+        String mode = cfg.botSmartCleanupMode();
+        if ("OFF".equals(mode) || "BASE_CHEST".equals(mode)) return false;
+        return hasShulkerBoxInInventory(player);
     }
 
     private static boolean hasShulkerBoxInInventory(LocalPlayer player) {
