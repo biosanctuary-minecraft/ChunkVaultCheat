@@ -20,7 +20,7 @@ import java.util.Map;
 import java.util.PriorityQueue;
 
 /**
- * Fast bounded 3D local A* pathfinder for short distances (up to ~16 blocks).
+ * Fast bounded 3D local A* pathfinder for short/medium distances (up to 32 blocks).
  * Understands walls, open doors/gates, tree trunks, 1-block step-ups (with headroom check),
  * 1..2-block step-downs, and safe diagonal corner clearance.
  */
@@ -116,7 +116,7 @@ public final class LocalPathfinder {
             int goalTolerance
     ) {
         if (grid == null || start == null || goal == null) return null;
-        int radius = Mth.clamp(maxRadius, 4, 16);
+        int radius = Mth.clamp(maxRadius, 4, 32);
         int tol = Math.max(0, goalTolerance);
 
         BlockPos effectiveStart = snapStart(grid, start);
@@ -138,7 +138,7 @@ public final class LocalPathfinder {
         open.add(new Node(startKey, heuristic(startX, startY, startZ, goal)));
 
         int expansions = 0;
-        final int maxExpansions = 600;
+        final int maxExpansions = radius > 16 ? 2800 : 600;
         while (!open.isEmpty() && expansions < maxExpansions) {
             Node cur = open.poll();
             long curKey = cur.packed();
