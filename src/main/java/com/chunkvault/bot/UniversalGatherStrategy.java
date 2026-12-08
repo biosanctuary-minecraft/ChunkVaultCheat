@@ -513,7 +513,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         }
 
         // Tier 1: stash unneeded items into a Shulker Box in inventory
-        if (BotInventoryHelper.findShulkerBoxInInventory(mc.player) >= 0) {
+        if (hasShulkerBoxInInventory(mc.player)) {
             shulkerStasher.start(cfg.botChestClickDelay(), s -> !isProtectedFromUnload(s, protectedIds));
             if (!shulkerStasher.isFinished()) {
                 phaseAfterUnload = returnPhase;
@@ -649,6 +649,18 @@ public final class UniversalGatherStrategy implements GatherStrategy {
             if (inv.getItem(i).isEmpty()) free++;
         }
         return free;
+    }
+
+    private static boolean hasShulkerBoxInInventory(LocalPlayer player) {
+        if (player == null) return false;
+        var inv = player.getInventory();
+        for (int i = 0; i < 36; i++) {
+            ItemStack s = inv.getItem(i);
+            if (!s.isEmpty() && s.getItem() instanceof BlockItem bi && bi.getBlock() instanceof ShulkerBoxBlock) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // --- Step Initializers ---
