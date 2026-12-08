@@ -70,6 +70,34 @@ public final class BotDirectWalker {
         return jump;
     }
 
+    /**
+     * Immediate straight-line movement toward {@code target} without A* planning delay.
+     * Used by {@link BotDoorOpener} to clear button-activated doorways before the pulse ends.
+     */
+    public static WalkResult driveStraightToward(LocalPlayer player, Vec3 target, double stopDist) {
+        if (player == null || target == null) {
+            stop();
+            return WalkResult.STUCK;
+        }
+        double dx = target.x - player.getX();
+        double dz = target.z - player.getZ();
+        double distHoriz = Math.hypot(dx, dz);
+        if (distHoriz <= stopDist && Math.abs(target.y - player.getY()) <= 2.2) {
+            stop();
+            return WalkResult.ARRIVED;
+        }
+
+        float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+        player.setYRot(yaw);
+        player.yHeadRot = yaw;
+
+        active = true;
+        forward = true;
+        jump = player.isInWater() || (player.horizontalCollision && player.onGround());
+        lastDriveTick = tickClock;
+        return WalkResult.WALKING;
+    }
+
     public static WalkResult walkToward(LocalPlayer player, ClientLevel level, Vec3 target, double stopDist) {
         if (player == null || level == null || target == null) {
             stop();
