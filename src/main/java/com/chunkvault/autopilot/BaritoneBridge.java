@@ -1,5 +1,7 @@
 package com.chunkvault.autopilot;
 
+import com.chunkvault.state.BaseAreaStore;
+import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.level.block.Block;
@@ -173,11 +175,13 @@ public final class BaritoneBridge {
 
     public static boolean gotoBlock(BlockPos pos) {
         if (pos == null) return false;
+        applyBaseWalkSafetyIfNeeded(pos);
         return execute("goto " + pos.getX() + " " + pos.getY() + " " + pos.getZ());
     }
 
     public static boolean gotoNear(BlockPos pos, int radius) {
         if (pos == null || !isAvailable()) return false;
+        applyBaseWalkSafetyIfNeeded(pos);
         try {
             if (goalNearCtor != null && setGoalAndPathMethod != null) {
                 Object baritone = primaryBaritone();
@@ -193,6 +197,22 @@ public final class BaritoneBridge {
         } catch (Throwable ignored) {
         }
         return gotoBlock(pos);
+    }
+
+    /**
+     * Prevents Baritone from planning break/place shortcuts through protected Base Zones
+     * when walking to chests, crafting tables, furnaces, or smithing tables on the base.
+     */
+    private static void applyBaseWalkSafetyIfNeeded(BlockPos targetPos) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.level == null || mc.player == null) return;
+        String dim = mc.level.dimension().identifier().toString();
+        boolean inBase = BaseAreaStore.isProtectedWithMargin(mc.player.blockPosition(), dim, 4)
+                || (targetPos != null && BaseAreaStore.isProtectedWithMargin(targetPos, dim, 4));
+        if (inBase) {
+            saveAndApplyAllowBreak(false);
+            saveAndApplyAllowPlace(false);
+        }
     }
 
     public static boolean isMineActive() {
@@ -307,6 +327,8 @@ public final class BaritoneBridge {
     }
 
     public static void stop() {
+        restoreAllowBreak();
+        restoreAllowPlace();
         if (!isAvailable() || !isBusy()) {
             return;
         }
