@@ -7,6 +7,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.BasePressurePlateBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -18,6 +19,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
@@ -28,19 +30,8 @@ import java.util.Map;
 
 /**
  * Opens closed wooden/copper doors, fence gates, and redstone-activated iron doors
- * (buttons, levers, pressure plates) when pathfinding stalls on the way to a base target.
- * Uses local reachability checks to distinguish the outside (player-reachable) side from
- * the inside (goal-connected) side, avoiding wrong-room doors and inside-only activators.
- *
- * Fixes over the previous version:
- *  - cooldowns use wall-clock time (the old tick clock only advanced while the opener was active,
- *    so a failed door stayed blocked forever and the bot could not leave the room);
- *  - pressure plates: the bot now really steps ON the plate, holds it until the door opens,
- *    and falls back to a straight walk if A* / Baritone cannot path onto the plate;
- *  - Baritone is no longer re-issued every tick (that spammed path calculations and caused lag);
- *  - a failed activator is blacklisted so the next attempt tries another button/lever/plate;
- *  - activator search radius is larger (a plate is often 3-4 blocks before the door);
- *  - only the most promising doors get the expensive A* reachability checks.
+ * (buttons, levers, pressure plates) when pathfinding stalls on the way to a base target
+ * or while escaping a closed room on base.
  */
 public final class BotDoorOpener {
     public enum Result {
@@ -138,10 +129,6 @@ public final class BotDoorOpener {
         return Math.max(32, mc.options.getEffectiveRenderDistance() * 16);
     }
 
-    /**
-     * Searches closed doors/gates along the corridor between the player and {@code finalGoal}
-     * up to the player's effective render distance.
-     */
     public boolean tryEngage(Minecraft mc, BlockPos finalGoal) {
         if (mc == null || mc.player == null || mc.level == null || finalGoal == null) {
             return false;
@@ -221,7 +208,6 @@ public final class BotDoorOpener {
         return Result.RUNNING;
     }
 
-    /** Pressure plate: the bot has to stand ON the plate. Returns non-null only when the state changed. */
     private Result tickApproachPlate(Minecraft mc) {
         BlockPos plate = activePlan.interactPos();
         Vec3 plateCenter = Vec3.atBottomCenterOf(plate);
@@ -236,21 +222,18 @@ public final class BotDoorOpener {
         double distH = Math.hypot(plateCenter.x - mc.player.getX(), plateCenter.z - mc.player.getZ());
         double distV = Math.abs(plateCenter.y - mc.player.getY());
 
-        // 1) Local A* walker.
         if (!directWalkFailed && distH <= 28.0) {
             BotDirectWalker.WalkResult wr = BotDirectWalker.walkToward(mc.player, mc.level, plateCenter, 0.3, 30);
             if (wr == BotDirectWalker.WalkResult.STUCK) {
                 BotDirectWalker.stop();
                 directWalkFailed = true;
             } else if (wr == BotDirectWalker.WalkResult.ARRIVED && !isOnPlate(mc, plate)) {
-                // A* thinks we are there but we are not physically on the plate (height / offset mismatch).
                 BotDirectWalker.stop();
                 directWalkFailed = true;
             }
             return null;
         }
 
-        // 2) Plates have no collision: when close, just walk straight onto it.
         if (!straightFailed && distH <= 8.0 && distV <= 3.0) {
             double px = mc.player.getX();
             double pz = mc.player.getZ();
@@ -273,7 +256,6 @@ public final class BotDoorOpener {
             return null;
         }
 
-        // 3) Baritone, throttled (never every tick).
         issueBaritone(plate, 0);
         if (baritoneGaveUp()) {
             return failApproach(mc, "нет пути до пластины");
@@ -281,7 +263,6 @@ public final class BotDoorOpener {
         return null;
     }
 
-    /** Button / lever / wooden door / gate. Returns non-null only when the state changed. */
     private Result tickApproachInteract(Minecraft mc) {
         BlockPos interact = activePlan.interactPos();
         BlockPos stand = activePlan.standPos();
@@ -291,14 +272,13 @@ public final class BotDoorOpener {
         double distToInteractSq = mc.player.distanceToSqr(interactCenter);
         double distToStandHoriz = Math.hypot(standCenter.x - mc.player.getX(), standCenter.z - mc.player.getZ());
 
-        if (distToInteractSq <= 11.5) { // <= ~3.4 blocks reach
+        if (distToInteractSq <= 11.5) {
             BotDirectWalker.stop();
             BaritoneBridge.stop();
             transition(State.ACTIVATE);
             return Result.RUNNING;
         }
 
-        // Prefer LocalPathfinder A* directly to standPos within 28 blocks (avoids Baritone stalling on base porches).
         if (!directWalkFailed && distToStandHoriz <= 28.0) {
             BotDirectWalker.WalkResult wr = BotDirectWalker.walkToward(mc.player, mc.level, standCenter, 1.2, 30);
             if (wr == BotDirectWalker.WalkResult.ARRIVED) {
@@ -330,7 +310,6 @@ public final class BotDoorOpener {
         pathIssued = true;
     }
 
-    /** True when Baritone was asked enough times, is idle again, and we are still not there. */
     private boolean baritoneGaveUp() {
         return baritoneIssues >= MAX_BARITONE_ISSUES
             && stateTicks - lastBaritoneIssueTick >= 12
@@ -373,7 +352,6 @@ public final class BotDoorOpener {
             transition(State.PASS_THROUGH);
             return Result.RUNNING;
         }
-        // Second click only if the activator did not register (a lever would be toggled back off otherwise).
         if (stateTicks == 6 && !isActivatorPowered(mc.level, activePlan.interactPos())) {
             interactWithBlock(mc, activePlan.interactPos());
         }
@@ -383,7 +361,6 @@ public final class BotDoorOpener {
         return Result.RUNNING;
     }
 
-    /** Standing on the plate: stay still until the door opens. */
     private Result tickHoldPlate(Minecraft mc) {
         if (isDoorOpen(mc.level, activePlan.doorPos())) {
             alignedToDoorCenter = false;
@@ -425,7 +402,6 @@ public final class BotDoorOpener {
             return Result.DONE;
         }
 
-        // If the door closed before we crossed from the entry side, press / step on the activator again.
         if (!isDoorOpen(mc.level, activePlan.doorPos()) && distToEntry < distToExit && stateTicks > 4) {
             BotDirectWalker.stop();
             int maxReopen = activePlan.activatorIsPlate() ? MAX_PLATE_REOPENS : 1;
@@ -437,7 +413,6 @@ public final class BotDoorOpener {
             return failApproach(mc, "дверь закрылась раньше, чем бот прошёл");
         }
 
-        // Stage 1: align cleanly with the doorway center so we don't snag the doorframe after clicking a side button.
         if (!alignedToDoorCenter && distToDoor <= 0.65) {
             alignedToDoorCenter = true;
         }
@@ -479,7 +454,6 @@ public final class BotDoorOpener {
         );
     }
 
-    /** True when the player's feet are really on the plate (plate trigger area is ~0.75 x 0.75). */
     private static boolean isOnPlate(Minecraft mc, BlockPos plate) {
         double px = mc.player.getX();
         double py = mc.player.getY();
@@ -532,7 +506,6 @@ public final class BotDoorOpener {
         double corridorSq = (double) CORRIDOR_HALF_WIDTH * CORRIDOR_HALF_WIDTH;
         double renderSq = (double) renderBlocks * renderBlocks;
 
-        // Pass 1: cheap scan, no pathfinding.
         List<Candidate> candidates = new ArrayList<>();
         BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
 
@@ -564,7 +537,10 @@ public final class BotDoorOpener {
                     Long cdUntil = recentDoors.get(doorPos);
                     if (cdUntil != null && now < cdUntil) continue;
 
-                    double cheap = Math.sqrt(playerPos.distSqr(doorPos)) + Math.sqrt(doorPos.distSqr(finalGoal));
+                    // Prioritize nearby doors (crucial when trapped inside a room trying to exit).
+                    double distPlayer = Math.sqrt(playerPos.distSqr(doorPos));
+                    double distGoal = Math.sqrt(doorPos.distSqr(finalGoal));
+                    double cheap = distPlayer * 1.4 + distGoal * 0.6;
                     candidates.add(new Candidate(doorPos, cheap));
                 }
             }
@@ -575,12 +551,11 @@ public final class BotDoorOpener {
         }
         candidates.sort(Comparator.comparingDouble(Candidate::cheapScore));
 
-        // Pass 2: expensive reachability checks, only for the most promising doors.
         DoorPlan best = null;
         double bestScore = Double.MAX_VALUE;
         int limit = Math.min(candidates.size(), MAX_DOOR_EVALS);
         for (int i = 0; i < limit; i++) {
-            Scored s = evaluateDoor(level, playerPos, finalGoal, candidates.get(i).pos());
+            Scored s = evaluateDoor(mc, playerPos, finalGoal, candidates.get(i).pos());
             if (s != null && s.score() < bestScore) {
                 bestScore = s.score();
                 best = s.plan();
@@ -589,7 +564,8 @@ public final class BotDoorOpener {
         return best;
     }
 
-    private Scored evaluateDoor(ClientLevel level, BlockPos playerPos, BlockPos finalGoal, BlockPos doorPos) {
+    private Scored evaluateDoor(Minecraft mc, BlockPos playerPos, BlockPos finalGoal, BlockPos doorPos) {
+        ClientLevel level = mc.level;
         BlockState st = level.getBlockState(doorPos);
         Block block = st.getBlock();
         boolean isDoor = block instanceof DoorBlock;
@@ -603,13 +579,14 @@ public final class BotDoorOpener {
         BlockPos sideA = doorPos.relative(facing);
         BlockPos sideB = doorPos.relative(facing.getOpposite());
 
-        // Determine which side actually connects to the goal (inside) vs. player (outside)
-        // instead of relying on raw Euclidean distance through walls.
+        // Check both local A* reachability AND direct line-of-sight from the player's eyes.
+        // Line-of-sight immediately distinguishes the player's side of a closed door even when
+        // carpets, stairs, or slabs confuse A*!
         boolean aReachesGoal = canReachLocally(level, sideA, finalGoal, 24, 2);
         boolean bReachesGoal = canReachLocally(level, sideB, finalGoal, 24, 2);
 
-        boolean aFromPlayer = canReachLocally(level, playerPos, sideA, 30, 2);
-        boolean bFromPlayer = canReachLocally(level, playerPos, sideB, 30, 2);
+        boolean aFromPlayer = canReachLocally(level, playerPos, sideA, 30, 2) || hasClearLineTo(mc, sideA);
+        boolean bFromPlayer = canReachLocally(level, playerPos, sideB, 30, 2) || hasClearLineTo(mc, sideB);
 
         BlockPos entrySide;
         BlockPos exitSide;
@@ -617,19 +594,7 @@ public final class BotDoorOpener {
         boolean leadsToGoal;
         boolean playerCanReachEntry;
 
-        if (aReachesGoal && !bReachesGoal) {
-            exitSide = sideA;
-            entrySide = sideB;
-            entryDir = facing.getOpposite();
-            leadsToGoal = true;
-            playerCanReachEntry = bFromPlayer;
-        } else if (bReachesGoal && !aReachesGoal) {
-            exitSide = sideB;
-            entrySide = sideA;
-            entryDir = facing;
-            leadsToGoal = true;
-            playerCanReachEntry = aFromPlayer;
-        } else if (aFromPlayer && !bFromPlayer) {
+        if (aFromPlayer && !bFromPlayer) {
             entrySide = sideA;
             exitSide = sideB;
             entryDir = facing;
@@ -641,12 +606,24 @@ public final class BotDoorOpener {
             entryDir = facing.getOpposite();
             leadsToGoal = aReachesGoal;
             playerCanReachEntry = true;
+        } else if (aReachesGoal && !bReachesGoal) {
+            exitSide = sideA;
+            entrySide = sideB;
+            entryDir = facing.getOpposite();
+            leadsToGoal = true;
+            playerCanReachEntry = bFromPlayer;
+        } else if (bReachesGoal && !aReachesGoal) {
+            exitSide = sideB;
+            entrySide = sideA;
+            entryDir = facing;
+            leadsToGoal = true;
+            playerCanReachEntry = aFromPlayer;
         } else {
-            // Fallback when both or neither are within local A* range: pick side closer to goal as exit.
-            boolean aCloserToGoal = sideA.distSqr(finalGoal) <= sideB.distSqr(finalGoal);
-            exitSide = aCloserToGoal ? sideA : sideB;
-            entrySide = aCloserToGoal ? sideB : sideA;
-            entryDir = aCloserToGoal ? facing.getOpposite() : facing;
+            // Fallback: pick the side closer to the player as entry when escaping, or closer to goal as exit.
+            boolean aCloserToPlayer = playerPos.distSqr(sideA) <= playerPos.distSqr(sideB);
+            entrySide = aCloserToPlayer ? sideA : sideB;
+            exitSide = aCloserToPlayer ? sideB : sideA;
+            entryDir = aCloserToPlayer ? facing : facing.getOpposite();
             leadsToGoal = aReachesGoal || bReachesGoal;
             playerCanReachEntry = aFromPlayer || bFromPlayer;
         }
@@ -663,7 +640,7 @@ public final class BotDoorOpener {
 
         BlockPos standPos = findStandPos(level, entrySide, entryDir, interactPos);
         if (!playerCanReachEntry && playerPos.distSqr(standPos) <= 30.0 * 30.0) {
-            playerCanReachEntry = canReachLocally(level, playerPos, standPos, 30, 1);
+            playerCanReachEntry = canReachLocally(level, playerPos, standPos, 30, 1) || hasClearLineTo(mc, standPos);
         }
 
         BlockPos farExit = exitSide.relative(exitDir);
@@ -674,18 +651,25 @@ public final class BotDoorOpener {
         double exitToGoal = Math.sqrt(exitSide.distSqr(finalGoal));
         double progressTowardGoal = entryToGoal - exitToGoal;
 
-        // Massive priority for doors proven to connect directly to the goal room AND reachable by player.
-        double score = distPlayerToDoor + exitToGoal * 0.65 - progressTowardGoal * 6.0;
+        double score = distPlayerToDoor + exitToGoal * 0.55 - progressTowardGoal * 4.0;
         if (leadsToGoal) score -= 500.0;
         if (playerCanReachEntry) {
-            score -= 100.0;
+            score -= 300.0;
         } else if (playerPos.distSqr(standPos) <= 28.0 * 28.0) {
-            // Local A* says the entry side is not reachable. Do not drop the door completely
-            // (A* can be wrong around plates / slabs), just make it the last resort.
-            score += 200.0;
+            score += 250.0;
         }
 
         return new Scored(new DoorPlan(doorPos, interactPos, standPos, isPlate, entrySide, exitSide, passThrough), score);
+    }
+
+    private static boolean hasClearLineTo(Minecraft mc, BlockPos sidePos) {
+        if (mc == null || mc.player == null || mc.level == null || sidePos == null) return false;
+        Vec3 eye = mc.player.getEyePosition();
+        Vec3 target = Vec3.atCenterOf(sidePos);
+        if (eye.distanceToSqr(target) > 20.0 * 20.0) return false;
+        BlockHitResult hit = mc.level.clip(new ClipContext(
+            eye, target, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, mc.player));
+        return hit.getType() == HitResult.Type.MISS || hit.getBlockPos().equals(sidePos);
     }
 
     private static boolean canReachLocally(ClientLevel level, BlockPos from, BlockPos to, int maxRadius, int tol) {
@@ -738,11 +722,6 @@ public final class BotDoorOpener {
         return dx * dx + dz * dz;
     }
 
-    /**
-     * Finds the best button / lever / pressure plate for an iron door on the entry (player) side.
-     * Looks up to {@link #ACTIVATOR_RADIUS} blocks around the door and skips activators that
-     * already failed recently.
-     */
     private BlockPos findIronDoorActivator(
             ClientLevel level,
             BlockPos doorPos,
@@ -768,7 +747,6 @@ public final class BotDoorOpener {
 
                     double toEntry = m.distSqr(entrySide);
                     double toExit = m.distSqr(exitSide);
-                    // Only accept activators on the player's (entry) side of the iron door.
                     if (toEntry > toExit + 0.5) continue;
 
                     BlockPos cand = m.immutable();
@@ -808,7 +786,6 @@ public final class BotDoorOpener {
             if (success) {
                 recentDoors.put(door, now + DOOR_COOLDOWN_MS);
             } else if (!activePlan.interactPos().equals(door)) {
-                // Iron door: blame the activator, keep the door itself available for another activator.
                 badActivators.put(activePlan.interactPos(), now + BAD_ACTIVATOR_MS);
                 recentDoors.put(door, now + IRON_RETRY_COOLDOWN_MS);
             } else {
