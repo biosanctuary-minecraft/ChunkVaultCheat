@@ -162,6 +162,10 @@ public final class ChunkVaultSettings {
     private final Set<String> botAutoAllowTypes = new HashSet<>();
     private volatile boolean botSeedOverrideSet = false;
     private volatile long botSeedOverride = 0L;
+    private volatile boolean botNetherSeedOverrideSet = false;
+    private volatile long botNetherSeedOverride = 0L;
+    private volatile boolean botEndSeedOverrideSet = false;
+    private volatile long botEndSeedOverride = 0L;
     private volatile String botWoodType = "ANY";
     private volatile int botTargetLogs = 0;
     private volatile int botScanRadius = 48;
@@ -613,6 +617,13 @@ public final class ChunkVaultSettings {
     }
 
     public long autopilotStructureSeed() {
+        if (autopilotStructureType == StructureTargetType.STRONGHOLDS) {
+            if (botSeedOverrideSet) return botSeedOverride;
+            return autopilotStructureSeed;
+        }
+        if (botEndSeedOverrideSet) {
+            return botEndSeedOverride;
+        }
         return autopilotStructureSeed;
     }
 
@@ -627,7 +638,10 @@ public final class ChunkVaultSettings {
     }
 
     public boolean autopilotStructureSeedSet() {
-        return autopilotStructureSeedSet;
+        if (autopilotStructureType == StructureTargetType.STRONGHOLDS) {
+            return autopilotStructureSeedSet || botSeedOverrideSet;
+        }
+        return autopilotStructureSeedSet || botEndSeedOverrideSet;
     }
 
     public void setAutopilotStructureSeedSet(boolean value) {
@@ -800,14 +814,70 @@ public final class ChunkVaultSettings {
     }
 
     public void setBotSeedOverride(long seed) {
+        boolean changed = !this.botSeedOverrideSet || this.botSeedOverride != seed;
         this.botSeedOverride = seed;
         this.botSeedOverrideSet = true;
+        if (changed) {
+            SeedStructureLocator.get().invalidate();
+        }
         save();
     }
 
     public void clearBotSeedOverride() {
+        boolean changed = this.botSeedOverrideSet || this.botSeedOverride != 0L;
         this.botSeedOverrideSet = false;
         this.botSeedOverride = 0L;
+        if (changed) {
+            SeedStructureLocator.get().invalidate();
+        }
+        save();
+    }
+
+    public boolean botNetherSeedOverrideSet() {
+        return botNetherSeedOverrideSet;
+    }
+
+    public long botNetherSeedOverride() {
+        return botNetherSeedOverride;
+    }
+
+    public void setBotNetherSeedOverride(long seed) {
+        this.botNetherSeedOverride = seed;
+        this.botNetherSeedOverrideSet = true;
+        save();
+    }
+
+    public void clearBotNetherSeedOverride() {
+        this.botNetherSeedOverrideSet = false;
+        this.botNetherSeedOverride = 0L;
+        save();
+    }
+
+    public boolean botEndSeedOverrideSet() {
+        return botEndSeedOverrideSet;
+    }
+
+    public long botEndSeedOverride() {
+        return botEndSeedOverride;
+    }
+
+    public void setBotEndSeedOverride(long seed) {
+        boolean changed = !this.botEndSeedOverrideSet || this.botEndSeedOverride != seed;
+        this.botEndSeedOverride = seed;
+        this.botEndSeedOverrideSet = true;
+        if (changed) {
+            SeedStructureLocator.get().invalidate();
+        }
+        save();
+    }
+
+    public void clearBotEndSeedOverride() {
+        boolean changed = this.botEndSeedOverrideSet || this.botEndSeedOverride != 0L;
+        this.botEndSeedOverrideSet = false;
+        this.botEndSeedOverride = 0L;
+        if (changed) {
+            SeedStructureLocator.get().invalidate();
+        }
         save();
     }
 
@@ -816,6 +886,27 @@ public final class ChunkVaultSettings {
         if (autopilotStructureSeedSet) return OptionalLong.of(autopilotStructureSeed);
         if (useSeed) return OptionalLong.of(seed);
         return OptionalLong.empty();
+    }
+
+    public OptionalLong effectiveNetherSeed() {
+        if (botNetherSeedOverrideSet) return OptionalLong.of(botNetherSeedOverride);
+        return effectiveBotSeed();
+    }
+
+    public OptionalLong effectiveEndSeed() {
+        if (botEndSeedOverrideSet) return OptionalLong.of(botEndSeedOverride);
+        if (autopilotStructureSeedSet) return OptionalLong.of(autopilotStructureSeed);
+        return effectiveBotSeed();
+    }
+
+    public OptionalLong effectiveSeedForDimension(String dimensionId) {
+        if ("minecraft:the_nether".equals(dimensionId)) {
+            return effectiveNetherSeed();
+        }
+        if ("minecraft:the_end".equals(dimensionId)) {
+            return effectiveEndSeed();
+        }
+        return effectiveBotSeed();
     }
 
     public String botWoodType() {
@@ -1292,6 +1383,10 @@ public final class ChunkVaultSettings {
             }
             botSeedOverrideSet = Boolean.parseBoolean(p.getProperty("botSeedOverrideSet", "false"));
             botSeedOverride = Long.parseLong(p.getProperty("botSeedOverride", "0"));
+            botNetherSeedOverrideSet = Boolean.parseBoolean(p.getProperty("botNetherSeedOverrideSet", "false"));
+            botNetherSeedOverride = Long.parseLong(p.getProperty("botNetherSeedOverride", "0"));
+            botEndSeedOverrideSet = Boolean.parseBoolean(p.getProperty("botEndSeedOverrideSet", "false"));
+            botEndSeedOverride = Long.parseLong(p.getProperty("botEndSeedOverride", "0"));
             botWoodType = p.getProperty("botWoodType", "ANY");
             botTargetLogs = Math.max(0, Integer.parseInt(p.getProperty("botTargetLogs", "0")));
             botScanRadius = Math.max(16, Math.min(96, Integer.parseInt(p.getProperty("botScanRadius", "48"))));
@@ -1407,6 +1502,10 @@ public final class ChunkVaultSettings {
         }
         p.setProperty("botSeedOverrideSet", Boolean.toString(botSeedOverrideSet));
         p.setProperty("botSeedOverride", Long.toString(botSeedOverride));
+        p.setProperty("botNetherSeedOverrideSet", Boolean.toString(botNetherSeedOverrideSet));
+        p.setProperty("botNetherSeedOverride", Long.toString(botNetherSeedOverride));
+        p.setProperty("botEndSeedOverrideSet", Boolean.toString(botEndSeedOverrideSet));
+        p.setProperty("botEndSeedOverride", Long.toString(botEndSeedOverride));
         p.setProperty("botWoodType", botWoodType);
         p.setProperty("botTargetLogs", Integer.toString(botTargetLogs));
         p.setProperty("botScanRadius", Integer.toString(botScanRadius));
