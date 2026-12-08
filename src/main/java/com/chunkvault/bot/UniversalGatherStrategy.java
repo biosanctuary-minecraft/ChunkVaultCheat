@@ -84,6 +84,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
     private double escapeLastZ;
     private int escapeStuckTicks;
     private boolean escapePathIssued;
+    private int escapeLastGotoTick = -1000;
     private BlockPos pendingPlacePos;
 
     private int mineGoalInvCount;
@@ -382,7 +383,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
 
         TravelService.TravelMode mode = TravelService.chooseTravelMode(mc, cfg, dest, false);
         if (mode == TravelService.TravelMode.ELYTRA_FLIGHT
-                && ctx.travel().startElytraGoto(mc, cfg, dest, true)) {
+            && ctx.travel().startElytraGoto(mc, cfg, dest, true)) {
             pendingTravelDest = dest;
             travelWaitingForSurface = false;
             phase = Phase.TRAVEL_TO_TARGET;
@@ -476,6 +477,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
                 escapeLastZ = mc.player.getZ();
                 escapeStuckTicks = 0;
                 escapePathIssued = false;
+                escapeLastGotoTick = -1000;
                 phase = Phase.ESCAPE_BASE_ZONE;
                 stateTicks = 0;
                 return;
@@ -668,7 +670,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         if (ps == TravelService.PortalState.FAILED) {
             String targetDim = ctx.travel().portalTargetDim();
             if (targetDim != null && !targetDim.isEmpty()
-                    && targetDim.equals(mc.level.dimension().identifier().toString())) {
+                && targetDim.equals(mc.level.dimension().identifier().toString())) {
                 ps = TravelService.PortalState.DONE;
             }
         }
@@ -685,7 +687,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
     private void tickTravelToTarget(Minecraft mc, ChunkVaultSettings cfg, BotContext ctx) {
         if (travelWaitingForSurface) {
             if (pendingTravelDest == null
-                    || mc.player.blockPosition().distSqr(pendingTravelDest) <= 36.0 * 36.0) {
+                || mc.player.blockPosition().distSqr(pendingTravelDest) <= 36.0 * 36.0) {
                 BaritoneBridge.stop();
                 travelWaitingForSurface = false;
                 Phase next = phaseAfterTravel;
@@ -695,7 +697,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
                 return;
             }
             if (stateTicks % 20 == 10
-                    && TravelService.chooseTravelMode(mc, cfg, pendingTravelDest, false) == TravelService.TravelMode.ELYTRA_FLIGHT) {
+                && TravelService.chooseTravelMode(mc, cfg, pendingTravelDest, false) == TravelService.TravelMode.ELYTRA_FLIGHT) {
                 BaritoneBridge.stop();
                 if (ctx.travel().startElytraGoto(mc, cfg, pendingTravelDest, true)) {
                     travelWaitingForSurface = false;
@@ -774,19 +776,20 @@ public final class UniversalGatherStrategy implements GatherStrategy {
             }
         }
 
-        // If we're currently opening a closed door/button to exit a base room, let BotDoorOpener drive.
+        // If we're currently opening or walking through a door to exit a base room, let BotDoorOpener drive.
         if (escapeDoorOpener.isActive()) {
             BotDoorOpener.Result dr = escapeDoorOpener.tick(mc);
             if (dr == BotDoorOpener.Result.DONE || dr == BotDoorOpener.Result.FAILED) {
                 escapePathIssued = false;
                 escapeStuckTicks = 0;
+                escapeLastGotoTick = -1000;
                 escapeLastX = mc.player.getX();
                 escapeLastZ = mc.player.getZ();
             }
             return;
         }
 
-        if (Math.hypot(mc.player.getX() - escapeLastX, mc.player.getZ() - escapeLastZ) >= 0.3) {
+        if (Math.hypot(mc.player.getX() - escapeLastX, mc.player.getZ() - escapeLastZ) >= 0.35) {
             escapeLastX = mc.player.getX();
             escapeLastZ = mc.player.getZ();
             escapeStuckTicks = 0;
@@ -794,8 +797,8 @@ public final class UniversalGatherStrategy implements GatherStrategy {
             escapeStuckTicks++;
         }
 
-        boolean baritoneStoppedShort = escapePathIssued && !BaritoneBridge.isBusy() && stateTicks >= 20;
-        if (escapeStuckTicks >= 25 || baritoneStoppedShort) {
+        boolean baritoneStoppedShort = escapePathIssued && !BaritoneBridge.isBusy() && escapeStuckTicks >= 15;
+        if (escapeStuckTicks >= 35 || baritoneStoppedShort) {
             if (escapeDoorOpener.tryEngage(mc, pendingEscapePos)) {
                 escapePathIssued = false;
                 escapeStuckTicks = 0;
@@ -815,18 +818,22 @@ public final class UniversalGatherStrategy implements GatherStrategy {
 
         if (mc.player.distanceToSqr(Vec3.atCenterOf(pendingEscapePos)) <= 100.0) {
             if (BotDirectWalker.walkToward(mc.player, mc.level, Vec3.atCenterOf(pendingEscapePos), 1.5)
-                    == BotDirectWalker.WalkResult.STUCK) {
+                == BotDirectWalker.WalkResult.STUCK) {
                 BotDirectWalker.stop();
-                if (!escapeDoorOpener.tryEngage(mc, pendingEscapePos) && !BaritoneBridge.isBusy()) {
-                    BaritoneBridge.gotoNear(pendingEscapePos, 1);
+                if (!escapeDoorOpener.tryEngage(mc, pendingEscapePos)
+                    && !BaritoneBridge.isBusy()
+                    && (stateTicks - escapeLastGotoTick >= 30)) {
+                    BaritoneBridge.gotoXZ(pendingEscapePos.getX(), pendingEscapePos.getZ());
                     escapePathIssued = true;
+                    escapeLastGotoTick = stateTicks;
                 }
             }
         } else {
             BotDirectWalker.stop();
-            if (!escapePathIssued || !BaritoneBridge.isBusy()) {
-                BaritoneBridge.gotoNear(pendingEscapePos, 1);
+            if ((!escapePathIssued || !BaritoneBridge.isBusy()) && (stateTicks - escapeLastGotoTick >= 30)) {
+                BaritoneBridge.gotoXZ(pendingEscapePos.getX(), pendingEscapePos.getZ());
                 escapePathIssued = true;
+                escapeLastGotoTick = stateTicks;
             }
         }
     }
@@ -1007,7 +1014,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         BotChestDepositor.State st = depositor.tick();
         if (!depositor.isFinished()) return;
         if (st == BotChestDepositor.State.FAILED && canUseShulkerFallback(cfg, mc.player)
-                && hasRemainingTargetItems(mc.player)) {
+            && hasRemainingTargetItems(mc.player)) {
             Predicate<ItemStack> matchTarget = s -> !s.isEmpty() && targetItemSet.contains(s.getItem());
             stasher.start(cfg.botChestClickDelay(), matchTarget);
             phase = Phase.STASH_STEP;
@@ -1046,6 +1053,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         pendingEscapePos = null;
         escapeStuckTicks = 0;
         escapePathIssued = false;
+        escapeLastGotoTick = -1000;
         pendingPlacePos = null;
         combatPauseLogged = false;
         finalCollectedSnapshot = -1;
@@ -1097,9 +1105,9 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         } else if (mine.requiresSilkTouch()) {
             slot = BotInventoryHelper.findSilkTouchPickaxeSlot(mc.player);
         } else if (mine.itemId().equals("minecraft:sand") || mine.itemId().equals("minecraft:red_sand")
-                || mine.itemId().equals("minecraft:gravel") || mine.itemId().equals("minecraft:flint")
-                || mine.itemId().equals("minecraft:dirt") || mine.itemId().equals("minecraft:clay_ball")
-                || mine.itemId().equals("minecraft:soul_sand") || mine.itemId().equals("minecraft:soul_soil")) {
+            || mine.itemId().equals("minecraft:gravel") || mine.itemId().equals("minecraft:flint")
+            || mine.itemId().equals("minecraft:dirt") || mine.itemId().equals("minecraft:clay_ball")
+            || mine.itemId().equals("minecraft:soul_sand") || mine.itemId().equals("minecraft:soul_soil")) {
             slot = BotInventoryHelper.findBestShovelSlot(mc.player);
         } else {
             slot = BotInventoryHelper.findNonSilkPickaxeSlot(mc.player);
@@ -1123,10 +1131,10 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         if (inputItemId == null || inputItemId.isEmpty()) return false;
         String id = VanillaRecipeCatalog.normalizeId(inputItemId);
         if (id.equals("minecraft:raw_iron")
-                || id.equals("minecraft:raw_gold")
-                || id.equals("minecraft:raw_copper")
-                || id.equals("minecraft:ancient_debris")
-                || id.endsWith("_ore")) {
+            || id.equals("minecraft:raw_gold")
+            || id.equals("minecraft:raw_copper")
+            || id.equals("minecraft:ancient_debris")
+            || id.endsWith("_ore")) {
             return true;
         }
         return (id.startsWith("minecraft:iron_") || id.startsWith("minecraft:golden_") || id.startsWith("minecraft:chainmail_"))
