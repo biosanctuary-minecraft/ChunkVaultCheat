@@ -7,6 +7,8 @@ import net.minecraft.tags.FluidTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.FenceGateBlock;
 import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.ArrayList;
@@ -19,7 +21,7 @@ import java.util.PriorityQueue;
 
 /**
  * Fast bounded 3D local A* pathfinder for short distances (up to ~16 blocks).
- * Understands walls, tree trunks, 1-block step-ups (with headroom check),
+ * Understands walls, open doors/gates, tree trunks, 1-block step-ups (with headroom check),
  * 1..2-block step-downs, and safe diagonal corner clearance.
  */
 public final class LocalPathfinder {
@@ -49,23 +51,29 @@ public final class LocalPathfinder {
     public static boolean isSafePassable(ClientLevel level, BlockPos pos) {
         if (level == null || pos == null || !level.hasChunkAt(pos)) return false;
         BlockState st = level.getBlockState(pos);
+        Block b = st.getBlock();
+        if (b instanceof DoorBlock && st.getValue(DoorBlock.OPEN)) {
+            return true;
+        }
+        if (b instanceof FenceGateBlock && st.getValue(FenceGateBlock.OPEN)) {
+            return true;
+        }
         if (!st.getCollisionShape(level, pos).isEmpty()) return false;
         if (st.getFluidState().is(FluidTags.LAVA)) return false;
-        Block b = st.getBlock();
         return !isHazardBlock(b) && b != Blocks.COBWEB;
     }
 
     private static boolean isHazardBlock(Block b) {
         return b == Blocks.LAVA
-                || b == Blocks.FIRE
-                || b == Blocks.SOUL_FIRE
-                || b == Blocks.MAGMA_BLOCK
-                || b == Blocks.CACTUS
-                || b == Blocks.CAMPFIRE
-                || b == Blocks.SOUL_CAMPFIRE
-                || b == Blocks.SWEET_BERRY_BUSH
-                || b == Blocks.POWDER_SNOW
-                || b == Blocks.WITHER_ROSE;
+            || b == Blocks.FIRE
+            || b == Blocks.SOUL_FIRE
+            || b == Blocks.MAGMA_BLOCK
+            || b == Blocks.CACTUS
+            || b == Blocks.CAMPFIRE
+            || b == Blocks.SOUL_CAMPFIRE
+            || b == Blocks.SWEET_BERRY_BUSH
+            || b == Blocks.POWDER_SNOW
+            || b == Blocks.WITHER_ROSE;
     }
 
     public static WalkGrid fromLevel(ClientLevel level) {
@@ -85,8 +93,8 @@ public final class LocalPathfinder {
 
     public static boolean isStandable(WalkGrid grid, int x, int y, int z) {
         return grid.isSolidFloor(x, y - 1, z)
-                && grid.isPassable(x, y, z)
-                && grid.isPassable(x, y + 1, z);
+            && grid.isPassable(x, y, z)
+            && grid.isPassable(x, y + 1, z);
     }
 
     public static List<BlockPos> findPath(
