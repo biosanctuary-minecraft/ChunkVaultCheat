@@ -195,9 +195,20 @@ public final class GathererBot {
 
     private boolean advanceNext(BotContext ctx) {
         GatherRequest next;
+        List<GatherRequest> itemBatch = null;
         synchronized (this) {
             if (!queue.isEmpty()) {
                 next = queue.remove(0);
+                if (next.kind() == GatherRequest.ResourceKind.ITEM) {
+                    List<GatherRequest> batch = new ArrayList<>();
+                    batch.add(next);
+                    while (!queue.isEmpty() && queue.get(0).kind() == GatherRequest.ResourceKind.ITEM) {
+                        batch.add(queue.remove(0));
+                    }
+                    if (batch.size() > 1) {
+                        itemBatch = batch;
+                    }
+                }
             } else {
                 ChunkVaultSettings cfg = ctx.settings();
                 next = new GatherRequest(GatherRequest.ResourceKind.WOOD, cfg.botWoodType(), cfg.botTargetLogs());
@@ -214,7 +225,10 @@ public final class GathererBot {
         }
         currentRequest = next;
         currentStrategy = strategy;
-        if (!strategy.start(next, ctx)) {
+        boolean started = (itemBatch != null && strategy instanceof UniversalGatherStrategy univ)
+                ? univ.startBatch(itemBatch, ctx)
+                : strategy.start(next, ctx);
+        if (!started) {
             currentRequest = null;
             currentStrategy = null;
             active = false;
