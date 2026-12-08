@@ -64,6 +64,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
     private final BotAutoSmelter smelter;
     private final BotAutoSmither smither;
     private final BotSafety safety;
+    private final BotDoorOpener escapeDoorOpener = new BotDoorOpener();
 
     private ResourcePlanner.CraftingPlan plan;
     private final List<ResourcePlanner.TargetItem> targetItems = new ArrayList<>();
@@ -79,6 +80,10 @@ public final class UniversalGatherStrategy implements GatherStrategy {
     private BlockPos pendingTravelDest;
     private boolean travelWaitingForSurface;
     private BlockPos pendingEscapePos;
+    private double escapeLastX;
+    private double escapeLastZ;
+    private int escapeStuckTicks;
+    private boolean escapePathIssued;
     private BlockPos pendingPlacePos;
 
     private int mineGoalInvCount;
@@ -465,6 +470,12 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         if (base.isProtectedWithMargin(mc.player.blockPosition(), curDim, 10)) {
             pendingEscapePos = findNearestPosOutsideBase(mc.level, mc.player.blockPosition(), curDim, base);
             if (pendingEscapePos != null) {
+                escapeDoorOpener.reset();
+                escapeDoorOpener.clearCooldowns();
+                escapeLastX = mc.player.getX();
+                escapeLastZ = mc.player.getZ();
+                escapeStuckTicks = 0;
+                escapePathIssued = false;
                 phase = Phase.ESCAPE_BASE_ZONE;
                 stateTicks = 0;
                 return;
@@ -744,29 +755,78 @@ public final class UniversalGatherStrategy implements GatherStrategy {
     private void tickEscapeBaseZone(Minecraft mc, ChunkVaultSettings cfg, BotContext ctx) {
         String curDim = mc.level.dimension().identifier().toString();
         if (!BaseAreaStore.state().isProtectedWithMargin(mc.player.blockPosition(), curDim, 10)) {
+            escapeDoorOpener.reset();
             BotDirectWalker.stop();
             BaritoneBridge.stop();
             phase = Phase.MINE_STEP;
             stateTicks = 0;
             return;
         }
-        if (pendingEscapePos == null || stateTicks > 600) {
-            BotDirectWalker.stop();
-            BaritoneBridge.stop();
-            phase = Phase.MINE_STEP;
-            stateTicks = 0;
+        if (pendingEscapePos == null) {
+            pendingEscapePos = findNearestPosOutsideBase(mc.level, mc.player.blockPosition(), curDim, BaseAreaStore.state());
+            if (pendingEscapePos == null) {
+                escapeDoorOpener.reset();
+                BotDirectWalker.stop();
+                BaritoneBridge.stop();
+                chat(mc, "§c[ChunkVault] Не удалось найти выход за пределы базы");
+                phase = Phase.FAILED;
+                return;
+            }
+        }
+
+        // If we're currently opening a closed door/button to exit a base room, let BotDoorOpener drive.
+        if (escapeDoorOpener.isActive()) {
+            BotDoorOpener.Result dr = escapeDoorOpener.tick(mc);
+            if (dr == BotDoorOpener.Result.DONE || dr == BotDoorOpener.Result.FAILED) {
+                escapePathIssued = false;
+                escapeStuckTicks = 0;
+                escapeLastX = mc.player.getX();
+                escapeLastZ = mc.player.getZ();
+            }
             return;
         }
+
+        if (Math.hypot(mc.player.getX() - escapeLastX, mc.player.getZ() - escapeLastZ) >= 0.3) {
+            escapeLastX = mc.player.getX();
+            escapeLastZ = mc.player.getZ();
+            escapeStuckTicks = 0;
+        } else {
+            escapeStuckTicks++;
+        }
+
+        boolean baritoneStoppedShort = escapePathIssued && !BaritoneBridge.isBusy() && stateTicks >= 20;
+        if (escapeStuckTicks >= 25 || baritoneStoppedShort) {
+            if (escapeDoorOpener.tryEngage(mc, pendingEscapePos)) {
+                escapePathIssued = false;
+                escapeStuckTicks = 0;
+                return;
+            }
+        }
+
+        // Never start mining while still trapped inside the protected base zone.
+        if (stateTicks > 1200) {
+            escapeDoorOpener.reset();
+            BotDirectWalker.stop();
+            BaritoneBridge.stop();
+            chat(mc, "§c[ChunkVault] Не удалось выйти за пределы базы для добычи");
+            phase = Phase.FAILED;
+            return;
+        }
+
         if (mc.player.distanceToSqr(Vec3.atCenterOf(pendingEscapePos)) <= 100.0) {
             if (BotDirectWalker.walkToward(mc.player, mc.level, Vec3.atCenterOf(pendingEscapePos), 1.5)
-                    == BotDirectWalker.WalkResult.STUCK && !BaritoneBridge.isBusy()) {
+                    == BotDirectWalker.WalkResult.STUCK) {
                 BotDirectWalker.stop();
-                BaritoneBridge.gotoNear(pendingEscapePos, 1);
+                if (!escapeDoorOpener.tryEngage(mc, pendingEscapePos) && !BaritoneBridge.isBusy()) {
+                    BaritoneBridge.gotoNear(pendingEscapePos, 1);
+                    escapePathIssued = true;
+                }
             }
         } else {
             BotDirectWalker.stop();
-            if (!BaritoneBridge.isBusy()) {
+            if (!escapePathIssued || !BaritoneBridge.isBusy()) {
                 BaritoneBridge.gotoNear(pendingEscapePos, 1);
+                escapePathIssued = true;
             }
         }
     }
@@ -973,6 +1033,8 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         smelter.reset();
         smither.reset();
         safety.reset();
+        escapeDoorOpener.reset();
+        escapeDoorOpener.clearCooldowns();
         CombatGuard.reset();
         plan = null;
         stepIndex = 0;
@@ -982,12 +1044,15 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         pendingTravelDest = null;
         travelWaitingForSurface = false;
         pendingEscapePos = null;
+        escapeStuckTicks = 0;
+        escapePathIssued = false;
         pendingPlacePos = null;
         combatPauseLogged = false;
         finalCollectedSnapshot = -1;
     }
 
     private void cleanupActiveControllers(Minecraft mc) {
+        escapeDoorOpener.reset();
         BotDirectWalker.stop();
         BaritoneBridge.stop();
         BaritoneBridge.restoreAllMiningSettings();
