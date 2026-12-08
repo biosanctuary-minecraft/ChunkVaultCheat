@@ -79,6 +79,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
     private Phase phaseAfterTravel = Phase.IDLE;
     private BlockPos pendingTravelDest;
     private boolean travelWaitingForSurface;
+    private int surfaceLastCmdTick = -1000;
     private BlockPos pendingEscapePos;
     private double escapeLastX;
     private double escapeLastZ;
@@ -374,10 +375,10 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         }
     }
 
-    // --- Smart Travel (Elytra now OR walk out of mine -> switch to Elytra on surface) ---
+    // --- Smart Travel (Elytra now OR climb to surface -> switch to Elytra) ---
 
     private boolean startSmartTravelTo(Minecraft mc, ChunkVaultSettings cfg, BotContext ctx, BlockPos dest, Phase nextPhase) {
-        if (dest == null || mc.player == null) return false;
+        if (dest == null || mc.player == null || mc.level == null) return false;
         double distSq = mc.player.blockPosition().distSqr(dest);
         if (distSq <= 48.0 * 48.0) return false;
 
@@ -392,11 +393,19 @@ public final class UniversalGatherStrategy implements GatherStrategy {
             return true;
         }
 
-        // If far away and currently underground, walk out toward surface/destination and take off as soon as sky opens.
+        // Far away and currently underground: climb directly to the surface first, then take off on Elytra.
         if (distSq > 96.0 * 96.0 && TravelService.canUseElytraFromSurface(mc, cfg, dest)) {
             pendingTravelDest = dest;
             travelWaitingForSurface = true;
-            BaritoneBridge.gotoNear(dest, 3);
+            surfaceLastCmdTick = 0;
+            String curDim = mc.level.dimension().identifier().toString();
+            if (!BaseAreaStore.state().isProtectedWithMargin(mc.player.blockPosition(), curDim, 10)) {
+                BaritoneBridge.saveAndApplyAllowBreak(true);
+                BaritoneBridge.saveAndApplyAllowPlace(true);
+            }
+            if (!BaritoneBridge.execute("surface")) {
+                BaritoneBridge.gotoXZ(dest.getX(), dest.getZ());
+            }
             phase = Phase.TRAVEL_TO_TARGET;
             phaseAfterTravel = nextPhase;
             stateTicks = 0;
@@ -689,6 +698,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
             if (pendingTravelDest == null
                 || mc.player.blockPosition().distSqr(pendingTravelDest) <= 36.0 * 36.0) {
                 BaritoneBridge.stop();
+                BaritoneBridge.restoreAllMiningSettings();
                 travelWaitingForSurface = false;
                 Phase next = phaseAfterTravel;
                 phaseAfterTravel = Phase.IDLE;
@@ -696,17 +706,27 @@ public final class UniversalGatherStrategy implements GatherStrategy {
                 resumePhase(mc, cfg, ctx, next);
                 return;
             }
-            if (stateTicks % 20 == 10
+            if (stateTicks % 15 == 5
                 && TravelService.chooseTravelMode(mc, cfg, pendingTravelDest, false) == TravelService.TravelMode.ELYTRA_FLIGHT) {
                 BaritoneBridge.stop();
+                BaritoneBridge.restoreAllMiningSettings();
                 if (ctx.travel().startElytraGoto(mc, cfg, pendingTravelDest, true)) {
                     travelWaitingForSurface = false;
                     stateTicks = 0;
                     return;
                 }
             }
-            if (!BaritoneBridge.isBusy() && stateTicks > 20) {
-                BaritoneBridge.gotoNear(pendingTravelDest, 3);
+            if (!BaritoneBridge.isBusy() && (stateTicks - surfaceLastCmdTick >= 40)) {
+                surfaceLastCmdTick = stateTicks;
+                boolean underSky = mc.level.canSeeSky(mc.player.blockPosition().above());
+                if (!underSky) {
+                    if (!BaritoneBridge.execute("surface")) {
+                        BaritoneBridge.gotoXZ(pendingTravelDest.getX(), pendingTravelDest.getZ());
+                    }
+                } else {
+                    // Already under sky (e.g. ocean surface / tree canopy): move toward destination for clear takeoff
+                    BaritoneBridge.gotoXZ(pendingTravelDest.getX(), pendingTravelDest.getZ());
+                }
             }
             return;
         }
@@ -1050,6 +1070,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         stateTicks = 0;
         pendingTravelDest = null;
         travelWaitingForSurface = false;
+        surfaceLastCmdTick = -1000;
         pendingEscapePos = null;
         escapeStuckTicks = 0;
         escapePathIssued = false;
