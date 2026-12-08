@@ -305,12 +305,19 @@ public final class GathererBot {
     // --- Persistence across relogs and restarts ---
 
     private static Path queueFile() {
-        return FabricLoader.getInstance().getConfigDir().resolve("chunkvault_queue.txt");
+        try {
+            FabricLoader loader = FabricLoader.getInstance();
+            if (loader == null) return null;
+            Path cfgDir = loader.getConfigDir();
+            return cfgDir != null ? cfgDir.resolve("chunkvault_queue.txt") : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private synchronized void loadQueue() {
         Path file = queueFile();
-        if (!Files.isRegularFile(file)) {
+        if (file == null || !Files.isRegularFile(file)) {
             return;
         }
         try {
@@ -338,6 +345,8 @@ public final class GathererBot {
     }
 
     private synchronized void saveQueue() {
+        Path f = queueFile();
+        if (f == null) return;
         List<String> lines = new ArrayList<>(activeBatch.size() + queue.size());
         for (GatherRequest req : activeBatch) {
             lines.add(formatRequest(req));
@@ -346,7 +355,6 @@ public final class GathererBot {
             lines.add(formatRequest(req));
         }
         try {
-            Path f = queueFile();
             Files.createDirectories(f.getParent());
             Path tmp = f.resolveSibling(f.getFileName() + ".tmp");
             Files.write(tmp, lines, StandardCharsets.UTF_8);
