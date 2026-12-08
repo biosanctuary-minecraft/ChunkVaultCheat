@@ -9,7 +9,9 @@ import net.minecraft.world.inventory.AbstractFurnaceMenu;
 import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -170,7 +172,8 @@ public final class BotAutoSmelter {
             transition(State.LOAD_INPUT);
             return;
         }
-        if (mc.player.distanceToSqr(Vec3.atCenterOf(furnacePos)) <= 12.0) {
+        // Only open the furnace if within reach AND we actually have line-of-sight (not blocked by a wall or closed door).
+        if (mc.player.distanceToSqr(Vec3.atCenterOf(furnacePos)) <= 12.0 && hasLineOfSight(furnacePos)) {
             doorOpener.reset();
             BotDirectWalker.stop();
             BaritoneBridge.stop();
@@ -233,6 +236,15 @@ public final class BotAutoSmelter {
             BaritoneBridge.stop();
             fail("не удалось дойти до печи");
         }
+    }
+
+    private boolean hasLineOfSight(BlockPos targetPos) {
+        if (mc.player == null || mc.level == null || targetPos == null) return false;
+        Vec3 eye = mc.player.getEyePosition();
+        Vec3 center = Vec3.atCenterOf(targetPos);
+        BlockHitResult hit = mc.level.clip(new ClipContext(
+            eye, center, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, mc.player));
+        return hit.getType() == HitResult.Type.MISS || hit.getBlockPos().equals(targetPos);
     }
 
     private void tickOpenFurnace() {
