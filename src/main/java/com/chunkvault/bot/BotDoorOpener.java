@@ -132,6 +132,19 @@ public final class BotDoorOpener {
         badActivators.clear();
     }
 
+    public void clearCooldowns() {
+        recentDoors.clear();
+        badActivators.clear();
+    }
+
+    public boolean tryEngage(Minecraft mc, BlockPos finalGoal) {
+        return tryStart(mc, finalGoal, renderDistanceBlocks(mc));
+    }
+
+    public boolean tryEngage(Minecraft mc, BlockPos finalGoal, int searchRadius) {
+        return tryStart(mc, finalGoal, searchRadius);
+    }
+
     /** Returns the player's effective render distance in blocks (clamped to 32..192). */
     public static int renderDistanceBlocks(Minecraft mc) {
         if (mc == null || mc.options == null) return 96;
