@@ -19,9 +19,11 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
+import java.util.function.Predicate;
+
 /**
- * Safely places a buffer Shulker Box outside protected Base Zones, transfers non-essential
- * main-inventory clutter (slots 9..35), breaks the Shulker Box with a pickaxe, and collects the drop.
+ * Safely places a buffer Shulker Box, transfers non-essential main-inventory clutter (slots 9..35),
+ * breaks the Shulker Box with a pickaxe, and collects the drop.
  */
 public final class BotShulkerStasher {
     public enum State {
@@ -42,6 +44,7 @@ public final class BotShulkerStasher {
     private int stateTicks;
     private int transferCooldown;
     private int clickDelayTicks = 2;
+    private Predicate<ItemStack> itemFilter = s -> !BotInventoryHelper.isEssentialBotItem(s);
     private BlockPos placePos;
     private int shulkerCountBefore;
     private int lastMovedSlot = -1;
@@ -65,6 +68,7 @@ public final class BotShulkerStasher {
         state = State.IDLE;
         stateTicks = 0;
         transferCooldown = 0;
+        itemFilter = s -> !BotInventoryHelper.isEssentialBotItem(s);
         placePos = null;
         shulkerCountBefore = 0;
         lastMovedSlot = -1;
@@ -86,6 +90,10 @@ public final class BotShulkerStasher {
     }
 
     public void start(int clickDelayTicks) {
+        start(clickDelayTicks, s -> !BotInventoryHelper.isEssentialBotItem(s));
+    }
+
+    public void start(int clickDelayTicks, Predicate<ItemStack> customFilter) {
         reset();
         LocalPlayer player = mc.player;
         if (player == null || mc.level == null) {
@@ -97,6 +105,7 @@ public final class BotShulkerStasher {
             return;
         }
         this.clickDelayTicks = Math.max(1, clickDelayTicks);
+        this.itemFilter = customFilter != null ? customFilter : s -> !BotInventoryHelper.isEssentialBotItem(s);
         this.shulkerCountBefore = countAllShulkers(player);
         this.state = State.FIND_SPOT;
     }
@@ -129,7 +138,6 @@ public final class BotShulkerStasher {
             player.closeContainer();
             return;
         }
-        String dim = level.dimension().identifier().toString();
         BlockPos base = player.blockPosition();
         int[][] offsets = {
                 {1, 0}, {-1, 0}, {0, 1}, {0, -1},
@@ -244,7 +252,7 @@ public final class BotShulkerStasher {
         int slotToMove = -1;
         for (int i = playerStart; i < playerEnd; i++) {
             ItemStack s = menu.slots.get(i).getItem();
-            if (!s.isEmpty() && !BotInventoryHelper.isEssentialBotItem(s)) {
+            if (!s.isEmpty() && !BotInventoryHelper.isShulkerBox(s) && itemFilter.test(s)) {
                 slotToMove = i;
                 break;
             }
