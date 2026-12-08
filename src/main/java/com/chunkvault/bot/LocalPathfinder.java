@@ -5,10 +5,14 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.util.Mth;
+import net.minecraft.world.level.block.BasePressurePlateBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.ButtonBlock;
+import net.minecraft.world.level.block.CarpetBlock;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.FenceGateBlock;
+import net.minecraft.world.level.block.LeverBlock;
 import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.ArrayList;
@@ -21,8 +25,9 @@ import java.util.PriorityQueue;
 
 /**
  * Fast bounded 3D local A* pathfinder for short/medium distances (up to 32 blocks).
- * Understands walls, open doors/gates, tree trunks, 1-block step-ups (with headroom check),
- * 1..2-block step-downs, and safe diagonal corner clearance.
+ * Understands walls, open doors/gates, carpets, pressure plates, buttons/levers,
+ * tree trunks, 1-block step-ups (with headroom check), 1..2-block step-downs,
+ * and safe diagonal corner clearance.
  */
 public final class LocalPathfinder {
     public interface WalkGrid {
@@ -56,6 +61,12 @@ public final class LocalPathfinder {
             return true;
         }
         if (b instanceof FenceGateBlock && st.getValue(FenceGateBlock.OPEN)) {
+            return true;
+        }
+        if (b instanceof CarpetBlock
+                || b instanceof BasePressurePlateBlock
+                || b instanceof ButtonBlock
+                || b instanceof LeverBlock) {
             return true;
         }
         if (!st.getCollisionShape(level, pos).isEmpty()) return false;
