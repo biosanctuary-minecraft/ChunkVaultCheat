@@ -5,6 +5,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.network.chat.Component;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.level.block.BasePressurePlateBlock;
 import net.minecraft.world.level.block.Block;
@@ -23,8 +24,8 @@ import java.util.Map;
 
 /**
  * Opens closed wooden/copper doors, fence gates, and redstone-activated iron doors
- * (buttons, levers, pressure plates) when pathfinding stalls near a base entrance,
- * then dashes straight through the doorway before a button pulse expires.
+ * (buttons, levers, pressure plates) when pathfinding stalls on the way to a base target,
+ * scanning along the player-to-goal corridor across the player's full render distance.
  */
 public final class BotDoorOpener {
     public enum Result {
@@ -52,13 +53,16 @@ public final class BotDoorOpener {
     ) {}
 
     private static final long DOOR_COOLDOWN_TICKS = 160L;
+    private static final int CORRIDOR_HALF_WIDTH = 24;
 
     private final Map<BlockPos, Long> recentDoors = new HashMap<>();
     private State state = State.IDLE;
     private DoorPlan activePlan;
     private int stateTicks;
+    private int approachTimeoutTicks = 280;
     private int reopenAttempts;
     private boolean pathIssued;
+    private boolean alignedToDoorCenter;
     private long localClock;
 
     public boolean isActive() {
@@ -69,17 +73,24 @@ public final class BotDoorOpener {
         state = State.IDLE;
         activePlan = null;
         stateTicks = 0;
+        approachTimeoutTicks = 280;
         reopenAttempts = 0;
         pathIssued = false;
+        alignedToDoorCenter = false;
     }
 
     public void clearCooldowns() {
         recentDoors.clear();
     }
 
+    public static int renderDistanceBlocks(Minecraft mc) {
+        if (mc == null || mc.options == null) return 64;
+        return Math.max(32, mc.options.getEffectiveRenderDistance() * 16);
+    }
+
     /**
-     * Searches nearby closed doors/gates that lead toward {@code finalGoal}.
-     * Returns {@code true} if a suitable door (and activator for iron doors) was found and engaged.
+     * Searches closed doors/gates along the corridor between the player and {@code finalGoal}
+     * up to the player's effective render distance.
      */
     public boolean tryEngage(Minecraft mc, BlockPos finalGoal) {
         if (mc == null || mc.player == null || mc.level == null || finalGoal == null) {
@@ -97,8 +108,14 @@ public final class BotDoorOpener {
         this.activePlan = found;
         this.state = State.APPROACH_ACTIVATOR;
         this.stateTicks = 0;
+        double distToInteract = Math.sqrt(mc.player.blockPosition().distSqr(found.interactPos()));
+        this.approachTimeoutTicks = Math.max(240, (int) (distToInteract * 14.0) + 100);
         this.reopenAttempts = 0;
         this.pathIssued = false;
+        this.alignedToDoorCenter = false;
+        mc.player.sendSystemMessage(Component.literal(
+            "§7[ChunkVault] Открываю дверь (" + found.doorPos().getX() + ", "
+                + found.doorPos().getY() + ", " + found.doorPos().getZ() + ")..."));
         return true;
     }
 
@@ -123,9 +140,11 @@ public final class BotDoorOpener {
     }
 
     private Result tickApproach(Minecraft mc) {
-        if (isDoorOpen(mc.level, activePlan.doorPos())) {
+        if (isDoorOpen(mc.level, activePlan.doorPos())
+                && mc.player.distanceToSqr(Vec3.atCenterOf(activePlan.doorPos())) <= 16.0) {
             BotDirectWalker.stop();
             BaritoneBridge.stop();
+            alignedToDoorCenter = false;
             transition(State.PASS_THROUGH);
             return Result.RUNNING;
         }
@@ -140,10 +159,11 @@ public final class BotDoorOpener {
             if (distSq <= 1.0) {
                 BotDirectWalker.stop();
                 BaritoneBridge.stop();
+                alignedToDoorCenter = false;
                 transition(State.PASS_THROUGH);
                 return Result.RUNNING;
             }
-            if (distSq <= 100.0 && stateTicks < 50) {
+            if (distSq <= 64.0 && stateTicks < 45) {
                 if (BotDirectWalker.walkToward(mc.player, mc.level, targetCenter, 0.5)
                         == BotDirectWalker.WalkResult.STUCK) {
                     BotDirectWalker.stop();
@@ -162,7 +182,7 @@ public final class BotDoorOpener {
                 transition(State.ACTIVATE);
                 return Result.RUNNING;
             }
-            if (distSq <= 100.0 && stateTicks < 50) {
+            if (distSq <= 64.0 && stateTicks < 45) {
                 if (BotDirectWalker.walkToward(mc.player, mc.level, targetCenter, 2.4)
                         == BotDirectWalker.WalkResult.STUCK) {
                     BotDirectWalker.stop();
@@ -176,7 +196,7 @@ public final class BotDoorOpener {
             }
         }
 
-        if (stateTicks > 140) {
+        if (stateTicks > approachTimeoutTicks) {
             BotDirectWalker.stop();
             BaritoneBridge.stop();
             finishAndCooldown(false);
@@ -187,6 +207,7 @@ public final class BotDoorOpener {
 
     private Result tickActivate(Minecraft mc) {
         if (isDoorOpen(mc.level, activePlan.doorPos())) {
+            alignedToDoorCenter = false;
             transition(State.PASS_THROUGH);
             return Result.RUNNING;
         }
@@ -202,6 +223,7 @@ public final class BotDoorOpener {
 
     private Result tickWaitOpen(Minecraft mc) {
         if (isDoorOpen(mc.level, activePlan.doorPos())) {
+            alignedToDoorCenter = false;
             transition(State.PASS_THROUGH);
             return Result.RUNNING;
         }
@@ -216,10 +238,10 @@ public final class BotDoorOpener {
     }
 
     private Result tickPassThrough(Minecraft mc) {
+        Vec3 doorVec = Vec3.atBottomCenterOf(activePlan.doorPos());
         Vec3 passTarget = Vec3.atBottomCenterOf(activePlan.passThroughPos());
         Vec3 entryVec = Vec3.atBottomCenterOf(activePlan.entrySide());
         Vec3 exitVec = Vec3.atBottomCenterOf(activePlan.exitSide());
-        Vec3 doorVec = Vec3.atBottomCenterOf(activePlan.doorPos());
 
         double distToPass = Math.hypot(passTarget.x - mc.player.getX(), passTarget.z - mc.player.getZ());
         double distToEntry = Math.hypot(entryVec.x - mc.player.getX(), entryVec.z - mc.player.getZ());
@@ -244,14 +266,23 @@ public final class BotDoorOpener {
             return Result.FAILED;
         }
 
-        BotDirectWalker.WalkResult wr = BotDirectWalker.driveStraightToward(mc.player, passTarget, 0.75);
+        // Stage 1: align cleanly with the doorway center so we don't snag the doorframe after clicking a side button.
+        if (!alignedToDoorCenter && distToDoor <= 0.65) {
+            alignedToDoorCenter = true;
+        }
+        Vec3 steerTarget = alignedToDoorCenter ? passTarget : doorVec;
+        BotDirectWalker.WalkResult wr = BotDirectWalker.driveStraightToward(mc.player, steerTarget, 0.55);
         if (wr == BotDirectWalker.WalkResult.ARRIVED) {
-            BotDirectWalker.stop();
-            finishAndCooldown(true);
-            return Result.DONE;
+            if (!alignedToDoorCenter) {
+                alignedToDoorCenter = true;
+            } else {
+                BotDirectWalker.stop();
+                finishAndCooldown(true);
+                return Result.DONE;
+            }
         }
 
-        if (stateTicks > 40) {
+        if (stateTicks > 45) {
             BotDirectWalker.stop();
             finishAndCooldown(distToExit < distToEntry);
             return distToExit < distToEntry ? Result.DONE : Result.FAILED;
@@ -277,17 +308,37 @@ public final class BotDoorOpener {
     private DoorPlan findBestDoor(Minecraft mc, BlockPos finalGoal) {
         ClientLevel level = mc.level;
         BlockPos playerPos = mc.player.blockPosition();
-        BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
+        int renderBlocks = renderDistanceBlocks(mc);
+
+        int px = playerPos.getX();
+        int pz = playerPos.getZ();
+        int gx = finalGoal.getX();
+        int gz = finalGoal.getZ();
+
+        int minX = Math.max(px - renderBlocks, Math.min(px, gx) - CORRIDOR_HALF_WIDTH);
+        int maxX = Math.min(px + renderBlocks, Math.max(px, gx) + CORRIDOR_HALF_WIDTH);
+        int minZ = Math.max(pz - renderBlocks, Math.min(pz, gz) - CORRIDOR_HALF_WIDTH);
+        int maxZ = Math.min(pz + renderBlocks, Math.max(pz, gz) + CORRIDOR_HALF_WIDTH);
+        int minY = Math.max(-64, Math.min(playerPos.getY(), finalGoal.getY()) - 8);
+        int maxY = Math.min(319, Math.max(playerPos.getY(), finalGoal.getY()) + 8);
+
+        double corridorSq = (double) CORRIDOR_HALF_WIDTH * CORRIDOR_HALF_WIDTH;
+        double renderSq = (double) renderBlocks * renderBlocks;
 
         DoorPlan best = null;
         double bestScore = Double.MAX_VALUE;
-        int radius = 18;
+        BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
 
-        for (int dx = -radius; dx <= radius; dx++) {
-            for (int dz = -radius; dz <= radius; dz++) {
-                for (int dy = -3; dy <= 3; dy++) {
-                    m.set(playerPos.getX() + dx, playerPos.getY() + dy, playerPos.getZ() + dz);
-                    if (!level.isLoaded(m)) continue;
+        for (int x = minX; x <= maxX; x++) {
+            for (int z = minZ; z <= maxZ; z++) {
+                double dxp = x - px;
+                double dzp = z - pz;
+                if (dxp * dxp + dzp * dzp > renderSq) continue;
+                if (pointToSegmentDistSq(x, z, px, pz, gx, gz) > corridorSq) continue;
+                if (!level.hasChunk(x >> 4, z >> 4)) continue;
+
+                for (int y = minY; y <= maxY; y++) {
+                    m.set(x, y, z);
                     BlockState st = level.getBlockState(m);
                     Block block = st.getBlock();
 
@@ -319,7 +370,6 @@ public final class BotDoorOpener {
                     BlockPos exitSide = distA <= distB ? sideB : sideA;
                     Direction exitDir = distA <= distB ? facing.getOpposite() : facing;
 
-                    // Pick activator: direct click for wooden/copper doors & gates, redstone trigger for iron doors.
                     BlockPos interactPos = doorPos;
                     boolean isPlate = false;
                     if (st.is(Blocks.IRON_DOOR)) {
@@ -338,7 +388,7 @@ public final class BotDoorOpener {
                     double progressTowardGoal = entryToGoal - exitToGoal;
 
                     // Strongly prefer doors whose exit side is closer to the final workstation/chest.
-                    double score = distPlayerToDoor + exitToGoal * 0.45 - progressTowardGoal * 6.0;
+                    double score = distPlayerToDoor + exitToGoal * 0.65 - progressTowardGoal * 6.0;
                     if (score < bestScore) {
                         bestScore = score;
                         best = new DoorPlan(doorPos, interactPos, isPlate, entrySide, exitSide, passThrough);
@@ -347,6 +397,25 @@ public final class BotDoorOpener {
             }
         }
         return best;
+    }
+
+    private static double pointToSegmentDistSq(double x, double z, double ax, double az, double bx, double bz) {
+        double abx = bx - ax;
+        double abz = bz - az;
+        double lenSq = abx * abx + abz * abz;
+        if (lenSq < 1e-6) {
+            double dx = x - ax;
+            double dz = z - az;
+            return dx * dx + dz * dz;
+        }
+        double t = ((x - ax) * abx + (z - az) * abz) / lenSq;
+        if (t < 0.0) t = 0.0;
+        else if (t > 1.0) t = 1.0;
+        double cx = ax + t * abx;
+        double cz = az + t * abz;
+        double dx = x - cx;
+        double dz = z - cz;
+        return dx * dx + dz * dz;
     }
 
     private static BlockPos findIronDoorActivator(
