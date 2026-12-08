@@ -46,6 +46,7 @@ public final class BotDoorOpener {
     private record DoorPlan(
         BlockPos doorPos,
         BlockPos interactPos,
+        BlockPos standPos,
         boolean activatorIsPlate,
         BlockPos entrySide,
         BlockPos exitSide,
@@ -62,6 +63,7 @@ public final class BotDoorOpener {
     private int approachTimeoutTicks = 280;
     private int reopenAttempts;
     private boolean pathIssued;
+    private boolean directWalkFailed;
     private boolean alignedToDoorCenter;
     private long localClock;
 
@@ -76,6 +78,7 @@ public final class BotDoorOpener {
         approachTimeoutTicks = 280;
         reopenAttempts = 0;
         pathIssued = false;
+        directWalkFailed = false;
         alignedToDoorCenter = false;
     }
 
@@ -108,14 +111,17 @@ public final class BotDoorOpener {
         this.activePlan = found;
         this.state = State.APPROACH_ACTIVATOR;
         this.stateTicks = 0;
-        double distToInteract = Math.sqrt(mc.player.blockPosition().distSqr(found.interactPos()));
-        this.approachTimeoutTicks = Math.max(240, (int) (distToInteract * 14.0) + 100);
+        double distToStand = Math.sqrt(mc.player.blockPosition().distSqr(found.standPos()));
+        this.approachTimeoutTicks = Math.max(240, (int) (distToStand * 14.0) + 100);
         this.reopenAttempts = 0;
         this.pathIssued = false;
+        this.directWalkFailed = false;
         this.alignedToDoorCenter = false;
         mc.player.sendSystemMessage(Component.literal(
             "§7[ChunkVault] Открываю дверь (" + found.doorPos().getX() + ", "
-                + found.doorPos().getY() + ", " + found.doorPos().getZ() + ")..."));
+                + found.doorPos().getY() + ", " + found.doorPos().getZ()
+                + ") -> кнопка (" + found.interactPos().getX() + ", "
+                + found.interactPos().getY() + ", " + found.interactPos().getZ() + ")..."));
         return true;
     }
 
@@ -149,49 +155,61 @@ public final class BotDoorOpener {
             return Result.RUNNING;
         }
 
-        BlockPos target = activePlan.interactPos();
-        Vec3 targetCenter = activePlan.activatorIsPlate()
-            ? Vec3.atBottomCenterOf(target)
-            : Vec3.atCenterOf(target);
-        double distSq = mc.player.distanceToSqr(targetCenter);
+        BlockPos interact = activePlan.interactPos();
+        BlockPos stand = activePlan.standPos();
+        Vec3 interactCenter = activePlan.activatorIsPlate()
+            ? Vec3.atBottomCenterOf(interact)
+            : Vec3.atCenterOf(interact);
+        Vec3 standCenter = Vec3.atBottomCenterOf(stand);
+
+        double distToInteractSq = mc.player.distanceToSqr(interactCenter);
+        double distToStandHoriz = Math.hypot(standCenter.x - mc.player.getX(), standCenter.z - mc.player.getZ());
 
         if (activePlan.activatorIsPlate()) {
-            if (distSq <= 1.0) {
+            if (distToInteractSq <= 1.0) {
                 BotDirectWalker.stop();
                 BaritoneBridge.stop();
                 alignedToDoorCenter = false;
                 transition(State.PASS_THROUGH);
                 return Result.RUNNING;
             }
-            if (distSq <= 64.0 && stateTicks < 45) {
-                if (BotDirectWalker.walkToward(mc.player, mc.level, targetCenter, 0.5)
+            if (!directWalkFailed && distToStandHoriz <= 28.0) {
+                if (BotDirectWalker.walkToward(mc.player, mc.level, interactCenter, 0.5, 30)
                         == BotDirectWalker.WalkResult.STUCK) {
                     BotDirectWalker.stop();
-                    BaritoneBridge.gotoNear(target, 0);
+                    directWalkFailed = true;
+                    BaritoneBridge.gotoNear(interact, 0);
                     pathIssued = true;
                 }
             } else if (!pathIssued || !BaritoneBridge.isBusy()) {
                 BotDirectWalker.stop();
-                BaritoneBridge.gotoNear(target, 0);
+                BaritoneBridge.gotoNear(interact, 0);
                 pathIssued = true;
             }
         } else {
-            if (distSq <= 10.24) { // <= 3.2 blocks reach
+            if (distToInteractSq <= 11.5) { // <= ~3.4 blocks reach
                 BotDirectWalker.stop();
                 BaritoneBridge.stop();
                 transition(State.ACTIVATE);
                 return Result.RUNNING;
             }
-            if (distSq <= 64.0 && stateTicks < 45) {
-                if (BotDirectWalker.walkToward(mc.player, mc.level, targetCenter, 2.4)
-                        == BotDirectWalker.WalkResult.STUCK) {
+            // Prefer LocalPathfinder A* directly to standPos within 28 blocks (avoids Baritone stalling on base porches).
+            if (!directWalkFailed && distToStandHoriz <= 28.0) {
+                BotDirectWalker.WalkResult wr = BotDirectWalker.walkToward(mc.player, mc.level, standCenter, 1.2, 30);
+                if (wr == BotDirectWalker.WalkResult.ARRIVED) {
                     BotDirectWalker.stop();
-                    BaritoneBridge.gotoNear(target, 2);
+                    transition(State.ACTIVATE);
+                    return Result.RUNNING;
+                }
+                if (wr == BotDirectWalker.WalkResult.STUCK) {
+                    BotDirectWalker.stop();
+                    directWalkFailed = true;
+                    BaritoneBridge.gotoNear(stand, 1);
                     pathIssued = true;
                 }
             } else if (!pathIssued || !BaritoneBridge.isBusy()) {
                 BotDirectWalker.stop();
-                BaritoneBridge.gotoNear(target, 2);
+                BaritoneBridge.gotoNear(stand, 1);
                 pathIssued = true;
             }
         }
@@ -368,7 +386,8 @@ public final class BotDoorOpener {
 
                     BlockPos entrySide = distA <= distB ? sideA : sideB;
                     BlockPos exitSide = distA <= distB ? sideB : sideA;
-                    Direction exitDir = distA <= distB ? facing.getOpposite() : facing;
+                    Direction entryDir = distA <= distB ? facing : facing.getOpposite();
+                    Direction exitDir = entryDir.getOpposite();
 
                     BlockPos interactPos = doorPos;
                     boolean isPlate = false;
@@ -379,6 +398,7 @@ public final class BotDoorOpener {
                         isPlate = level.getBlockState(activator).getBlock() instanceof BasePressurePlateBlock;
                     }
 
+                    BlockPos standPos = findStandPos(level, entrySide, entryDir, interactPos);
                     BlockPos farExit = exitSide.relative(exitDir);
                     BlockPos passThrough = isClearStep(level, farExit) ? farExit : exitSide;
 
@@ -391,12 +411,31 @@ public final class BotDoorOpener {
                     double score = distPlayerToDoor + exitToGoal * 0.65 - progressTowardGoal * 6.0;
                     if (score < bestScore) {
                         bestScore = score;
-                        best = new DoorPlan(doorPos, interactPos, isPlate, entrySide, exitSide, passThrough);
+                        best = new DoorPlan(doorPos, interactPos, standPos, isPlate, entrySide, exitSide, passThrough);
                     }
                 }
             }
         }
         return best;
+    }
+
+    private static BlockPos findStandPos(ClientLevel level, BlockPos entrySide, Direction entryDir, BlockPos interactPos) {
+        BlockPos[] candidates = {
+            entrySide,
+            entrySide.below(),
+            entrySide.relative(entryDir),
+            entrySide.relative(entryDir).below(),
+            interactPos,
+            interactPos.below(),
+            interactPos.relative(entryDir),
+            interactPos.relative(entryDir).below()
+        };
+        for (BlockPos c : candidates) {
+            if (isClearStep(level, c)) {
+                return c;
+            }
+        }
+        return entrySide;
     }
 
     private static double pointToSegmentDistSq(double x, double z, double ax, double az, double bx, double bz) {
@@ -441,10 +480,9 @@ public final class BotDoorOpener {
 
                     double toEntry = m.distSqr(entrySide);
                     double toExit = m.distSqr(exitSide);
-                    // Skip activators clearly on the far (inside) side of the locked iron door.
-                    if (toEntry > toExit + 2.5) continue;
+                    // Only accept activators on the player's (entry) side of the iron door.
+                    if (toEntry > toExit + 0.5) continue;
 
-                    // Prefer pressure plate > lever > button, and closer to entry side.
                     double typePenalty = isPlate ? 0.0 : (isLever ? 0.5 : 1.0);
                     double score = toEntry + typePenalty;
                     if (score < bestScore) {
@@ -482,5 +520,6 @@ public final class BotDoorOpener {
         this.state = next;
         this.stateTicks = 0;
         this.pathIssued = false;
+        this.directWalkFailed = false;
     }
 }
