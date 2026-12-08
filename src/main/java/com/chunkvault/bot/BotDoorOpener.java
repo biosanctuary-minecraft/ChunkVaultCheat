@@ -376,7 +376,8 @@ public final class BotDoorOpener {
                 // Stage 3: straight-walk fallback for nearby targets (plates/doors right in front of us)
                 double distSq = horizontalDistSq(mc.player.position(), targetVec);
                 if (distSq <= 10.0 * 10.0) {
-                    if (BotDirectWalker.driveStraightToward(mc.player, targetVec, arrivalRadius)) {
+                    if (BotDirectWalker.driveStraightToward(mc.player, targetVec, arrivalRadius)
+                        == BotDirectWalker.WalkResult.ARRIVED) {
                         BotDirectWalker.stop();
                         if (activePlan.alreadyOpen()) {
                             state = State.PASS_THROUGH;
@@ -816,7 +817,7 @@ public final class BotDoorOpener {
         if (from == null || to == null) return false;
         double distSq = from.distSqr(to);
         if (distSq <= 2.25) return true;
-        if (distSq <= 32.0 * 32.0 && LocalPathfinder.findPath(level, from, to, 32) != null) {
+        if (distSq <= 32.0 * 32.0 && LocalPathfinder.findPath(level, from, to, 32, 1) != null) {
             return true;
         }
         return distSq <= 16.0 * 16.0 && hasClearLineToBlock(mc, to);
