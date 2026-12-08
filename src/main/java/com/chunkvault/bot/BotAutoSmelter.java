@@ -200,8 +200,9 @@ public final class BotAutoSmelter {
         }
 
         double distXZ = Math.hypot(furnacePos.getX() + 0.5 - mc.player.getX(), furnacePos.getZ() + 0.5 - mc.player.getZ());
-        boolean baritoneStoppedShort = pathIssued && !BaritoneBridge.isBusy() && stateTicks >= 25;
-        if (distXZ <= 32.0 && (walkStuckTicks >= 35 || baritoneStoppedShort)) {
+        int maxDoorScanDist = BotDoorOpener.renderDistanceBlocks(mc);
+        boolean baritoneStoppedShort = pathIssued && !BaritoneBridge.isBusy() && stateTicks >= 20;
+        if (distXZ <= maxDoorScanDist && (walkStuckTicks >= 30 || baritoneStoppedShort)) {
             if (doorOpener.tryEngage(mc, furnacePos)) {
                 pathIssued = false;
                 walkStuckTicks = 0;
@@ -226,7 +227,7 @@ public final class BotAutoSmelter {
             }
         }
 
-        if (stateTicks > 900) {
+        if (stateTicks > 1200) {
             doorOpener.reset();
             BotDirectWalker.stop();
             BaritoneBridge.stop();
