@@ -20,12 +20,14 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
  * Opens closed wooden/copper doors, fence gates, and redstone-activated iron doors
- * (buttons, levers, pressure plates) when pathfinding stalls on the way to a base target,
- * scanning along the player-to-goal corridor across the player's full render distance.
+ * (buttons, levers, pressure plates) when pathfinding stalls on the way to a base target.
+ * Uses local reachability checks to distinguish the outside (player-reachable) side from
+ * the inside (goal-connected) side, avoiding wrong-room doors and inside-only activators.
  */
 public final class BotDoorOpener {
     public enum Result {
@@ -381,12 +383,54 @@ public final class BotDoorOpener {
 
                     BlockPos sideA = doorPos.relative(facing);
                     BlockPos sideB = doorPos.relative(facing.getOpposite());
-                    double distA = playerPos.distSqr(sideA);
-                    double distB = playerPos.distSqr(sideB);
 
-                    BlockPos entrySide = distA <= distB ? sideA : sideB;
-                    BlockPos exitSide = distA <= distB ? sideB : sideA;
-                    Direction entryDir = distA <= distB ? facing : facing.getOpposite();
+                    // Determine which side actually connects to the goal (inside) vs. player (outside)
+                    // instead of relying on raw Euclidean distance through walls.
+                    boolean aReachesGoal = canReachLocally(level, sideA, finalGoal, 24, 2);
+                    boolean bReachesGoal = canReachLocally(level, sideB, finalGoal, 24, 2);
+
+                    boolean aFromPlayer = canReachLocally(level, playerPos, sideA, 30, 2);
+                    boolean bFromPlayer = canReachLocally(level, playerPos, sideB, 30, 2);
+
+                    BlockPos entrySide;
+                    BlockPos exitSide;
+                    Direction entryDir;
+                    boolean leadsToGoal;
+                    boolean playerCanReachEntry;
+
+                    if (aReachesGoal && !bReachesGoal) {
+                        exitSide = sideA;
+                        entrySide = sideB;
+                        entryDir = facing.getOpposite();
+                        leadsToGoal = true;
+                        playerCanReachEntry = bFromPlayer;
+                    } else if (bReachesGoal && !aReachesGoal) {
+                        exitSide = sideB;
+                        entrySide = sideA;
+                        entryDir = facing;
+                        leadsToGoal = true;
+                        playerCanReachEntry = aFromPlayer;
+                    } else if (aFromPlayer && !bFromPlayer) {
+                        entrySide = sideA;
+                        exitSide = sideB;
+                        entryDir = facing;
+                        leadsToGoal = bReachesGoal;
+                        playerCanReachEntry = true;
+                    } else if (bFromPlayer && !aFromPlayer) {
+                        entrySide = sideB;
+                        exitSide = sideA;
+                        entryDir = facing.getOpposite();
+                        leadsToGoal = aReachesGoal;
+                        playerCanReachEntry = true;
+                    } else {
+                        // Fallback when both or neither are within local A* range: pick side closer to goal as exit.
+                        boolean aCloserToGoal = sideA.distSqr(finalGoal) <= sideB.distSqr(finalGoal);
+                        exitSide = aCloserToGoal ? sideA : sideB;
+                        entrySide = aCloserToGoal ? sideB : sideA;
+                        entryDir = aCloserToGoal ? facing.getOpposite() : facing;
+                        leadsToGoal = aReachesGoal || bReachesGoal;
+                        playerCanReachEntry = aFromPlayer || bFromPlayer;
+                    }
                     Direction exitDir = entryDir.getOpposite();
 
                     BlockPos interactPos = doorPos;
@@ -399,6 +443,14 @@ public final class BotDoorOpener {
                     }
 
                     BlockPos standPos = findStandPos(level, entrySide, entryDir, interactPos);
+                    if (!playerCanReachEntry && playerPos.distSqr(standPos) <= 30.0 * 30.0) {
+                        playerCanReachEntry = canReachLocally(level, playerPos, standPos, 30, 1);
+                    }
+                    // If the door is within 30 blocks and the player cannot walk to its entry side at all, skip it.
+                    if (!playerCanReachEntry && playerPos.distSqr(standPos) <= 28.0 * 28.0) {
+                        continue;
+                    }
+
                     BlockPos farExit = exitSide.relative(exitDir);
                     BlockPos passThrough = isClearStep(level, farExit) ? farExit : exitSide;
 
@@ -407,8 +459,11 @@ public final class BotDoorOpener {
                     double exitToGoal = Math.sqrt(exitSide.distSqr(finalGoal));
                     double progressTowardGoal = entryToGoal - exitToGoal;
 
-                    // Strongly prefer doors whose exit side is closer to the final workstation/chest.
+                    // Massive priority for doors proven to connect directly to the goal room AND reachable by player.
                     double score = distPlayerToDoor + exitToGoal * 0.65 - progressTowardGoal * 6.0;
+                    if (leadsToGoal) score -= 500.0;
+                    if (playerCanReachEntry) score -= 100.0;
+
                     if (score < bestScore) {
                         bestScore = score;
                         best = new DoorPlan(doorPos, interactPos, standPos, isPlate, entrySide, exitSide, passThrough);
@@ -417,6 +472,18 @@ public final class BotDoorOpener {
             }
         }
         return best;
+    }
+
+    private static boolean canReachLocally(ClientLevel level, BlockPos from, BlockPos to, int maxRadius, int tol) {
+        if (from == null || to == null) return false;
+        if (Math.abs(from.getX() - to.getX()) > maxRadius || Math.abs(from.getZ() - to.getZ()) > maxRadius) {
+            return false;
+        }
+        if (Math.abs(from.getY() - to.getY()) > 8) {
+            return false;
+        }
+        List<BlockPos> path = LocalPathfinder.findPath(level, from, to, maxRadius, tol);
+        return path != null;
     }
 
     private static BlockPos findStandPos(ClientLevel level, BlockPos entrySide, Direction entryDir, BlockPos interactPos) {
