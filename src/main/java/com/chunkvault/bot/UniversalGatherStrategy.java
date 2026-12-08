@@ -1346,19 +1346,47 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         String curDim = mc.level.dimension().identifier().toString();
         String effectiveBaseDim = baseDim != null ? baseDim : "minecraft:overworld";
         boolean inBaseDim = curDim.equals(effectiveBaseDim);
+
+        if (!inBaseDim) {
+            if (saved != null) {
+                for (BlockPos p : saved) {
+                    if (p != null) return p;
+                }
+            }
+            return null;
+        }
+
+        BlockPos origin = mc.player.blockPosition();
+        BlockPos best = null;
+        double bestScore = Double.MAX_VALUE;
+
         if (saved != null) {
             for (BlockPos p : saved) {
                 if (p == null) continue;
-                // Do not validate Overworld workstation coordinates against Nether/End chunks.
-                if (!inBaseDim || !mc.level.isLoaded(p) || mc.level.getBlockState(p).is(expectedBlock)) {
-                    return p;
+                if (mc.level.isLoaded(p) && !mc.level.getBlockState(p).is(expectedBlock)) {
+                    continue;
+                }
+                double score = workstationScore(origin, p);
+                if (score < bestScore) {
+                    bestScore = score;
+                    best = p;
                 }
             }
         }
-        if (!inBaseDim) {
-            return null;
+
+        BlockPos nearby = findNearbyBlock(mc.level, origin, expectedBlock, 24);
+        if (nearby != null && workstationScore(origin, nearby) < bestScore) {
+            best = nearby;
         }
-        return findNearbyBlock(mc.level, mc.player.blockPosition(), expectedBlock, 20);
+        return best;
+    }
+
+    private static double workstationScore(BlockPos origin, BlockPos candidate) {
+        double dx = candidate.getX() - origin.getX();
+        double dy = candidate.getY() - origin.getY();
+        double dz = candidate.getZ() - origin.getZ();
+        // Strongly prefer workstations on the same floor/surface over underground basements.
+        return dx * dx + dz * dz + (dy * dy) * 9.0;
     }
 
     private static BlockPos findNearbyBlock(ClientLevel level, BlockPos origin, Block block, int radius) {
