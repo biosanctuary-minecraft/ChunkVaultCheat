@@ -10,7 +10,6 @@ import com.chunkvault.bot.GathererBot;
 import com.chunkvault.bot.IndexBaseChestsTask;
 import com.chunkvault.bot.StorageService;
 import com.chunkvault.bot.WoodType;
-import com.chunkvault.bot.WoodcutterBot;
 import com.chunkvault.state.BaseAreaStore;
 import com.chunkvault.state.ChunkVaultSettings;
 import com.mojang.blaze3d.platform.InputConstants;
@@ -34,7 +33,7 @@ import java.util.function.Supplier;
 
 /**
  * Native ChunkVault Bot & Base Management screen with 3 tabs:
- * Modules (Woodcutter + Seed + Travel + Safety), Base Zones & Portals, and Antigravity Approvals.
+ * Modules (Gatherer + Seeds + Travel + Safety), Base Zones & Portals, and Antigravity Approvals.
  */
 public class BotScreen extends Screen {
     private static final int TAB_MODULES = 0;
@@ -47,6 +46,12 @@ public class BotScreen extends Screen {
     private static final int HEADER_H = 24;
     private static final int SCROLLBAR_W = 8;
     private static final int SEED_W = 128;
+
+    private enum SeedTarget {
+        OVERWORLD,
+        NETHER,
+        END
+    }
 
     private static final Set<String> COLLAPSED_SECTIONS = new HashSet<>(Set.of(
             "mod.gatherer",
@@ -62,7 +67,7 @@ public class BotScreen extends Screen {
     }
 
     private void toggleSection(String sectionKey) {
-        applyBotSeed();
+        applyBotSeeds();
         if (!COLLAPSED_SECTIONS.add(sectionKey)) {
             COLLAPSED_SECTIONS.remove(sectionKey);
         }
@@ -84,8 +89,11 @@ public class BotScreen extends Screen {
     private int allowX0, allowX1, alwaysX0, alwaysX1, denyX0, denyX1, bannerBtnY0, bannerBtnY1;
 
     private EditBox botSeedBox;
+    private EditBox botNetherSeedBox;
+    private EditBox botEndSeedBox;
     private String botSeedText = "";
-    private int seedCopyX0, seedCopyX1;
+    private String botNetherSeedText = "";
+    private String botEndSeedText = "";
 
     private final List<Row> rows = new ArrayList<>();
 
@@ -97,8 +105,13 @@ public class BotScreen extends Screen {
         super(Lang.c("bot.screen.title"));
         this.parent = parent;
         this.activeTab = Math.max(0, Math.min(2, initialTab));
-        OptionalLong eff = ChunkVaultSettings.get().effectiveBotSeed();
-        this.botSeedText = eff.isPresent() ? Long.toString(eff.getAsLong()) : "";
+        ChunkVaultSettings cfg = ChunkVaultSettings.get();
+        OptionalLong effOw = cfg.effectiveBotSeed();
+        this.botSeedText = effOw.isPresent() ? Long.toString(effOw.getAsLong()) : "";
+        this.botNetherSeedText = cfg.botNetherSeedOverrideSet()
+                ? Long.toString(cfg.botNetherSeedOverride()) : "";
+        this.botEndSeedText = cfg.botEndSeedOverrideSet()
+                ? Long.toString(cfg.botEndSeedOverride()) : "";
     }
 
     @Override
@@ -122,15 +135,24 @@ public class BotScreen extends Screen {
         doneX0 = this.width / 2 - 64;
         doneX1 = this.width / 2 + 64;
 
-        botSeedBox = addRenderableWidget(new EditBox(this.font, listX0, 0, SEED_W, 18, Component.literal("bot_seed")));
-        botSeedBox.setMaxLength(32);
-        botSeedBox.setHint(Lang.c("autopilot.set.struct_seed_box"));
-        botSeedBox.setValue(botSeedText);
-        botSeedBox.setResponder(val -> botSeedText = val);
+        botSeedBox = createSeedBox("bot_seed_ow", botSeedText, val -> botSeedText = val);
+        botNetherSeedBox = createSeedBox("bot_seed_nether", botNetherSeedText, val -> botNetherSeedText = val);
+        botEndSeedBox = createSeedBox("bot_seed_end", botEndSeedText, val -> botEndSeedText = val);
 
         updateLayoutBounds();
         BuilderModule.get().refresh(this.minecraft);
         rebuildRows();
+    }
+
+    private EditBox createSeedBox(String name, String initialValue, Consumer<String> responder) {
+        EditBox box = addRenderableWidget(new EditBox(this.font, listX0, 0, SEED_W, 18, Component.literal(name)));
+        box.setMaxLength(32);
+        box.setHint(Lang.c("autopilot.set.struct_seed_box"));
+        box.setValue(initialValue);
+        box.setResponder(responder);
+        box.setVisible(false);
+        box.active = false;
+        return box;
     }
 
     private void updateLayoutBounds() {
@@ -269,18 +291,38 @@ public class BotScreen extends Screen {
                     }
 
                     rows.add(new ToggleRow(
-                            Lang.s("bot.sec.seed_travel"), Lang.s("bot.gather.show_sub"),
+                            "Сиды измерений и /cv полёт", Lang.s("bot.gather.show_sub"),
                             () -> showGatherTravelSub,
-                            v -> { showGatherTravelSub = v; rebuildRows(); }
+                            v -> {
+                                applyBotSeeds();
+                                showGatherTravelSub = v;
+                                rebuildRows();
+                            }
                     ));
                     if (showGatherTravelSub) {
                         rows.add(new ToggleRow(
-                                Lang.s("bot.set.seed_search"), Lang.s("bot.set.seed_search.desc"),
+                                "Поиск по сиду мира",
+                                "Офлайн-расчёт биомов, структур и точек по сиду вне зон базы",
                                 s::botUseSeedSearch, s::setBotUseSeedSearch
                         ));
-                        rows.add(new SeedRow(Lang.s("bot.set.world_seed"), Lang.s("bot.set.world_seed.desc")));
+                        rows.add(new SeedRow(
+                                SeedTarget.OVERWORLD,
+                                "Сид Верхнего мира",
+                                "Overworld: биомы, структуры и логика бота/базы"
+                        ));
+                        rows.add(new SeedRow(
+                                SeedTarget.NETHER,
+                                "Сид Незера",
+                                "The Nether (пусто = использовать сид Верхнего мира)"
+                        ));
+                        rows.add(new SeedRow(
+                                SeedTarget.END,
+                                "Сид Энда",
+                                "The End: города и корабли (пусто = общий сид)"
+                        ));
                         rows.add(new StepRow(
-                                Lang.s("bot.set.seed_radius"), Lang.s("bot.set.seed_radius.desc"),
+                                "Радиус поиска по сиду",
+                                "Максимальная дальность поиска биомов и точек по сиду",
                                 () -> s.botSeedSearchRadius() + "m",
                                 () -> s.setBotSeedSearchRadius(s.botSeedSearchRadius() - 500),
                                 () -> s.setBotSeedSearchRadius(s.botSeedSearchRadius() + 500)
@@ -292,7 +334,8 @@ public class BotScreen extends Screen {
                                 () -> s.setBotBaseExcludeMargin(s.botBaseExcludeMargin() + 8)
                         ));
                         rows.add(new ToggleRow(
-                                Lang.s("bot.set.use_elytra"), Lang.s("bot.set.use_elytra.desc"),
+                                Lang.s("bot.set.use_elytra"),
+                                "Летать на дальние цели и обратно на базу через /cv",
                                 s::botUseElytra, s::setBotUseElytra
                         ));
                         rows.add(new StepRow(
@@ -772,15 +815,42 @@ public class BotScreen extends Screen {
         scroll = Math.max(0, Math.min(maxScroll(), scroll));
     }
 
-    private void applyBotSeed() {
+    private void applyBotSeeds() {
+        ChunkVaultSettings cfg = ChunkVaultSettings.get();
+
         if (botSeedBox != null) botSeedText = botSeedBox.getValue();
-        String trimmed = botSeedText != null ? botSeedText.trim() : "";
-        if (trimmed.isEmpty()) {
-            ChunkVaultSettings.get().clearBotSeedOverride();
-            return;
+        String trimmedOw = botSeedText != null ? botSeedText.trim() : "";
+        if (trimmedOw.isEmpty()) {
+            cfg.clearBotSeedOverride();
+        } else {
+            BotSeedOracle.parseSeedString(trimmedOw).ifPresent(cfg::setBotSeedOverride);
         }
-        BotSeedOracle.parseSeedString(trimmed).ifPresent(ChunkVaultSettings.get()::setBotSeedOverride);
+
+        if (botNetherSeedBox != null) botNetherSeedText = botNetherSeedBox.getValue();
+        String trimmedNether = botNetherSeedText != null ? botNetherSeedText.trim() : "";
+        if (trimmedNether.isEmpty()) {
+            cfg.clearBotNetherSeedOverride();
+        } else {
+            BotSeedOracle.parseSeedString(trimmedNether).ifPresent(cfg::setBotNetherSeedOverride);
+        }
+
+        if (botEndSeedBox != null) botEndSeedText = botEndSeedBox.getValue();
+        String trimmedEnd = botEndSeedText != null ? botEndSeedText.trim() : "";
+        if (trimmedEnd.isEmpty()) {
+            cfg.clearBotEndSeedOverride();
+        } else {
+            BotSeedOracle.parseSeedString(trimmedEnd).ifPresent(cfg::setBotEndSeedOverride);
+        }
+
         com.chunkvault.save.ContainerDatabase.reclassifyWithSeedAndBase();
+    }
+
+    private EditBox boxForTarget(SeedTarget target) {
+        return switch (target) {
+            case OVERWORLD -> botSeedBox;
+            case NETHER -> botNetherSeedBox;
+            case END -> botEndSeedBox;
+        };
     }
 
     @Override
@@ -813,22 +883,28 @@ public class BotScreen extends Screen {
         int maxS = maxScroll();
         int contentRight = maxS > 0 ? listX1 - SCROLLBAR_W - 2 : listX1;
 
-        boolean seedVisible = false;
+        boolean owVisible = false;
+        boolean netherVisible = false;
+        boolean endVisible = false;
         g.enableScissor(listX0, listY0, contentRight, listY1);
         int y = listY0 - scroll;
         for (Row r : rows) {
             int rh = r.height();
             if (y + rh >= listY0 && y <= listY1) {
-                if (r instanceof SeedRow) {
-                    seedVisible = true;
-                    if (botSeedBox != null) {
-                        seedCopyX0 = contentRight - 52;
-                        seedCopyX1 = contentRight - 6;
-                        botSeedBox.setX(seedCopyX0 - 4 - SEED_W);
-                        botSeedBox.setY(y + 6);
+                if (r instanceof SeedRow sr) {
+                    EditBox box = boxForTarget(sr.target);
+                    if (box != null) {
+                        int copyX0 = contentRight - 52;
+                        box.setX(copyX0 - 4 - SEED_W);
+                        box.setY(y + 6);
                         boolean vis = y + 6 >= listY0 && y + 24 <= listY1;
-                        botSeedBox.setVisible(vis);
-                        botSeedBox.active = vis;
+                        box.setVisible(vis);
+                        box.active = vis;
+                        if (vis) {
+                            if (sr.target == SeedTarget.OVERWORLD) owVisible = true;
+                            else if (sr.target == SeedTarget.NETHER) netherVisible = true;
+                            else if (sr.target == SeedTarget.END) endVisible = true;
+                        }
                     }
                 }
                 r.render(g, listX0, y, contentRight, y + rh, mouseX, mouseY);
@@ -838,9 +914,17 @@ public class BotScreen extends Screen {
         }
         g.disableScissor();
 
-        if (!seedVisible && botSeedBox != null) {
+        if (!owVisible && botSeedBox != null) {
             botSeedBox.setVisible(false);
             botSeedBox.active = false;
+        }
+        if (!netherVisible && botNetherSeedBox != null) {
+            botNetherSeedBox.setVisible(false);
+            botNetherSeedBox.active = false;
+        }
+        if (!endVisible && botEndSeedBox != null) {
+            botEndSeedBox.setVisible(false);
+            botEndSeedBox.active = false;
         }
 
         if (maxS > 0) {
@@ -906,7 +990,7 @@ public class BotScreen extends Screen {
                 if (mx >= tabX0[i] && mx < tabX1[i] && my >= tabY0 && my < tabY1) {
                     if (activeTab != i) {
                         UiSound.click();
-                        applyBotSeed();
+                        applyBotSeeds();
                         activeTab = i;
                         scroll = 0;
                         rebuildRows();
@@ -1014,7 +1098,7 @@ public class BotScreen extends Screen {
 
     @Override
     public void onClose() {
-        applyBotSeed();
+        applyBotSeeds();
         BaseAreaStore.flushNow();
         Minecraft.getInstance().setScreenAndShow(parent);
     }
@@ -1223,8 +1307,13 @@ public class BotScreen extends Screen {
     }
 
     private final class SeedRow implements Row {
+        final SeedTarget target;
         private final String label, desc;
-        SeedRow(String label, String desc) { this.label = label; this.desc = desc; }
+        SeedRow(SeedTarget target, String label, String desc) {
+            this.target = target;
+            this.label = label;
+            this.desc = desc;
+        }
         @Override public void render(GuiGraphicsExtractor g, int x0, int y0, int x1, int y1, int mx, int my) {
             g.text(font, font.plainSubstrByWidth(label, (x1 - x0) - 200), x0 + 8, y0 + 5, 0xFFE8EEF8, false);
             g.text(font, font.plainSubstrByWidth(desc, (x1 - x0) - 200), x0 + 8, y0 + 17, 0xFF8894A8, false);
@@ -1233,13 +1322,34 @@ public class BotScreen extends Screen {
         @Override public boolean click(int x0, int y0, int x1, int y1, double mx, double my) {
             if (mx >= x1 - 52 && mx < x1 - 6) {
                 ChunkVaultSettings s = ChunkVaultSettings.get();
-                OptionalLong eff = s.autopilotStructureSeedSet()
-                        ? OptionalLong.of(s.autopilotStructureSeed())
-                        : (s.useSeed() ? OptionalLong.of(s.seed()) : OptionalLong.empty());
+                OptionalLong eff = switch (target) {
+                    case END -> s.autopilotStructureSeedSet()
+                            ? OptionalLong.of(s.autopilotStructureSeed())
+                            : (s.useSeed() ? OptionalLong.of(s.seed()) : s.effectiveBotSeed());
+                    case NETHER -> s.effectiveBotSeed().isPresent()
+                            ? s.effectiveBotSeed()
+                            : (s.useSeed() ? OptionalLong.of(s.seed()) : OptionalLong.empty());
+                    case OVERWORLD -> s.autopilotStructureSeedSet()
+                            ? OptionalLong.of(s.autopilotStructureSeed())
+                            : (s.useSeed() ? OptionalLong.of(s.seed()) : OptionalLong.empty());
+                };
                 if (eff.isPresent()) {
-                    botSeedText = Long.toString(eff.getAsLong());
-                    if (botSeedBox != null) botSeedBox.setValue(botSeedText);
-                    applyBotSeed();
+                    String val = Long.toString(eff.getAsLong());
+                    switch (target) {
+                        case OVERWORLD -> {
+                            botSeedText = val;
+                            if (botSeedBox != null) botSeedBox.setValue(val);
+                        }
+                        case NETHER -> {
+                            botNetherSeedText = val;
+                            if (botNetherSeedBox != null) botNetherSeedBox.setValue(val);
+                        }
+                        case END -> {
+                            botEndSeedText = val;
+                            if (botEndSeedBox != null) botEndSeedBox.setValue(val);
+                        }
+                    }
+                    applyBotSeeds();
                 }
                 return true;
             }
