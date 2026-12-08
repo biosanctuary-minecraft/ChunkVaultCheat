@@ -70,6 +70,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
     private BlockPos pendingTravelDest;
     private BlockPos pendingEscapePos;
     private BlockPos pendingPlacePos;
+    private int mineEscapeMargin = 48;
 
     private final Set<String> excludedStorageItems = new HashSet<>();
     private boolean storageAllowed = true;
@@ -386,13 +387,24 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         MaintenanceService.get().prepareForGroundWork(mc, cfg);
 
         BaseAreaStore.BaseState base = BaseAreaStore.state();
-        if (base.isProtectedWithMargin(mc.player.blockPosition(), curDim, 10)) {
-            pendingEscapePos = findNearestPosOutsideBase(mc.level, mc.player.blockPosition(), curDim, base);
-            if (pendingEscapePos != null) {
-                phase = Phase.ESCAPE_BASE_ZONE;
+        if (base.isProtectedWithMargin(mc.player.blockPosition(), curDim, mineEscapeMargin)) {
+            BlockPos escapeDest = pickSafeMiningOrigin(mc, curDim, base, mine, mineEscapeMargin);
+            if (escapeDest == null) {
+                failStep(mc, "Не найдена безопасная точка для добычи за пределами базы");
+                return;
+            }
+            if (TravelService.chooseTravelMode(mc, cfg, escapeDest, false) == TravelService.TravelMode.ELYTRA_FLIGHT
+                    && ctx.travel().startElytraGoto(mc, cfg, escapeDest, true)) {
+                pendingTravelDest = escapeDest;
+                phase = Phase.TRAVEL_TO_TARGET;
+                phaseAfterTravel = Phase.MINE_STEP;
                 stateTicks = 0;
                 return;
             }
+            pendingEscapePos = escapeDest;
+            phase = Phase.ESCAPE_BASE_ZONE;
+            stateTicks = 0;
+            return;
         }
         phase = Phase.MINE_STEP;
         stateTicks = 0;
@@ -506,6 +518,12 @@ public final class UniversalGatherStrategy implements GatherStrategy {
 
         smelter.start(smelt.inputItemId(), smelt.outputItemId(), smelt.count(),
                 smelt.fuelItemId(), smelt.fuelCount(), furnacePos, cfg.botChestClickDelay());
+        if (smelter.state() == BotAutoSmelter.State.FAILED) {
+            String reason = smelter.failReason();
+            smelter.reset();
+            failStep(mc, "Ошибка переплавки: " + (reason.isEmpty() ? "неизвестная причина" : reason));
+            return;
+        }
         phase = Phase.SMELT_STEP;
         stateTicks = 0;
     }
@@ -540,6 +558,12 @@ public final class UniversalGatherStrategy implements GatherStrategy {
 
         smither.start(smith.templateItemId(), smith.baseItemId(), smith.additionItemId(),
                 smith.outputItemId(), smith.count(), smithingPos, cfg.botChestClickDelay());
+        if (smither.state() == BotAutoSmither.State.FAILED) {
+            String reason = smither.failReason();
+            smither.reset();
+            failStep(mc, "Ошибка улучшения на кузнечном столе: " + (reason.isEmpty() ? "неизвестная причина" : reason));
+            return;
+        }
         phase = Phase.SMITH_STEP;
         stateTicks = 0;
     }
@@ -712,6 +736,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
             pendingTravelDest = null;
             switch (next) {
                 case FETCH_STEP -> beginFetchStep(mc, cfg, ctx, (ResourcePlanner.FetchFromBase) currentStep());
+                case MINE_STEP -> beginMineStep(mc, cfg, ctx, (ResourcePlanner.MineResource) currentStep());
                 case PLACE_WORKSTATION -> {
                     pendingPlacePos = findPlacementSpotNearPlayer(mc.level, mc.player);
                     placeTicks = 0;
@@ -747,7 +772,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
 
     private void tickEscapeBaseZone(Minecraft mc, ChunkVaultSettings cfg, BotContext ctx) {
         String curDim = mc.level.dimension().identifier().toString();
-        if (!BaseAreaStore.state().isProtectedWithMargin(mc.player.blockPosition(), curDim, 10)) {
+        if (!BaseAreaStore.state().isProtectedWithMargin(mc.player.blockPosition(), curDim, Math.max(24, mineEscapeMargin - 8))) {
             BotDirectWalker.stop();
             BaritoneBridge.stop();
             phase = Phase.MINE_STEP;
@@ -757,20 +782,19 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         if (pendingEscapePos == null || stateTicks > 600) {
             BotDirectWalker.stop();
             BaritoneBridge.stop();
-            phase = Phase.MINE_STEP;
-            stateTicks = 0;
+            failStep(mc, "Не удалось выйти за пределы защищённой зоны базы для добычи");
             return;
         }
         if (mc.player.distanceToSqr(Vec3.atCenterOf(pendingEscapePos)) <= 100.0) {
-            if (BotDirectWalker.walkToward(mc.player, mc.level, Vec3.atCenterOf(pendingEscapePos), 1.5)
+            if (BotDirectWalker.walkToward(mc.player, mc.level, Vec3.atCenterOf(pendingEscapePos), 2.0)
                     == BotDirectWalker.WalkResult.STUCK && !BaritoneBridge.isBusy()) {
                 BotDirectWalker.stop();
-                BaritoneBridge.gotoNear(pendingEscapePos, 1);
+                BaritoneBridge.gotoNear(pendingEscapePos, 2);
             }
         } else {
             BotDirectWalker.stop();
             if (!BaritoneBridge.isBusy()) {
-                BaritoneBridge.gotoNear(pendingEscapePos, 1);
+                BaritoneBridge.gotoNear(pendingEscapePos, 2);
             }
         }
     }
@@ -782,11 +806,40 @@ public final class UniversalGatherStrategy implements GatherStrategy {
             return;
         }
 
+        // Guard: if Baritone walks back toward the protected base (e.g. targeting wooden walls),
+        // immediately abort mining and push further away from the base.
+        String curDim = mc.level.dimension().identifier().toString();
+        BaseAreaStore.BaseState base = BaseAreaStore.state();
+        if (base.isProtectedWithMargin(mc.player.blockPosition(), curDim, 12)) {
+            BaritoneBridge.stop();
+            BaritoneBridge.restoreAllMiningSettings();
+            mineBaritoneStarted = false;
+            mineEscapeMargin = Math.min(192, mineEscapeMargin + 48);
+            BlockPos escapeDest = pickSafeMiningOrigin(mc, curDim, base, mine, mineEscapeMargin);
+            if (escapeDest == null) {
+                failStep(mc, "Baritone пытается копать внутри базы; отойди дальше от базы или задай точку леса");
+                return;
+            }
+            if (TravelService.chooseTravelMode(mc, cfg, escapeDest, false) == TravelService.TravelMode.ELYTRA_FLIGHT
+                    && ctx.travel().startElytraGoto(mc, cfg, escapeDest, true)) {
+                pendingTravelDest = escapeDest;
+                phase = Phase.TRAVEL_TO_TARGET;
+                phaseAfterTravel = Phase.MINE_STEP;
+                stateTicks = 0;
+                return;
+            }
+            pendingEscapePos = escapeDest;
+            phase = Phase.ESCAPE_BASE_ZONE;
+            stateTicks = 0;
+            return;
+        }
+
         int curCount = BotInventoryHelper.countItemById(mc.player, mine.itemId());
         if (curCount >= mineGoalInvCount) {
             BaritoneBridge.stop();
             BaritoneBridge.restoreAllMiningSettings();
             mineBaritoneStarted = false;
+            mineEscapeMargin = 48;
             stepIndex++;
             advanceToNextStep(ctx);
             return;
@@ -825,9 +878,13 @@ public final class UniversalGatherStrategy implements GatherStrategy {
                 BaritoneBridge.stop();
                 BaritoneBridge.restoreAllMiningSettings();
                 mineBaritoneStarted = false;
-                if (BotInventoryHelper.countItemById(mc.player, mine.itemId()) > 0 || stateTicks > 600) {
+                if (BotInventoryHelper.countItemById(mc.player, mine.itemId()) >= mineGoalInvCount) {
+                    mineEscapeMargin = 48;
                     stepIndex++;
                     advanceToNextStep(ctx);
+                } else if (stateTicks > 600) {
+                    failStep(mc, "Не удалось добыть нужное количество: "
+                            + VanillaRecipeCatalog.get().displayName(mine.itemId()));
                 }
             }
         }
@@ -923,8 +980,9 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         BotAutoSmelter.State st = smelter.tick();
         if (!smelter.isFinished()) return;
         if (st == BotAutoSmelter.State.FAILED) {
+            String reason = smelter.failReason();
             smelter.reset();
-            failStep(mc, "Ошибка переплавки в печи");
+            failStep(mc, "Ошибка переплавки: " + (reason.isEmpty() ? "неизвестная причина" : reason));
             return;
         }
         stepIndex++;
@@ -935,8 +993,9 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         BotAutoSmither.State st = smither.tick();
         if (!smither.isFinished()) return;
         if (st == BotAutoSmither.State.FAILED) {
+            String reason = smither.failReason();
             smither.reset();
-            failStep(mc, "Ошибка улучшения на кузнечном столе");
+            failStep(mc, "Ошибка улучшения на кузнечном столе: " + (reason.isEmpty() ? "неизвестная причина" : reason));
             return;
         }
         stepIndex++;
@@ -969,6 +1028,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         excludedStorageItems.clear();
         storageAllowed = true;
         replanAttempts = 0;
+        mineEscapeMargin = 48;
         mineBaritoneStarted = false;
         mineIdleTicks = 0;
         stateTicks = 0;
@@ -1071,11 +1131,32 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         return fallback;
     }
 
-    private static BlockPos findNearestPosOutsideBase(ClientLevel level, BlockPos origin, String dim, BaseAreaStore.BaseState base) {
-        for (int r = 12; r <= 96; r += 8) {
+    private static BlockPos pickSafeMiningOrigin(
+            Minecraft mc,
+            String dim,
+            BaseAreaStore.BaseState base,
+            ResourcePlanner.MineResource mine,
+            int margin
+    ) {
+        if (mine.isWoodLog() && base.manualForestPos != null
+                && !base.isProtectedWithMargin(base.manualForestPos, dim, 16)) {
+            return base.manualForestPos;
+        }
+        return findNearestPosOutsideBase(mc.level, mc.player.blockPosition(), dim, base, margin);
+    }
+
+    private static BlockPos findNearestPosOutsideBase(
+            ClientLevel level,
+            BlockPos origin,
+            String dim,
+            BaseAreaStore.BaseState base,
+            int margin
+    ) {
+        int safeMargin = Math.max(24, margin);
+        for (int r = safeMargin; r <= 512; r += 16) {
             for (int[] dir : new int[][]{{r, 0}, {-r, 0}, {0, r}, {0, -r}, {r, r}, {-r, r}, {r, -r}, {-r, -r}}) {
                 BlockPos p = new BlockPos(origin.getX() + dir[0], origin.getY(), origin.getZ() + dir[1]);
-                if (!base.isProtectedWithMargin(p, dim, 12)) {
+                if (!base.isProtectedWithMargin(p, dim, safeMargin)) {
                     return p;
                 }
             }
