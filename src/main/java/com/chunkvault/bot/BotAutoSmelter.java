@@ -4,7 +4,6 @@ import com.chunkvault.autopilot.BaritoneBridge;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.inventory.AbstractFurnaceMenu;
 import net.minecraft.world.inventory.ContainerInput;
@@ -14,8 +13,9 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * Multiplayer-safe multi-tick furnace smelting helper: walks to a base {@code Furnace},
- * loads raw input + fuel (coal/charcoal), collects finished output, and handles >64 batches cleanly.
+ * Multiplayer-safe multi-tick furnace / blast-furnace smelting helper: walks to a base
+ * furnace (opening closed doors/buttons via {@link BotDoorOpener} if blocked),
+ * loads raw input + fuel, collects finished output, and handles >64 batches cleanly.
  */
 public final class BotAutoSmelter {
     public enum State {
@@ -32,7 +32,9 @@ public final class BotAutoSmelter {
     }
 
     private final Minecraft mc;
+    private final BotDoorOpener doorOpener = new BotDoorOpener();
     private State state = State.IDLE;
+    private String failReason = "";
     private BlockPos furnacePos;
     private String inputItemId;
     private String outputItemId;
@@ -48,7 +50,9 @@ public final class BotAutoSmelter {
     private int openAttempts;
     private int idleSmeltTicks;
     private boolean pathIssued;
-    private String failReason = "";
+    private double lastMoveX;
+    private double lastMoveZ;
+    private int walkStuckTicks;
 
     public BotAutoSmelter(Minecraft mc) {
         this.mc = mc;
@@ -58,9 +62,12 @@ public final class BotAutoSmelter {
         if (mc.player != null && mc.player.containerMenu != mc.player.inventoryMenu) {
             mc.player.closeContainer();
         }
+        doorOpener.reset();
+        doorOpener.clearCooldowns();
         BotDirectWalker.stop();
         BaritoneBridge.stop();
         state = State.IDLE;
+        failReason = "";
         furnacePos = null;
         inputItemId = null;
         outputItemId = null;
@@ -75,7 +82,7 @@ public final class BotAutoSmelter {
         openAttempts = 0;
         idleSmeltTicks = 0;
         pathIssued = false;
-        failReason = "";
+        walkStuckTicks = 0;
     }
 
     public boolean isFinished() {
@@ -112,7 +119,7 @@ public final class BotAutoSmelter {
         this.inputItem = BotInventoryHelper.itemById(inputItemId);
         this.fuelItem = BotInventoryHelper.itemById(fuelItemId != null ? fuelItemId : "minecraft:coal");
         if (this.inputItem == null || this.fuelItem == null) {
-            fail("неизвестный предмет для печи");
+            fail("неизвестный предмет или топливо");
             return;
         }
         this.inputItemId = inputItemId;
@@ -123,12 +130,15 @@ public final class BotAutoSmelter {
         this.furnacePos = furnacePos.immutable();
         this.clickDelayTicks = Math.max(1, clickDelayTicks);
         this.initialOutputCount = BotInventoryHelper.countItemById(mc.player, outputItemId);
+        this.lastMoveX = mc.player.getX();
+        this.lastMoveZ = mc.player.getZ();
+        this.walkStuckTicks = 0;
         transition(State.WALK_TO_FURNACE);
     }
 
     public State tick() {
         if (mc.player == null || mc.level == null || mc.gameMode == null) {
-            fail("клиент или мир недоступен");
+            fail("игрок или мир недоступны");
             return state;
         }
         if (state == State.IDLE || isFinished()) return state;
@@ -154,24 +164,59 @@ public final class BotAutoSmelter {
 
     private void tickWalkToFurnace() {
         if (mc.player.containerMenu instanceof AbstractFurnaceMenu) {
+            doorOpener.reset();
             BotDirectWalker.stop();
             BaritoneBridge.stop();
             transition(State.LOAD_INPUT);
             return;
         }
         if (mc.player.distanceToSqr(Vec3.atCenterOf(furnacePos)) <= 12.0) {
+            doorOpener.reset();
             BotDirectWalker.stop();
             BaritoneBridge.stop();
             transition(State.OPEN_FURNACE);
             return;
         }
+
+        // If we are actively opening a door/button on the way to the furnace, let BotDoorOpener drive.
+        if (doorOpener.isActive()) {
+            BotDoorOpener.Result dr = doorOpener.tick(mc);
+            if (dr == BotDoorOpener.Result.DONE || dr == BotDoorOpener.Result.FAILED) {
+                pathIssued = false;
+                walkStuckTicks = 0;
+                lastMoveX = mc.player.getX();
+                lastMoveZ = mc.player.getZ();
+            }
+            return;
+        }
+
+        // Track horizontal progress to detect being blocked by a closed door / iron door on a button.
+        if (Math.hypot(mc.player.getX() - lastMoveX, mc.player.getZ() - lastMoveZ) >= 0.3) {
+            lastMoveX = mc.player.getX();
+            lastMoveZ = mc.player.getZ();
+            walkStuckTicks = 0;
+        } else {
+            walkStuckTicks++;
+        }
+
         double distXZ = Math.hypot(furnacePos.getX() + 0.5 - mc.player.getX(), furnacePos.getZ() + 0.5 - mc.player.getZ());
+        boolean baritoneStoppedShort = pathIssued && !BaritoneBridge.isBusy() && stateTicks >= 25;
+        if (distXZ <= 32.0 && (walkStuckTicks >= 35 || baritoneStoppedShort)) {
+            if (doorOpener.tryEngage(mc, furnacePos)) {
+                pathIssued = false;
+                walkStuckTicks = 0;
+                return;
+            }
+        }
+
         if (distXZ <= TravelService.DIRECT_WALK_MAX_DIST && stateTicks < 100) {
             if (BotDirectWalker.walkToward(mc.player, mc.level, Vec3.atCenterOf(furnacePos), 2.5)
                     == BotDirectWalker.WalkResult.STUCK) {
                 BotDirectWalker.stop();
-                BaritoneBridge.gotoNear(furnacePos, 2);
-                pathIssued = true;
+                if (!doorOpener.tryEngage(mc, furnacePos)) {
+                    BaritoneBridge.gotoNear(furnacePos, 2);
+                    pathIssued = true;
+                }
             }
         } else {
             BotDirectWalker.stop();
@@ -180,7 +225,11 @@ public final class BotAutoSmelter {
                 pathIssued = true;
             }
         }
-        if (stateTicks > 600) {
+
+        if (stateTicks > 900) {
+            doorOpener.reset();
+            BotDirectWalker.stop();
+            BaritoneBridge.stop();
             fail("не удалось дойти до печи");
         }
     }
@@ -198,9 +247,9 @@ public final class BotAutoSmelter {
         Vec3 hitVec = Vec3.atCenterOf(furnacePos);
         BotInventoryHelper.lookAt(mc.player, hitVec);
         mc.gameMode.useItemOn(
-                mc.player,
-                InteractionHand.MAIN_HAND,
-                new BlockHitResult(hitVec, Direction.UP, furnacePos, false)
+            mc.player,
+            InteractionHand.MAIN_HAND,
+            new BlockHitResult(hitVec, Direction.UP, furnacePos, false)
         );
         openAttempts++;
         transition(State.WAIT_OPEN);
@@ -225,36 +274,24 @@ public final class BotAutoSmelter {
             transition(State.OPEN_FURNACE);
             return;
         }
-        if (stateTicks > 120) {
-            returnCarried(menu);
-            transition(State.LOAD_FUEL);
-            return;
-        }
         ItemStack inSlot = menu.getSlot(AbstractFurnaceMenu.INGREDIENT_SLOT).getItem();
         int desiredInFurnace = Math.min(64, Math.max(0, targetCount - producedCount()));
         if (!inSlot.isEmpty() && !inSlot.is(inputItem)) {
             mc.gameMode.handleContainerInput(menu.containerId, AbstractFurnaceMenu.INGREDIENT_SLOT, 0,
-                    ContainerInput.QUICK_MOVE, mc.player);
+                ContainerInput.QUICK_MOVE, mc.player);
             cooldown = clickDelayTicks;
             return;
         }
         if (inSlot.getCount() >= desiredInFurnace) {
-            if (!returnCarried(menu)) {
-                fail("инвентарь полон, некуда вернуть остаток с курсора");
-                return;
-            }
-            if (menu.getCarried().isEmpty()) {
-                transition(State.LOAD_FUEL);
-            }
+            returnCarried(menu);
+            transition(State.LOAD_FUEL);
             return;
         }
 
         int need = desiredInFurnace - inSlot.getCount();
         ItemStack carried = menu.getCarried();
         if (!carried.isEmpty() && !carried.is(inputItem)) {
-            if (!returnCarried(menu)) {
-                fail("инвентарь полон, некуда убрать лишний предмет с курсора");
-            }
+            returnCarried(menu);
             return;
         }
         if (carried.isEmpty()) {
@@ -264,7 +301,7 @@ public final class BotAutoSmelter {
                     if (producedCount() >= targetCount) {
                         transition(State.CLOSE);
                     } else {
-                        fail("не хватает сырья для печи: " + itemDisplayName(inputItem));
+                        closeAndFail("не хватило сырья для переплавки");
                     }
                 } else {
                     transition(State.LOAD_FUEL);
@@ -277,12 +314,16 @@ public final class BotAutoSmelter {
         }
         if (carried.getCount() <= need) {
             mc.gameMode.handleContainerInput(menu.containerId, AbstractFurnaceMenu.INGREDIENT_SLOT, 0,
-                    ContainerInput.PICKUP, mc.player);
+                ContainerInput.PICKUP, mc.player);
         } else {
             mc.gameMode.handleContainerInput(menu.containerId, AbstractFurnaceMenu.INGREDIENT_SLOT, 1,
-                    ContainerInput.PICKUP, mc.player);
+                ContainerInput.PICKUP, mc.player);
         }
         cooldown = clickDelayTicks;
+        if (stateTicks > 200) {
+            returnCarried(menu);
+            transition(State.LOAD_FUEL);
+        }
     }
 
     private void tickLoadFuel() {
@@ -290,16 +331,10 @@ public final class BotAutoSmelter {
             transition(State.OPEN_FURNACE);
             return;
         }
-        if (stateTicks > 120) {
-            returnCarried(menu);
-            idleSmeltTicks = 0;
-            transition(State.WAIT_SMELT);
-            return;
-        }
         ItemStack fuelSlot = menu.getSlot(AbstractFurnaceMenu.FUEL_SLOT).getItem();
         if (!fuelSlot.isEmpty() && !fuelSlot.is(fuelItem)) {
             mc.gameMode.handleContainerInput(menu.containerId, AbstractFurnaceMenu.FUEL_SLOT, 0,
-                    ContainerInput.QUICK_MOVE, mc.player);
+                ContainerInput.QUICK_MOVE, mc.player);
             cooldown = clickDelayTicks;
             return;
         }
@@ -307,23 +342,16 @@ public final class BotAutoSmelter {
         int neededFuelTotal = Math.max(1, (remainingToSmelt + 7) / 8);
         int wantInSlot = Math.min(fuelTargetCount, neededFuelTotal);
         if (fuelSlot.getCount() >= wantInSlot || (menu.isLit() && remainingToSmelt <= 8)) {
-            if (!returnCarried(menu)) {
-                fail("инвентарь полон, некуда вернуть остаток топлива с курсора");
-                return;
-            }
-            if (menu.getCarried().isEmpty()) {
-                idleSmeltTicks = 0;
-                transition(State.WAIT_SMELT);
-            }
+            returnCarried(menu);
+            idleSmeltTicks = 0;
+            transition(State.WAIT_SMELT);
             return;
         }
 
         int need = wantInSlot - fuelSlot.getCount();
         ItemStack carried = menu.getCarried();
         if (!carried.isEmpty() && !carried.is(fuelItem)) {
-            if (!returnCarried(menu)) {
-                fail("инвентарь полон, некуда убрать лишний предмет с курсора");
-            }
+            returnCarried(menu);
             return;
         }
         if (carried.isEmpty()) {
@@ -339,12 +367,17 @@ public final class BotAutoSmelter {
         }
         if (carried.getCount() <= need) {
             mc.gameMode.handleContainerInput(menu.containerId, AbstractFurnaceMenu.FUEL_SLOT, 0,
-                    ContainerInput.PICKUP, mc.player);
+                ContainerInput.PICKUP, mc.player);
         } else {
             mc.gameMode.handleContainerInput(menu.containerId, AbstractFurnaceMenu.FUEL_SLOT, 1,
-                    ContainerInput.PICKUP, mc.player);
+                ContainerInput.PICKUP, mc.player);
         }
         cooldown = clickDelayTicks;
+        if (stateTicks > 200) {
+            returnCarried(menu);
+            idleSmeltTicks = 0;
+            transition(State.WAIT_SMELT);
+        }
     }
 
     private void tickWaitSmelt() {
@@ -357,15 +390,13 @@ public final class BotAutoSmelter {
             return;
         }
         if (!menu.getCarried().isEmpty()) {
-            if (!returnCarried(menu)) {
-                fail("инвентарь полон, некуда убрать предмет с курсора");
-            }
+            returnCarried(menu);
             return;
         }
         ItemStack result = menu.getSlot(AbstractFurnaceMenu.RESULT_SLOT).getItem();
         if (!result.isEmpty()) {
             mc.gameMode.handleContainerInput(menu.containerId, AbstractFurnaceMenu.RESULT_SLOT, 0,
-                    ContainerInput.QUICK_MOVE, mc.player);
+                ContainerInput.QUICK_MOVE, mc.player);
             cooldown = clickDelayTicks;
             idleSmeltTicks = 0;
             return;
@@ -378,6 +409,7 @@ public final class BotAutoSmelter {
 
         ItemStack inSlot = menu.getSlot(AbstractFurnaceMenu.INGREDIENT_SLOT).getItem();
         ItemStack fuelSlot = menu.getSlot(AbstractFurnaceMenu.FUEL_SLOT).getItem();
+
         if (inSlot.isEmpty() && !menu.isLit() && BotInventoryHelper.countItemById(mc.player, inputItemId) > 0) {
             transition(State.LOAD_INPUT);
             return;
@@ -386,25 +418,20 @@ public final class BotAutoSmelter {
             transition(State.LOAD_FUEL);
             return;
         }
-        // Furnace is not burning and cannot progress (either no input or no fuel left).
         if (!menu.isLit() && (inSlot.isEmpty() || fuelSlot.isEmpty())) {
             idleSmeltTicks++;
             if (idleSmeltTicks > 40) {
-                if (inSlot.isEmpty()) {
-                    failReason = "закончилось сырьё (" + itemDisplayName(inputItem) + "), переплавлено "
-                            + producedCount() + "/" + targetCount;
+                if (producedCount() >= targetCount) {
+                    transition(State.CLOSE);
                 } else {
-                    failReason = "закончилось топливо (" + itemDisplayName(fuelItem) + "), переплавлено "
-                            + producedCount() + "/" + targetCount;
+                    closeAndFail(fuelSlot.isEmpty() ? "закончилось топливо в печи" : "закончилось сырьё в печи");
                 }
-                transition(State.CLOSE);
             }
             return;
         }
         idleSmeltTicks = 0;
         if (stateTicks > 24000) {
-            failReason = "таймаут переплавки (" + producedCount() + "/" + targetCount + ")";
-            transition(State.CLOSE);
+            closeAndFail("таймаут ожидания переплавки");
         }
     }
 
@@ -413,38 +440,31 @@ public final class BotAutoSmelter {
             mc.player.closeContainer();
         }
         if (producedCount() >= targetCount) {
-            failReason = "";
             transition(State.DONE);
         } else {
-            if (failReason.isEmpty()) {
-                failReason = "переплавлено недостаточно (" + producedCount() + "/" + targetCount + ")";
-            }
-            transition(State.FAILED);
+            fail("переплавлено " + producedCount() + "/" + targetCount);
         }
     }
 
-    private boolean returnCarried(AbstractFurnaceMenu menu) {
+    private void returnCarried(AbstractFurnaceMenu menu) {
         ItemStack carried = menu.getCarried();
-        if (carried.isEmpty()) return true;
-        if (carried.isStackable()) {
-            for (int s = 3; s < menu.slots.size(); s++) {
-                ItemStack st = menu.getSlot(s).getItem();
-                if (!st.isEmpty() && ItemStack.isSameItemSameComponents(st, carried)
-                        && st.getCount() < st.getMaxStackSize()) {
-                    mc.gameMode.handleContainerInput(menu.containerId, s, 0, ContainerInput.PICKUP, mc.player);
-                    cooldown = clickDelayTicks;
-                    return true;
-                }
+        if (carried.isEmpty()) return;
+        for (int s = 3; s < menu.slots.size(); s++) {
+            ItemStack st = menu.getSlot(s).getItem();
+            if (!st.isEmpty() && ItemStack.isSameItemSameComponents(st, carried)
+                    && st.getCount() < st.getMaxStackSize()) {
+                mc.gameMode.handleContainerInput(menu.containerId, s, 0, ContainerInput.PICKUP, mc.player);
+                cooldown = clickDelayTicks;
+                return;
             }
         }
         for (int s = 3; s < menu.slots.size(); s++) {
             if (menu.getSlot(s).getItem().isEmpty()) {
                 mc.gameMode.handleContainerInput(menu.containerId, s, 0, ContainerInput.PICKUP, mc.player);
                 cooldown = clickDelayTicks;
-                return true;
+                return;
             }
         }
-        return false;
     }
 
     private static int findFurnaceInvSlot(AbstractFurnaceMenu menu, Item item) {
@@ -457,19 +477,15 @@ public final class BotAutoSmelter {
         return -1;
     }
 
-    private static String itemDisplayName(Item item) {
-        if (item == null) return "?";
-        String id = BuiltInRegistries.ITEM.getKey(item).toString();
-        return VanillaRecipeCatalog.get().displayName(id);
+    private void closeAndFail(String reason) {
+        if (mc.player != null && mc.player.containerMenu != mc.player.inventoryMenu) {
+            mc.player.closeContainer();
+        }
+        fail(reason);
     }
 
     private void fail(String reason) {
         this.failReason = reason != null ? reason : "";
-        BotDirectWalker.stop();
-        BaritoneBridge.stop();
-        if (mc.player != null && mc.player.containerMenu != mc.player.inventoryMenu) {
-            mc.player.closeContainer();
-        }
         transition(State.FAILED);
     }
 
