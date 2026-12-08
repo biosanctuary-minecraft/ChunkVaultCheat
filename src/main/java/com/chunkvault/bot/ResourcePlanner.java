@@ -11,11 +11,14 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Recursive supply-chain planner that resolves any vanilla Minecraft item into concrete
- * base storage fetches, raw gathering/mining steps (respecting Silk Touch), furnace smelting
- * (with coal/furnace auto-bootstrapping), crafting-table placement, and 2x2/3x3 crafting steps.
+ * Recursive supply-chain planner that resolves any vanilla Minecraft item (or batch of items)
+ * into concrete base storage fetches, raw gathering/mining steps (respecting Silk Touch),
+ * furnace smelting (with coal/furnace auto-bootstrapping), workstation placement,
+ * 2x2/3x3 crafting, and smithing steps.
  */
 public final class ResourcePlanner {
+
+    public record TargetItem(String itemId, int count) {}
 
     public record Capabilities(
             boolean hasSilkTouch,
@@ -183,6 +186,25 @@ public final class ResourcePlanner {
     ) {
         String normTarget = VanillaRecipeCatalog.normalizeId(targetItemId);
         int count = Math.max(1, targetCount);
+        if (normTarget == null || normTarget.isEmpty()) {
+            return new CraftingPlan("", count, List.of(), List.of("empty"));
+        }
+        return planBatch(List.of(new TargetItem(normTarget, count)), inventory, baseStorage, caps);
+    }
+
+    /**
+     * Plans a batch of target items in a single shared context so raw mining (e.g. gold, ancient debris),
+     * base fetches, smelting, template duplication, and leftover intermediates are combined upfront.
+     */
+    public static CraftingPlan planBatch(
+            List<TargetItem> targets,
+            Map<String, Integer> inventory,
+            Map<String, Integer> baseStorage,
+            Capabilities caps
+    ) {
+        if (targets == null || targets.isEmpty()) {
+            return new CraftingPlan("", 0, List.of(), List.of("empty"));
+        }
         Capabilities effCaps = caps != null ? caps : new Capabilities(false, false, false, false);
         PlanContext ctx = new PlanContext(
                 VanillaRecipeCatalog.get(),
@@ -193,16 +215,31 @@ public final class ResourcePlanner {
                 effCaps.hasFurnaceAtBase(),
                 effCaps.hasSmithingTableAtBase()
         );
-        if (normTarget == null || normTarget.isEmpty()) {
-            return new CraftingPlan("", count, List.of(), List.of("empty"));
-        }
 
-        boolean ok = resolve(normTarget, count, ctx, 0, true);
-        if (!ok && ctx.unobtainable.isEmpty()) {
-            ctx.unobtainable.add(normTarget);
+        String primaryTarget = "";
+        int totalCount = 0;
+        for (TargetItem t : targets) {
+            if (t == null) continue;
+            String norm = VanillaRecipeCatalog.normalizeId(t.itemId());
+            int qty = Math.max(1, t.count());
+            if (norm == null || norm.isEmpty()) {
+                ctx.unobtainable.add("empty");
+                continue;
+            }
+            if (primaryTarget.isEmpty()) {
+                primaryTarget = norm;
+            }
+            totalCount += qty;
+            boolean ok = resolve(norm, qty, ctx, 0, true);
+            if (!ok && ctx.unobtainable.isEmpty()) {
+                ctx.unobtainable.add(norm);
+            }
+        }
+        if (primaryTarget.isEmpty()) {
+            return new CraftingPlan("", 0, List.of(), List.of("empty"));
         }
         List<PlanStep> ordered = coalesceSteps(ctx.steps);
-        return new CraftingPlan(normTarget, count, ordered, List.copyOf(new HashSet<>(ctx.unobtainable)));
+        return new CraftingPlan(primaryTarget, totalCount, ordered, List.copyOf(new HashSet<>(ctx.unobtainable)));
     }
 
     private static boolean resolve(String itemId, int needed, PlanContext ctx, int depth, boolean allowConsumeExisting) {
@@ -216,8 +253,6 @@ public final class ResourcePlanner {
         }
 
         try {
-            // Smithing templates: never consume the last seed copy.
-            // If total stock (inv + base) <= needed, duplicate first so at least 1 seed always remains.
             if (itemId.endsWith("_smithing_template")) {
                 return resolveSmithingTemplate(itemId, needed, ctx, depth, allowConsumeExisting);
             }
@@ -318,6 +353,10 @@ public final class ResourcePlanner {
         }
     }
 
+    /**
+     * Never consumes the last seed copy of any smithing template: always keeps >= 1 copy in reserve
+     * and duplicates first whenever total available copies <= needed.
+     */
     private static boolean resolveSmithingTemplate(
             String templateId,
             int needed,
@@ -325,47 +364,50 @@ public final class ResourcePlanner {
             int depth,
             boolean allowConsumeExisting
     ) {
-        int inInv = allowConsumeExisting ? ctx.inv.getOrDefault(templateId, 0) : 0;
-        int inBase = allowConsumeExisting ? ctx.base.getOrDefault(templateId, 0) : 0;
-        int totalAvailable = inInv + inBase;
+        int inInv = ctx.inv.getOrDefault(templateId, 0);
+        int inBase = ctx.base.getOrDefault(templateId, 0);
+        int totalAvail = inInv + inBase;
 
-        // If we have strictly more than needed, consume without touching the last reserve copy.
-        if (totalAvailable >= needed + 1) {
-            int remaining = needed;
-            if (inInv > 0) {
-                int used = Math.min(inInv, remaining);
-                ctx.inv.put(templateId, inInv - used);
-                remaining -= used;
-            }
-            if (remaining > 0 && inBase > 0) {
-                int taken = Math.min(inBase, remaining);
-                ctx.base.put(templateId, inBase - taken);
-                ctx.steps.add(new FetchFromBase(templateId, taken));
-                ctx.cost += taken * 0.5;
-            }
-            return true;
-        }
-
-        // Cannot duplicate without at least 1 seed template.
-        if (!ctx.seedTemplates.contains(templateId) || totalAvailable <= 0) {
+        if (!ctx.seedTemplates.contains(templateId) && totalAvail <= 0) {
             ctx.unobtainable.add(templateId);
             return false;
         }
 
-        // Pull all available base copies into inventory so the seed is physically present for crafting.
-        if (inBase > 0) {
-            ctx.base.put(templateId, 0);
-            ctx.steps.add(new FetchFromBase(templateId, inBase));
-            ctx.cost += inBase * 0.5;
+        int remaining = needed;
+        if (allowConsumeExisting && totalAvail > 1) {
+            int spendable = totalAvail - 1;
+            int fromInv = Math.min(inInv, Math.min(spendable, remaining));
+            if (fromInv > 0) {
+                ctx.inv.put(templateId, inInv - fromInv);
+                inInv -= fromInv;
+                spendable -= fromInv;
+                remaining -= fromInv;
+            }
+            if (remaining > 0 && spendable > 0 && inBase > 0) {
+                int fromBase = Math.min(inBase, Math.min(spendable, remaining));
+                if (fromBase > 0) {
+                    ctx.base.put(templateId, inBase - fromBase);
+                    inBase -= fromBase;
+                    ctx.steps.add(new FetchFromBase(templateId, fromBase));
+                    ctx.cost += fromBase * 0.5;
+                    remaining -= fromBase;
+                }
+            }
         }
 
-        // Duplicate enough times so that after spending `needed`, 1 seed copy remains in inventory.
-        int extraNeeded = (needed + 1) - totalAvailable;
-        if (!duplicateSmithingTemplate(templateId, extraNeeded, ctx, depth + 1)) {
-            return false;
+        if (remaining <= 0) {
+            return true;
         }
-        ctx.inv.put(templateId, 1);
-        return true;
+
+        // Ensure at least 1 seed template is in inventory to perform duplication
+        if (inInv <= 0 && inBase > 0) {
+            ctx.base.put(templateId, inBase - 1);
+            ctx.inv.put(templateId, 1);
+            ctx.steps.add(new FetchFromBase(templateId, 1));
+            ctx.cost += 0.5;
+        }
+
+        return duplicateSmithingTemplate(templateId, remaining, ctx, depth + 1);
     }
 
     private static boolean applyRecipe(
@@ -564,7 +606,6 @@ public final class ResourcePlanner {
                 }
             }
         }
-        // Avoid crafting 9 nuggets into ingots if no nuggets are in stock and ingot can be smelted directly
         if (recipe.id().contains("_from_nuggets") && recipe.ingredients().size() == 9) {
             String first = recipe.ingredients().get(0).itemIds().isEmpty() ? "" : recipe.ingredients().get(0).itemIds().get(0);
             int stock = ctx.inv.getOrDefault(first, 0) + ctx.base.getOrDefault(first, 0);
@@ -628,8 +669,9 @@ public final class ResourcePlanner {
     }
 
     /**
-     * Groups all {@link FetchFromBase} first (merged by item) and {@link MineResource} next (merged by item,
-     * Overworld before Nether/End), preserving exact topological order for all workstation, smelt, and craft steps.
+     * Groups all {@link FetchFromBase} first (merged by item), {@link MineResource} next (merged by item,
+     * Overworld before Nether/End), merges identical {@link SmeltItem} steps and template duplications,
+     * and preserves exact topological order for all workstation, craft, and smithing steps.
      */
     private static List<PlanStep> coalesceSteps(List<PlanStep> rawSteps) {
         Map<String, FetchFromBase> fetches = new LinkedHashMap<>();
@@ -651,25 +693,51 @@ public final class ResourcePlanner {
         List<MineResource> sortedMines = new ArrayList<>(mines.values());
         sortedMines.sort(Comparator.comparingInt(m -> dimOrder(m.dimension())));
 
-        // Ensure template duplications run after required workstations/smelts and strictly before any SmithItem
-        List<PlanStep> templateDups = new ArrayList<>();
-        List<PlanStep> normalExec = new ArrayList<>();
+        // Merge identical SmeltItem steps at the position of their first occurrence
+        Map<String, SmeltItem> mergedSmelts = new LinkedHashMap<>();
         for (PlanStep s : execution) {
+            if (s instanceof SmeltItem sm) {
+                String key = sm.inputItemId() + "|" + sm.outputItemId() + "|" + sm.fuelItemId();
+                mergedSmelts.merge(key, sm, (a, b) -> {
+                    int total = a.count() + b.count();
+                    return new SmeltItem(a.inputItemId(), a.outputItemId(), total, a.fuelItemId(), Math.max(1, (total + 7) / 8));
+                });
+            }
+        }
+        Set<String> emittedSmelts = new HashSet<>();
+        List<PlanStep> smeltMergedExec = new ArrayList<>(execution.size());
+        for (PlanStep s : execution) {
+            if (s instanceof SmeltItem sm) {
+                String key = sm.inputItemId() + "|" + sm.outputItemId() + "|" + sm.fuelItemId();
+                if (emittedSmelts.add(key)) {
+                    smeltMergedExec.add(mergedSmelts.get(key));
+                }
+            } else {
+                smeltMergedExec.add(s);
+            }
+        }
+
+        // Merge template duplications and ensure they happen before any SmithItem consumes the seed template
+        Map<String, CraftItem> mergedTemplateDups = new LinkedHashMap<>();
+        List<PlanStep> normalExec = new ArrayList<>();
+        for (PlanStep s : smeltMergedExec) {
             if (s instanceof CraftItem c && c.recipe().outputItemId().endsWith("_smithing_template")) {
-                templateDups.add(s);
+                mergedTemplateDups.merge(c.recipe().id(), c, (a, b) -> new CraftItem(
+                        a.recipe(), a.batches() + b.batches(), a.requiresTable(), a.slotItemIds()
+                ));
             } else {
                 normalExec.add(s);
             }
         }
-        if (!templateDups.isEmpty()) {
-            int insertIdx = normalExec.size();
+        if (!mergedTemplateDups.isEmpty()) {
+            int insertIdx = 0;
             for (int i = 0; i < normalExec.size(); i++) {
-                if (normalExec.get(i) instanceof SmithItem) {
-                    insertIdx = i;
+                if (normalExec.get(i) instanceof PlaceWorkstation p && "minecraft:crafting_table".equals(p.blockItemId())) {
+                    insertIdx = i + 1;
                     break;
                 }
             }
-            normalExec.addAll(insertIdx, templateDups);
+            normalExec.addAll(insertIdx, mergedTemplateDups.values());
         }
 
         List<PlanStep> out = new ArrayList<>(fetches.size() + sortedMines.size() + normalExec.size());
