@@ -64,6 +64,8 @@ public final class TravelService {
     private int walkPathAttempts;
     private boolean walkUseBaritoneFallback;
     private int baritoneGraceTicks;
+    private int elytraRetryCooldown;
+    private int elytraFlightAttempts;
 
     private TravelService() {}
 
@@ -116,10 +118,25 @@ public final class TravelService {
         return TravelMode.BARITONE_WALK;
     }
 
+    public static boolean canUseElytraFromSurface(Minecraft mc, ChunkVaultSettings cfg, BlockPos dest) {
+        if (mc == null || mc.player == null || mc.level == null || cfg == null || dest == null) {
+            return false;
+        }
+        String dim = mc.level.dimension().identifier().toString();
+        if (!"minecraft:overworld".equals(dim)) return false;
+        double distXZ = Math.hypot(dest.getX() + 0.5 - mc.player.getX(), dest.getZ() + 0.5 - mc.player.getZ());
+        double minElytraDist = Math.min(80.0, Math.max(60.0, cfg.botElytraMinDist()));
+        return distXZ >= minElytraDist
+                && cfg.botUseElytra()
+                && BotInventoryHelper.hasUsableElytraInInventory(mc.player, cfg.botElytraMinDurability())
+                && BotInventoryHelper.countSafeRockets(mc.player) >= cfg.botMinRockets();
+    }
+
     public static boolean isDeepUnderSolidRoof(ClientLevel level, LocalPlayer player) {
         if (level == null || player == null) return false;
         if (player.getY() >= 52.0) return false;
         BlockPos base = player.blockPosition();
+        if (level.canSeeSky(base.above(2))) return false;
         BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
         int covered = 0;
         for (int dx = -1; dx <= 1; dx++) {
@@ -182,6 +199,8 @@ public final class TravelService {
         walkPathAttempts = 0;
         walkUseBaritoneFallback = false;
         baritoneGraceTicks = 0;
+        elytraRetryCooldown = 0;
+        elytraFlightAttempts = 0;
     }
 
     public PortalState portalState() {
@@ -265,10 +284,13 @@ public final class TravelService {
                 && startElytraGoto(mc, cfg, portalAnchorPos, true)) {
             portalState = PortalState.FLY_TO_PORTAL;
             portalTicks = 0;
+            elytraFlightAttempts = 1;
+            elytraRetryCooldown = 160;
             return true;
         }
         portalState = PortalState.WALK_TO_PORTAL;
         portalTicks = 0;
+        elytraRetryCooldown = 0;
         return true;
     }
 
@@ -298,6 +320,10 @@ public final class TravelService {
         if (baritoneGraceTicks > 0) {
             baritoneGraceTicks--;
         }
+        if (elytraRetryCooldown > 0) {
+            elytraRetryCooldown--;
+        }
+
         String curDim = mc.level.dimension().identifier().toString();
         if (curDim.equals(portalTargetDim) && portalState != PortalState.STEP_OUT) {
             BotDirectWalker.stop();
@@ -329,8 +355,15 @@ public final class TravelService {
         if (portalState == PortalState.WALK_TO_PORTAL
                 || portalState == PortalState.STAND_IN_PORTAL
                 || portalState == PortalState.STEP_OUT) {
-            // Never let Baritone dig blocks or tunnels under/around the Nether portal frame.
-            BaritoneBridge.saveAndApplyAllowBreak(false);
+            // Never let Baritone dig blocks or tunnels under/around the Nether portal frame,
+            // except while climbing out of a deep mine far from the portal.
+            boolean climbingOutOfMine = portalState == PortalState.WALK_TO_PORTAL
+                    && portalAnchorPos != null
+                    && Math.hypot(portalAnchorPos.getX() + 0.5 - mc.player.getX(),
+                                  portalAnchorPos.getZ() + 0.5 - mc.player.getZ()) > 40.0
+                    && isDeepUnderSolidRoof(mc.level, mc.player)
+                    && !BaseAreaStore.state().isProtectedWithMargin(mc.player.blockPosition(), curDim, 6);
+            BaritoneBridge.saveAndApplyAllowBreak(climbingOutOfMine);
         }
 
         switch (portalState) {
@@ -349,6 +382,7 @@ public final class TravelService {
                     walkPathAttempts = 0;
                     walkUseBaritoneFallback = false;
                     baritoneGraceTicks = 0;
+                    elytraRetryCooldown = 160;
                     return portalState;
                 }
                 if (!ap.isActive() && !mc.player.isFallFlying()) {
@@ -360,6 +394,7 @@ public final class TravelService {
                     walkPathAttempts = 0;
                     walkUseBaritoneFallback = false;
                     baritoneGraceTicks = 0;
+                    elytraRetryCooldown = 160;
                 }
             }
             case WALK_TO_PORTAL -> {
@@ -400,6 +435,32 @@ public final class TravelService {
                         return portalState;
                     }
                 }
+
+                // Once the bot climbs out of a mine/cave onto the surface while still far from the portal,
+                // immediately swap to Elytra and fly instead of walking/swimming hundreds of blocks.
+                if (portalAnchorPos != null
+                        && elytraRetryCooldown <= 0
+                        && elytraFlightAttempts < 4
+                        && portalTicks % 20 == 5) {
+                    ChunkVaultSettings cfg = ChunkVaultSettings.get();
+                    if (chooseTravelMode(mc, cfg, portalAnchorPos, false) == TravelMode.ELYTRA_FLIGHT) {
+                        BotDirectWalker.stop();
+                        BaritoneBridge.stop();
+                        BaritoneBridge.restoreAllowBreak();
+                        if (startElytraGoto(mc, cfg, portalAnchorPos, true)) {
+                            portalState = PortalState.FLY_TO_PORTAL;
+                            portalTicks = 0;
+                            elytraFlightAttempts++;
+                            elytraRetryCooldown = 160;
+                            walkPathIssued = false;
+                            walkNoMoveTicks = 0;
+                            walkPathAttempts = 0;
+                            return portalState;
+                        }
+                        elytraRetryCooldown = 160;
+                    }
+                }
+
                 BlockPos walkGoal = portalBlockPos != null ? portalBlockPos : portalAnchorPos;
                 if (walkGoal == null) {
                     BotDirectWalker.stop();
