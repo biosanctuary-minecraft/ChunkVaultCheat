@@ -617,7 +617,7 @@ public final class ChunkVaultSettings {
     }
 
     public long autopilotStructureSeed() {
-        if (autopilotStructureType == StructureTargetType.STRONGHOLDS) {
+        if (autopilotStructureType.isOverworld()) {
             if (botSeedOverrideSet) return botSeedOverride;
             return autopilotStructureSeed;
         }
@@ -638,7 +638,7 @@ public final class ChunkVaultSettings {
     }
 
     public boolean autopilotStructureSeedSet() {
-        if (autopilotStructureType == StructureTargetType.STRONGHOLDS) {
+        if (autopilotStructureType.isOverworld()) {
             return autopilotStructureSeedSet || botSeedOverrideSet;
         }
         return autopilotStructureSeedSet || botEndSeedOverrideSet;
