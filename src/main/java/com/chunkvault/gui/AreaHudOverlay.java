@@ -146,10 +146,7 @@ public final class AreaHudOverlay {
             }
             long sEtaSec = (spd >= 0.3 && remDist > 1.0) ? Math.round(remDist / spd) : -1L;
             String sEtaText = remDist <= 1.0 ? Lang.s("hud.eta_s", 0) : AreaEtaTracker.formatEta(sEtaSec);
-            StructureTargetType stType = settings.autopilotStructureType();
-            String key = stType == StructureTargetType.STRONGHOLDS
-                    ? "hud.structures_eta_strongholds"
-                    : (stType == StructureTargetType.END_SHIPS ? "hud.structures_eta" : "hud.structures_eta_cities");
+            String key = settings.autopilotStructureType().hudEtaKey();
             etaLine = Lang.s(key, sVis, sTot, sPctText, distText, sEtaText);
             if (elytra.isActive() && sEtaSec > 0L) {
                 long estRockets = Math.max(1L, Math.round(sEtaSec * elytra.estimatedRocketsPerSecond()));

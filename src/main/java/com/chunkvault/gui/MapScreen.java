@@ -990,9 +990,7 @@ public class MapScreen extends Screen {
         } else if (hoveredPin != null) {
             drawPinTooltip(g, hoveredPin, mouseX, mouseY);
         } else if (hoveredStructure != null) {
-            String title = Lang.s(hoveredStructure.type() == StructureTargetType.STRONGHOLDS
-                    ? "autopilot.struct.tip.stronghold"
-                    : (hoveredStructure.hasShip() ? "autopilot.struct.tip.ship" : "autopilot.struct.tip.city"));
+            String title = Lang.s(hoveredStructure.type().tooltipKey(hoveredStructure.hasShip()));
             String stLabel = Lang.s(hoveredStructureVisited ? "autopilot.struct.visited" : "autopilot.struct.unvisited");
             String coordsLine = "X:" + hoveredStructure.blockX() + "  Z:" + hoveredStructure.blockZ() + "  •  " + stLabel;
             int titleCol = hoveredStructureVisited ? 0xFF70E090 : 0xFFFF77FF;
