@@ -157,7 +157,7 @@ public final class GhastAutopilot {
         ChunkVaultSettings s = ChunkVaultSettings.get();
         if (s.autopilotRouteMode() == RouteMode.STRUCTURES) {
             if (!s.autopilotStructureType().requiredDimension().equals(dim)) {
-                String msgKey = s.autopilotStructureType() == StructureTargetType.STRONGHOLDS
+                String msgKey = s.autopilotStructureType().isOverworld()
                         ? "autopilot.structures.need_overworld" : "autopilot.structures.need_end";
                 player.sendSystemMessage(Component.literal("§c[ChunkVault] " + Lang.s(msgKey)));
                 return false;

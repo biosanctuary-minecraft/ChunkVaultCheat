@@ -12,7 +12,11 @@ import net.minecraft.server.packs.repository.ServerPacksSource;
 import net.minecraft.server.packs.resources.CloseableResourceManager;
 import net.minecraft.server.packs.resources.MultiPackResourceManager;
 import net.minecraft.world.level.LevelHeightAccessor;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.Biomes;
+import net.minecraft.world.level.biome.Climate;
+import net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterList;
 import net.minecraft.world.level.biome.TheEndBiomeSource;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Rotation;
@@ -34,6 +38,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -52,6 +58,20 @@ public final class SeedStructureLocator {
     private static final int STRONGHOLD_DISTANCE = 32;
     private static final int STRONGHOLD_SPREAD = 3;
     private static final int STRONGHOLD_COUNT = 128;
+    private static final int VILLAGE_SPACING = 34;
+    private static final int VILLAGE_SEPARATION = 8;
+    private static final int VILLAGE_SALT = 10387312;
+    private static final int TRIAL_CHAMBER_SPACING = 34;
+    private static final int TRIAL_CHAMBER_SEPARATION = 12;
+    private static final int TRIAL_CHAMBER_SALT = 94251327;
+    private static final Set<ResourceKey<Biome>> VILLAGE_BIOMES = Set.of(
+            Biomes.PLAINS,
+            Biomes.DESERT,
+            Biomes.SAVANNA,
+            Biomes.SNOWY_PLAINS,
+            Biomes.TAIGA,
+            Biomes.MEADOW
+    );
     private static final LevelHeightAccessor END_HEIGHT = LevelHeightAccessor.create(56, 72);
     private static final int MAX_CACHE_ENTRIES = 16;
 
@@ -86,6 +106,18 @@ public final class SeedStructureLocator {
             this.generator = generator;
             this.randomState = randomState;
             this.islandNoise = islandNoise;
+        }
+    }
+
+    private static final class OverworldEngine {
+        final long seed;
+        final RandomState randomState;
+        final Climate.ParameterList<ResourceKey<Biome>> overworldBiomes;
+
+        OverworldEngine(long seed, RandomState randomState, Climate.ParameterList<ResourceKey<Biome>> overworldBiomes) {
+            this.seed = seed;
+            this.randomState = randomState;
+            this.overworldBiomes = overworldBiomes;
         }
     }
 
@@ -125,6 +157,8 @@ public final class SeedStructureLocator {
     private StructureTemplateManager templateManager;
     private CloseableResourceManager templateResourceManager;
     private EndEngine endEngine;
+    private OverworldEngine overworldEngine;
+    private Climate.ParameterList<ResourceKey<Biome>> overworldBiomes;
     private boolean initFailed;
 
     private SeedStructureLocator() {}
@@ -195,7 +229,8 @@ public final class SeedStructureLocator {
         int aMaxX = Math.max(minCx, maxCx);
         int aMinZ = Math.min(minCz, maxCz);
         int aMaxZ = Math.max(minCz, maxCz);
-        CacheKey key = new CacheKey(seed, type == StructureTargetType.STRONGHOLDS ? 0 : salt, dim, aMinX, aMaxX, aMinZ, aMaxZ, type);
+        int effectiveSalt = type.isOverworld() ? 0 : salt;
+        CacheKey key = new CacheKey(seed, effectiveSalt, dim, aMinX, aMaxX, aMinZ, aMaxZ, type);
 
         List<PredictedStructure> hit = cache.get(key);
         if (hit != null) {
@@ -209,7 +244,7 @@ public final class SeedStructureLocator {
         }
         for (var entry : cache.entrySet()) {
             CacheKey k = entry.getKey();
-            if (k.seed() == seed && k.salt() == salt && k.dim().equals(dim) && k.type() == type
+            if (k.seed() == seed && k.salt() == effectiveSalt && k.dim().equals(dim) && k.type() == type
                     && k.minCx() <= aMinX + 2 && k.maxCx() >= aMaxX - 2
                     && k.minCz() <= aMinZ + 2 && k.maxCz() >= aMaxZ - 2) {
                 return entry.getValue();
@@ -223,7 +258,7 @@ public final class SeedStructureLocator {
             executor.submit(() -> runScan(key, gen));
         }
 
-        if (seed == lastSeed && salt == lastSalt && dim.equals(lastDim) && type == lastType) {
+        if (seed == lastSeed && effectiveSalt == lastSalt && dim.equals(lastDim) && type == lastType) {
             return lastResults;
         }
         return List.of();
@@ -240,7 +275,8 @@ public final class SeedStructureLocator {
         int aMaxX = Math.max(minCx, maxCx);
         int aMinZ = Math.min(minCz, maxCz);
         int aMaxZ = Math.max(minCz, maxCz);
-        CacheKey key = new CacheKey(seed, type == StructureTargetType.STRONGHOLDS ? 0 : salt, dim, aMinX, aMaxX, aMinZ, aMaxZ, type);
+        int effectiveSalt = type.isOverworld() ? 0 : salt;
+        CacheKey key = new CacheKey(seed, effectiveSalt, dim, aMinX, aMaxX, aMinZ, aMaxZ, type);
 
         List<PredictedStructure> hit = cache.get(key);
         if (hit != null) {
@@ -310,20 +346,36 @@ public final class SeedStructureLocator {
             if (gen != generation.get()) {
                 return;
             }
-            scanStage = "init";
-            if (!ensureInitialized()) {
-                failedKey = key;
-                return;
+            List<PredictedStructure> found;
+            if (key.type() == StructureTargetType.VILLAGES || key.type() == StructureTargetType.TRIAL_CHAMBERS) {
+                scanStage = "init";
+                if (!ensureVanillaLookup()) {
+                    failedKey = key;
+                    return;
+                }
+                scanStage = "engine";
+                OverworldEngine owEngine = ensureOverworldEngine(key.seed());
+                if (owEngine == null) {
+                    failedKey = key;
+                    return;
+                }
+                scanStage = "scan";
+                found = scanOverworldStructures(owEngine, key, gen);
+            } else {
+                scanStage = "init";
+                if (!ensureInitialized()) {
+                    failedKey = key;
+                    return;
+                }
+                scanStage = "engine";
+                EndEngine engine = ensureEndEngine(key.seed());
+                if (engine == null) {
+                    failedKey = key;
+                    return;
+                }
+                scanStage = "scan";
+                found = scanEndCities(engine, key, gen);
             }
-            scanStage = "engine";
-            EndEngine engine = ensureEndEngine(key.seed());
-            if (engine == null) {
-                failedKey = key;
-                return;
-            }
-
-            scanStage = "scan";
-            List<PredictedStructure> found = scanEndCities(engine, key, gen);
             if (gen != generation.get()) {
                 return;
             }
@@ -358,15 +410,34 @@ public final class SeedStructureLocator {
         }
     }
 
-    private boolean ensureInitialized() {
-        if (templateManager != null && vanillaLookup != null) {
+    private boolean ensureVanillaLookup() {
+        if (vanillaLookup != null) {
             return true;
         }
         if (initFailed) {
             return false;
         }
         try {
-            HolderLookup.Provider lookup = VanillaRegistries.createLookup();
+            this.vanillaLookup = VanillaRegistries.createLookup();
+            return true;
+        } catch (Throwable t) {
+            initFailed = true;
+            lastError = t.getClass().getSimpleName();
+            System.err.println("[ChunkVault] SeedStructureLocator lookup init failed: " + t);
+            t.printStackTrace();
+            return false;
+        }
+    }
+
+    private boolean ensureInitialized() {
+        if (templateManager != null && vanillaLookup != null) {
+            return true;
+        }
+        if (!ensureVanillaLookup()) {
+            return false;
+        }
+        try {
+            HolderLookup.Provider lookup = this.vanillaLookup;
             HolderGetter<Block> blockLookup = lookup.lookupOrThrow(Registries.BLOCK);
             CloseableResourceManager rm = new MultiPackResourceManager(
                     PackType.SERVER_DATA,
@@ -423,6 +494,122 @@ public final class SeedStructureLocator {
         EndEngine created = new EndEngine(seed, generator, randomState, islandNoise);
         this.endEngine = created;
         return created;
+    }
+
+    private OverworldEngine ensureOverworldEngine(long seed) {
+        OverworldEngine cur = this.overworldEngine;
+        if (cur != null && cur.seed == seed) {
+            return cur;
+        }
+        Climate.ParameterList<ResourceKey<Biome>> biomes = this.overworldBiomes;
+        if (biomes == null) {
+            Map<MultiNoiseBiomeSourceParameterList.Preset, Climate.ParameterList<ResourceKey<Biome>>> presets =
+                    MultiNoiseBiomeSourceParameterList.knownPresets();
+            biomes = presets.get(MultiNoiseBiomeSourceParameterList.Preset.OVERWORLD);
+            this.overworldBiomes = biomes;
+        }
+        if (biomes == null) {
+            return null;
+        }
+        RandomState rs = RandomState.create(vanillaLookup, NoiseGeneratorSettings.OVERWORLD, seed);
+        OverworldEngine created = new OverworldEngine(seed, rs, biomes);
+        this.overworldEngine = created;
+        return created;
+    }
+
+    private List<PredictedStructure> scanOverworldStructures(OverworldEngine engine, CacheKey key, long gen) {
+        boolean isVillage = key.type() == StructureTargetType.VILLAGES;
+        int spacing = isVillage ? VILLAGE_SPACING : TRIAL_CHAMBER_SPACING;
+        int separation = isVillage ? VILLAGE_SEPARATION : TRIAL_CHAMBER_SEPARATION;
+        int structSalt = isVillage ? VILLAGE_SALT : TRIAL_CHAMBER_SALT;
+
+        int minRx = Math.floorDiv(key.minCx(), spacing);
+        int maxRx = Math.floorDiv(key.maxCx(), spacing);
+        int minRz = Math.floorDiv(key.minCz(), spacing);
+        int maxRz = Math.floorDiv(key.maxCz(), spacing);
+        int totalCols = Math.max(1, maxRx - minRx + 1);
+        int totalRows = Math.max(1, maxRz - minRz + 1);
+        scanDone.set(0);
+        scanTotal = totalCols * totalRows;
+
+        if (totalRows <= 2 || workerThreads <= 1) {
+            return scanOverworldRowRange(engine, key, gen, spacing, separation, structSalt, minRx, maxRx, minRz, maxRz);
+        }
+
+        int numTasks = Math.min(workerThreads, totalRows);
+        List<Future<List<PredictedStructure>>> futures = new ArrayList<>(numTasks);
+        for (int t = 0; t < numTasks; t++) {
+            int rStart = minRz + (int) (((long) t * totalRows) / numTasks);
+            int rEnd = minRz + (int) (((long) (t + 1) * totalRows) / numTasks) - 1;
+            if (rStart > rEnd) {
+                continue;
+            }
+            futures.add(workerPool.submit(() ->
+                    scanOverworldRowRange(engine, key, gen, spacing, separation, structSalt, minRx, maxRx, rStart, rEnd)));
+        }
+
+        List<PredictedStructure> out = new ArrayList<>();
+        for (Future<List<PredictedStructure>> f : futures) {
+            try {
+                List<PredictedStructure> part = f.get();
+                if (part != null) {
+                    out.addAll(part);
+                }
+            } catch (ExecutionException e) {
+                Throwable cause = e.getCause() != null ? e.getCause() : e;
+                lastError = cause.getClass().getSimpleName();
+                System.err.println("[ChunkVault] Overworld structure worker failed: " + cause);
+                cause.printStackTrace();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        return out;
+    }
+
+    private List<PredictedStructure> scanOverworldRowRange(OverworldEngine engine, CacheKey key, long gen,
+                                                           int spacing, int separation, int structSalt,
+                                                           int minRx, int maxRx, int startRz, int endRz) {
+        List<PredictedStructure> out = new ArrayList<>();
+        int bound = spacing - separation;
+        WorldgenRandom spreadRand = new WorldgenRandom(new LegacyRandomSource(0L));
+        Climate.Sampler sampler = engine.randomState.sampler();
+        Climate.ParameterList<ResourceKey<Biome>> biomes = engine.overworldBiomes;
+        boolean isVillage = key.type() == StructureTargetType.VILLAGES;
+
+        for (int rz = startRz; rz <= endRz; rz++) {
+            if (gen != generation.get()) {
+                return out;
+            }
+            for (int rx = minRx; rx <= maxRx; rx++) {
+                scanDone.incrementAndGet();
+                spreadRand.setLargeFeatureWithSalt(key.seed(), rx, rz, structSalt);
+                int ox = spreadRand.nextInt(bound);
+                int oz = spreadRand.nextInt(bound);
+                int cx = rx * spacing + ox;
+                int cz = rz * spacing + oz;
+
+                if (cx < key.minCx() || cx > key.maxCx() || cz < key.minCz() || cz > key.maxCz()) {
+                    continue;
+                }
+
+                int bx = (cx << 4) + 8;
+                int bz = (cz << 4) + 8;
+                if (isVillage) {
+                    ResourceKey<Biome> biome = biomes.findValue(sampler.sample(bx >> 2, 80 >> 2, bz >> 2));
+                    if (biome == null || !VILLAGE_BIOMES.contains(biome)) {
+                        continue;
+                    }
+                } else {
+                    ResourceKey<Biome> biome = biomes.findValue(sampler.sample(bx >> 2, (-24) >> 2, bz >> 2));
+                    if (Biomes.DEEP_DARK.equals(biome)) {
+                        continue;
+                    }
+                }
+                out.add(new PredictedStructure(cx, cz, bx, bz, false, key.type()));
+            }
+        }
+        return out;
     }
 
     private List<PredictedStructure> scanEndCities(EndEngine engine, CacheKey key, long gen) {
