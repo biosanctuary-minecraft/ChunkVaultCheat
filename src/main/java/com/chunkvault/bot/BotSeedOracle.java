@@ -3,6 +3,7 @@ package com.chunkvault.bot;
 import com.chunkvault.state.BaseAreaStore;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.data.registries.VanillaRegistries;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.util.RandomSource;
@@ -13,6 +14,9 @@ import net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterList;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.WorldgenRandom;
+import net.minecraft.world.level.levelgen.densityfunction.DensityFunction;
+import net.minecraft.world.level.levelgen.densityfunction.DensitySampler;
+import net.minecraft.world.level.levelgen.densityfunction.SamplerContext;
 
 import java.util.HashMap;
 import java.util.List;
@@ -43,6 +47,8 @@ public final class BotSeedOracle {
     });
 
     private final Map<SeedKey, RandomState> randomStateCache = new ConcurrentHashMap<>();
+    private final Map<SeedKey, Climate.Sampler> climateSamplerCache = new ConcurrentHashMap<>();
+    private final Map<Long, DensitySampler> netherDensityCache = new ConcurrentHashMap<>();
     private volatile HolderLookup.Provider registryLookup;
     private volatile Climate.ParameterList<ResourceKey<Biome>> overworldBiomes;
     private volatile Climate.ParameterList<ResourceKey<Biome>> netherBiomes;
@@ -69,7 +75,7 @@ public final class BotSeedOracle {
         if (registryLookup != null) return;
         synchronized (this) {
             if (registryLookup != null) return;
-            registryLookup = VanillaRegistries.createLookup();
+            registryLookup = VanillaRegistries.createWorldLookup();
             Map<MultiNoiseBiomeSourceParameterList.Preset, Climate.ParameterList<ResourceKey<Biome>>> presets =
                     MultiNoiseBiomeSourceParameterList.knownPresets();
             overworldBiomes = presets.get(MultiNoiseBiomeSourceParameterList.Preset.OVERWORLD);
@@ -90,13 +96,33 @@ public final class BotSeedOracle {
             if (randomStateCache.size() > 8) randomStateCache.clear();
             ResourceKey<NoiseGeneratorSettings> settingsKey =
                     k.nether() ? NoiseGeneratorSettings.NETHER : NoiseGeneratorSettings.OVERWORLD;
-            return RandomState.create(registryLookup, settingsKey, k.seed());
+            NoiseGeneratorSettings settings = registryLookup.lookupOrThrow(Registries.NOISE_SETTINGS)
+                    .getOrThrow(settingsKey).value();
+            return RandomState.create(registryLookup.lookupOrThrow(Registries.NOISE), k.seed(), settings);
+        });
+    }
+
+    private Climate.Sampler getClimateSampler(long seed, boolean nether) {
+        ensureInitialized();
+        return climateSamplerCache.computeIfAbsent(new SeedKey(seed, nether), k -> {
+            if (climateSamplerCache.size() > 8) climateSamplerCache.clear();
+            return getRandomState(k.seed(), k.nether()).createClimateSampler(SamplerContext.EMPTY_UNCACHED);
+        });
+    }
+
+    public DensitySampler getNetherFinalDensitySampler(long seed) {
+        ensureInitialized();
+        return netherDensityCache.computeIfAbsent(seed, s -> {
+            if (netherDensityCache.size() > 8) netherDensityCache.clear();
+            RandomState rs = getRandomState(s, true);
+            DensityFunction df = registryLookup.lookupOrThrow(Registries.NOISE_SETTINGS)
+                    .getOrThrow(NoiseGeneratorSettings.NETHER).value().noiseRouter().finalDensity();
+            return rs.getSampler(df);
         });
     }
 
     public ResourceKey<Biome> getOverworldBiome(long seed, int blockX, int blockY, int blockZ) {
-        RandomState rs = getRandomState(seed, false);
-        return overworldBiomes.findValue(rs.sampler().sample(blockX >> 2, blockY >> 2, blockZ >> 2));
+        return overworldBiomes.findValue(getClimateSampler(seed, false).sample(blockX >> 2, blockY >> 2, blockZ >> 2));
     }
 
     public RandomState getNetherRandomState(long seed) {
@@ -104,8 +130,7 @@ public final class BotSeedOracle {
     }
 
     public ResourceKey<Biome> getNetherBiome(long seed, int blockX, int blockY, int blockZ) {
-        RandomState rs = getRandomState(seed, true);
-        return netherBiomes.findValue(rs.sampler().sample(blockX >> 2, blockY >> 2, blockZ >> 2));
+        return netherBiomes.findValue(getClimateSampler(seed, true).sample(blockX >> 2, blockY >> 2, blockZ >> 2));
     }
 
     public Optional<ResourceKey<Biome>> resolveBiomeByName(String rawName) {
@@ -139,8 +164,7 @@ public final class BotSeedOracle {
         int maxR = Math.max(step, maxRadius);
         boolean checkHighAltitude = targets.contains(Biomes.CHERRY_GROVE) || targets.contains(Biomes.GROVE);
 
-        RandomState rs = getRandomState(seed, false);
-        Climate.Sampler sampler = rs.sampler();
+        Climate.Sampler sampler = getClimateSampler(seed, false);
         Climate.ParameterList<ResourceKey<Biome>> list = overworldBiomes;
 
         BiomeSearchResult fallback = null;

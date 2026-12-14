@@ -37,6 +37,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.Fireworks;
 import net.minecraft.world.item.component.ItemContainerContents;
+import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.item.enchantment.ItemEnchantments;
@@ -2553,7 +2554,7 @@ public final class ElytraAutopilot {
         boolean justHitMob = xpLastHurtMobTs >= 0 && hurtTs != xpLastHurtMobTs;
         xpLastHurtMobTs = hurtTs;
         boolean weaponSwing = xpStep != XpRepairStep.BREAK_SHULKER
-                && player.swinging
+                && player.isSwinging()
                 && isCombatWeapon(player.getMainHandItem());
 
         if (meteorEngaged || justHitMob || weaponSwing) {
@@ -2903,7 +2904,7 @@ public final class ElytraAutopilot {
                 } else {
                     mc.gameMode.continueDestroyBlock(xpShulkerPos, face);
                 }
-                player.swing(InteractionHand.MAIN_HAND);
+                player.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, false);
                 if (xpStepTicks > 180) {
                     mc.gameMode.stopDestroyBlock();
                     xpBreakingStarted = false;
@@ -3004,7 +3005,7 @@ public final class ElytraAutopilot {
                     return;
                 }
                 mc.gameMode.useItem(player, hand);
-                player.swing(hand);
+                player.swing(hand, SwingAnimation.DEFAULT, false);
                 xpThrowCooldown = dmg <= 16 ? 7 : 3;
                 xpStepTicks = 0;
             }
@@ -4575,7 +4576,7 @@ public final class ElytraAutopilot {
                 } else {
                     mc.gameMode.continueDestroyBlock(restockShulkerPos, face);
                 }
-                player.swing(InteractionHand.MAIN_HAND);
+                player.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, false);
                 if (restockStepTicks > 180) {
                     mc.gameMode.stopDestroyBlock();
                     restockBreakingStarted = false;
@@ -4750,7 +4751,7 @@ public final class ElytraAutopilot {
                 } else {
                     mc.gameMode.continueDestroyBlock(restockEchestPos, face);
                 }
-                player.swing(InteractionHand.MAIN_HAND);
+                player.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, false);
                 if (restockStepTicks > 240) {
                     mc.gameMode.stopDestroyBlock();
                     restockBreakingStarted = false;
@@ -4972,7 +4973,7 @@ public final class ElytraAutopilot {
             if (!st.isAir() && st.getFluidState().isEmpty() && st.canBeReplaced()) {
                 lookAtBlock(player, target);
                 mc.gameMode.startDestroyBlock(target, Direction.UP);
-                player.swing(InteractionHand.MAIN_HAND);
+                player.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, false);
                 return true;
             }
         }
@@ -5203,7 +5204,7 @@ public final class ElytraAutopilot {
             PlayerPlacementTracker.markPlaced(mc.level.dimension().identifier().toString(), targetPos);
         }
         mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
-        player.swing(InteractionHand.MAIN_HAND);
+        player.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, false);
     }
 
     private static void interactBlockAt(Minecraft mc, LocalPlayer player, BlockPos targetPos) {
@@ -5211,6 +5212,6 @@ public final class ElytraAutopilot {
         Vec3 hitVec = Vec3.atCenterOf(targetPos);
         BlockHitResult hit = new BlockHitResult(hitVec, Direction.UP, targetPos, false);
         mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
-        player.swing(InteractionHand.MAIN_HAND);
+        player.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, false);
     }
 }

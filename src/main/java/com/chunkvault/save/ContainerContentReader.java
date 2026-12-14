@@ -81,7 +81,7 @@ public final class ContainerContentReader {
         if (contents == null) {
             return slots;
         }
-        List<ItemStack> all = contents.allItemsCopyStream().toList();
+        List<ItemStack> all = contents.itemCopies().toList();
         int n = Math.min(27, all.size());
         for (int i = 0; i < n; i++) {
             ItemStack s = all.get(i);

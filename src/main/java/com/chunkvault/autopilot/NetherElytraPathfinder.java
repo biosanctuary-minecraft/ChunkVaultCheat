@@ -4,6 +4,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.util.Mth;
+import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.EmptyLevelChunk;
@@ -296,7 +297,7 @@ public final class NetherElytraPathfinder {
                 || bs.is(Blocks.COBWEB) || bs.is(Blocks.POWDER_SNOW)) {
             return true;
         }
-        return bs.blocksMotion();
+        return !bs.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).isEmpty();
     }
 
     public VoxelSource createSource(boolean hasSeed, long seed) {

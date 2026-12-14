@@ -39,7 +39,7 @@ public final class SeedStructureClassifier {
             if (rules != null) return rules;
             List<PlacementRule> built = new ArrayList<>();
             try {
-                HolderLookup.Provider lookup = VanillaRegistries.createLookup();
+                HolderLookup.Provider lookup = VanillaRegistries.createWorldLookup();
                 HolderLookup.RegistryLookup<StructureSet> sets = lookup.lookupOrThrow(Registries.STRUCTURE_SET);
 
                 addRule(built, sets, "minecraft:overworld", BuiltinStructureSets.VILLAGES, 2);

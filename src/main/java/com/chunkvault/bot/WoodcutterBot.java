@@ -14,6 +14,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
@@ -1092,7 +1093,7 @@ public final class WoodcutterBot {
         mc.player.getInventory().setSelectedSlot(saplingSlot);
         mc.gameMode.useItemOn(mc.player, InteractionHand.MAIN_HAND,
                 new BlockHitResult(hitVec, Direction.UP, soilPos, false));
-        mc.player.swing(InteractionHand.MAIN_HAND);
+        mc.player.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, false);
         mc.player.getInventory().setSelectedSlot(prevSlot);
         pendingReplantSpot = null;
     }

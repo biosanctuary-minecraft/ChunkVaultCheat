@@ -4,8 +4,8 @@ import com.chunkvault.bot.BotSeedOracle;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.Biomes;
-import net.minecraft.world.level.levelgen.DensityFunction;
-import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.densityfunction.DensitySampler;
+import net.minecraft.world.level.levelgen.densityfunction.SamplerContext;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -82,8 +82,8 @@ public final class NetherSeedTerrain {
         int cx = (gx << 2) + 2;
         int cy = (gy << 2) + 2;
         int cz = (gz << 2) + 2;
-        RandomState rs = BotSeedOracle.get().getNetherRandomState(seed);
-        double density = rs.router().finalDensity().compute(new DensityFunction.SinglePointContext(cx, cy, cz));
+        DensitySampler finalDensity = BotSeedOracle.get().getNetherFinalDensitySampler(seed);
+        double density = finalDensity.sampleValue(SamplerContext.EMPTY_UNCACHED, cx, cy, cz);
         byte result;
         if (cy <= 31) {
             result = density <= 0.0 ? CELL_LAVA : CELL_SOLID;
@@ -92,13 +92,12 @@ public final class NetherSeedTerrain {
             if (density > -0.005) {
                 result = CELL_SOLID;
             } else {
-                var router = rs.router().finalDensity();
-                boolean safe = router.compute(new DensityFunction.SinglePointContext(cx + 2, cy, cz)) <= 0.005
-                        && router.compute(new DensityFunction.SinglePointContext(cx - 2, cy, cz)) <= 0.005
-                        && router.compute(new DensityFunction.SinglePointContext(cx, cy + 2, cz)) <= 0.005
-                        && router.compute(new DensityFunction.SinglePointContext(cx, cy - 2, cz)) <= 0.005
-                        && router.compute(new DensityFunction.SinglePointContext(cx, cy, cz + 2)) <= 0.005
-                        && router.compute(new DensityFunction.SinglePointContext(cx, cy, cz - 2)) <= 0.005;
+                boolean safe = finalDensity.sampleValue(SamplerContext.EMPTY_UNCACHED, cx + 2, cy, cz) <= 0.005
+                        && finalDensity.sampleValue(SamplerContext.EMPTY_UNCACHED, cx - 2, cy, cz) <= 0.005
+                        && finalDensity.sampleValue(SamplerContext.EMPTY_UNCACHED, cx, cy + 2, cz) <= 0.005
+                        && finalDensity.sampleValue(SamplerContext.EMPTY_UNCACHED, cx, cy - 2, cz) <= 0.005
+                        && finalDensity.sampleValue(SamplerContext.EMPTY_UNCACHED, cx, cy, cz + 2) <= 0.005
+                        && finalDensity.sampleValue(SamplerContext.EMPTY_UNCACHED, cx, cy, cz - 2) <= 0.005;
                 result = safe ? CELL_OPEN : CELL_SOLID;
             }
         }

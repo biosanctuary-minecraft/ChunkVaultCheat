@@ -118,9 +118,8 @@ public class ChunkVaultClient implements ClientModInitializer {
             return false;
         }
         if (openMapKey.isDefault()) {
-            var win = Minecraft.getInstance().getWindow();
-            return (event.key() == InputConstants.KEY_V && InputConstants.isKeyDown(win, InputConstants.KEY_C))
-                    || (event.key() == InputConstants.KEY_C && InputConstants.isKeyDown(win, InputConstants.KEY_V));
+            return (event.key() == InputConstants.KEY_V && InputConstants.isKeyDown(InputConstants.KEY_C))
+                    || (event.key() == InputConstants.KEY_C && InputConstants.isKeyDown(InputConstants.KEY_V));
         }
         return openMapKey.matches(event);
     }
@@ -194,97 +193,97 @@ public class ChunkVaultClient implements ClientModInitializer {
     public void onInitializeClient() {
         openMapKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.chunkvault.open_map",
-                InputConstants.Type.KEYSYM,
+                InputConstants.Type.KEYBOARD,
                 InputConstants.KEY_V,
                 KEY_CATEGORY
         ));
         toggleRecordKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.chunkvault.toggle_record",
-                InputConstants.Type.KEYSYM,
+                InputConstants.Type.KEYBOARD,
                 InputConstants.UNKNOWN.getValue(),
                 KEY_CATEGORY
         ));
         openChestsKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.chunkvault.open_chests",
-                InputConstants.Type.KEYSYM,
+                InputConstants.Type.KEYBOARD,
                 InputConstants.UNKNOWN.getValue(),
                 KEY_CATEGORY
         ));
         openProjectsKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.chunkvault.open_projects",
-                InputConstants.Type.KEYSYM,
+                InputConstants.Type.KEYBOARD,
                 InputConstants.UNKNOWN.getValue(),
                 KEY_CATEGORY
         ));
         areaCoordsKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.chunkvault.area_coords",
-                InputConstants.Type.KEYSYM,
+                InputConstants.Type.KEYBOARD,
                 InputConstants.UNKNOWN.getValue(),
                 KEY_CATEGORY
         ));
         toggleHudKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.chunkvault.toggle_hud",
-                InputConstants.Type.KEYSYM,
+                InputConstants.Type.KEYBOARD,
                 InputConstants.UNKNOWN.getValue(),
                 KEY_CATEGORY
         ));
         toggleMinimapKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.chunkvault.toggle_minimap",
-                InputConstants.Type.KEYSYM,
+                InputConstants.Type.KEYBOARD,
                 InputConstants.UNKNOWN.getValue(),
                 KEY_CATEGORY
         ));
         openSettingsKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.chunkvault.open_settings",
-                InputConstants.Type.KEYSYM,
+                InputConstants.Type.KEYBOARD,
                 InputConstants.UNKNOWN.getValue(),
                 KEY_CATEGORY
         ));
         toggleAutopilotKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.chunkvault.toggle_autopilot",
-                InputConstants.Type.KEYSYM,
+                InputConstants.Type.KEYBOARD,
                 InputConstants.UNKNOWN.getValue(),
                 KEY_CATEGORY
         ));
         stopAutopilotKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.chunkvault.stop_autopilot",
-                InputConstants.Type.KEYSYM,
+                InputConstants.Type.KEYBOARD,
                 InputConstants.UNKNOWN.getValue(),
                 KEY_CATEGORY
         ));
         cvGotoKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.chunkvault.cv_goto",
-                InputConstants.Type.KEYSYM,
+                InputConstants.Type.KEYBOARD,
                 InputConstants.UNKNOWN.getValue(),
                 KEY_CATEGORY
         ));
         toggleDiffHighlightKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.chunkvault.toggle_diff_highlight",
-                InputConstants.Type.KEYSYM,
+                InputConstants.Type.KEYBOARD,
                 InputConstants.UNKNOWN.getValue(),
                 KEY_CATEGORY
         ));
         openBotKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.chunkvault.open_bot",
-                InputConstants.Type.KEYSYM,
+                InputConstants.Type.KEYBOARD,
                 InputConstants.UNKNOWN.getValue(),
                 KEY_CATEGORY
         ));
         botApproveKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.chunkvault.bot_approve",
-                InputConstants.Type.KEYSYM,
+                InputConstants.Type.KEYBOARD,
                 InputConstants.KEY_F7,
                 KEY_CATEGORY
         ));
         botAlwaysKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.chunkvault.bot_always",
-                InputConstants.Type.KEYSYM,
+                InputConstants.Type.KEYBOARD,
                 InputConstants.KEY_F8,
                 KEY_CATEGORY
         ));
         botDenyKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.chunkvault.bot_deny",
-                InputConstants.Type.KEYSYM,
+                InputConstants.Type.KEYBOARD,
                 InputConstants.KEY_F9,
                 KEY_CATEGORY
         ));
@@ -362,7 +361,7 @@ public class ChunkVaultClient implements ClientModInitializer {
             WoodcutterBot.get().tick(client);
             while (openMapKey.consumeClick()) {
                 if (client.player != null) {
-                    if (!openMapKey.isDefault() || InputConstants.isKeyDown(client.getWindow(), InputConstants.KEY_C)) {
+                    if (!openMapKey.isDefault() || InputConstants.isKeyDown(InputConstants.KEY_C)) {
                         client.setScreenAndShow(new MapScreen());
                     }
                 }

@@ -68,7 +68,7 @@
 
 ## Requirements
 
-- Minecraft 26.2.x (`~26.2`)
-- Fabric Loader 0.19+ and Fabric API
+- Minecraft 26.3.x (`~26.3`)
+- Fabric Loader 0.20+ and Fabric API
 - Java 25
 - Client-side only — nothing to install on the server

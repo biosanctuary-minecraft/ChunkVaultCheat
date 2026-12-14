@@ -26,6 +26,7 @@ import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.WorldgenRandom;
+import net.minecraft.world.level.levelgen.densityfunction.SamplerContext;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.StructurePiece;
 import net.minecraft.world.level.levelgen.structure.structures.EndCityPieces;
@@ -418,7 +419,7 @@ public final class SeedStructureLocator {
             return false;
         }
         try {
-            this.vanillaLookup = VanillaRegistries.createLookup();
+            this.vanillaLookup = VanillaRegistries.createWorldLookup();
             return true;
         } catch (Throwable t) {
             initFailed = true;
@@ -441,7 +442,7 @@ public final class SeedStructureLocator {
             HolderGetter<Block> blockLookup = lookup.lookupOrThrow(Registries.BLOCK);
             CloseableResourceManager rm = new MultiPackResourceManager(
                     PackType.SERVER_DATA,
-                    List.of(ServerPacksSource.createVanillaPackSource())
+                    List.of(ServerPacksSource.createVanillaPackSource().fullResources())
             );
             Path tmpDir = Files.createTempDirectory("chunkvault_struct_tpl");
             tmpDir.toFile().deleteOnExit();
@@ -484,7 +485,7 @@ public final class SeedStructureLocator {
             var bOpt = vanillaLookup.lookup(Registries.BIOME);
             if (nsOpt.isPresent() && nOpt.isPresent() && bOpt.isPresent()) {
                 Holder<NoiseGeneratorSettings> endSettings = nsOpt.get().getOrThrow(NoiseGeneratorSettings.END);
-                randomState = RandomState.create(endSettings.value(), nOpt.get(), seed);
+                randomState = RandomState.create(nOpt.get(), seed, endSettings.value());
                 generator = new NoiseBasedChunkGenerator(TheEndBiomeSource.create(bOpt.get()), endSettings);
             }
         } catch (Throwable ignored) {
@@ -511,7 +512,9 @@ public final class SeedStructureLocator {
         if (biomes == null) {
             return null;
         }
-        RandomState rs = RandomState.create(vanillaLookup, NoiseGeneratorSettings.OVERWORLD, seed);
+        NoiseGeneratorSettings owSettings = vanillaLookup.lookupOrThrow(Registries.NOISE_SETTINGS)
+                .getOrThrow(NoiseGeneratorSettings.OVERWORLD).value();
+        RandomState rs = RandomState.create(vanillaLookup.lookupOrThrow(Registries.NOISE), seed, owSettings);
         OverworldEngine created = new OverworldEngine(seed, rs, biomes);
         this.overworldEngine = created;
         return created;
@@ -573,7 +576,7 @@ public final class SeedStructureLocator {
         List<PredictedStructure> out = new ArrayList<>();
         int bound = spacing - separation;
         WorldgenRandom spreadRand = new WorldgenRandom(new LegacyRandomSource(0L));
-        Climate.Sampler sampler = engine.randomState.sampler();
+        Climate.Sampler sampler = engine.randomState.createClimateSampler(SamplerContext.EMPTY_UNCACHED);
         Climate.ParameterList<ResourceKey<Biome>> biomes = engine.overworldBiomes;
         boolean isVillage = key.type() == StructureTargetType.VILLAGES;
 
