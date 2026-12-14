@@ -3,11 +3,8 @@ package com.chunkvault.gui;
 import com.chunkvault.ChunkVaultClient;
 import com.chunkvault.Lang;
 import com.chunkvault.bot.BotApprovalManager;
-import com.chunkvault.bot.WoodType;
-import com.chunkvault.bot.WoodcutterBot;
-import com.chunkvault.state.AreaPlan;
-import com.chunkvault.state.BaseAreaStore;
-import com.chunkvault.state.ChunkVaultSettings;
+import com.chunkvault.bot.GatherStrategy;
+import com.chunkvault.bot.GathererBot;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 import net.minecraft.client.DeltaTracker;
@@ -19,7 +16,7 @@ import net.minecraft.resources.Identifier;
 /**
  * Renders two lightweight HUD elements:
  * 1. Top-center Antigravity-style pending approval card when {@link BotApprovalManager} awaits confirmation.
- * 2. Top-right active bot status pill when {@link WoodcutterBot} is running (positioned cleanly below AreaHudOverlay).
+ * 2. Top-right active gatherer progress card when {@link GathererBot} is running (positioned cleanly below AreaHudOverlay).
  */
 public final class BotApprovalOverlay {
     private static final Identifier HUD_ID = Identifier.fromNamespaceAndPath("chunkvault", "bot_hud");
@@ -36,9 +33,12 @@ public final class BotApprovalOverlay {
         Font font = mc.font;
         int sw = mc.getWindow().getGuiScaledWidth();
 
-        WoodcutterBot bot = WoodcutterBot.get();
-        if (bot.isActive()) {
-            renderBotStatusPill(g, font, sw, bot);
+        GathererBot gatherer = GathererBot.get();
+        if (gatherer.isActive()) {
+            GatherStrategy.HudProgress prog = gatherer.hudProgress();
+            if (prog != null) {
+                renderGathererProgressHud(g, font, sw, prog);
+            }
         }
 
         BotApprovalManager.PendingAction pending = BotApprovalManager.get().pending();
@@ -47,28 +47,56 @@ public final class BotApprovalOverlay {
         }
     }
 
-    private static void renderBotStatusPill(GuiGraphicsExtractor g, Font font, int sw, WoodcutterBot bot) {
-        String stateText = Lang.s(bot.stateLangKey());
-        WoodType wt = WoodType.byName(ChunkVaultSettings.get().botWoodType());
-        int target = ChunkVaultSettings.get().botTargetLogs();
-        String countText = target > 0 ? (bot.choppedLogs() + "/" + target) : Integer.toString(bot.choppedLogs());
-        String line1 = Lang.s("bot.hud.title", Lang.s(wt.langKey()), countText);
-        String line2 = stateText + " • " + Lang.s("bot.hud.zones", BaseAreaStore.zones().size());
+    private static void renderGathererProgressHud(GuiGraphicsExtractor g, Font font, int sw,
+                                                GatherStrategy.HudProgress prog) {
+        String title = Lang.s("bot.hud.gatherer_title", prog.title());
+        String countText = prog.countText() != null ? prog.countText() : "";
+        String phaseLine = prog.phaseLine() != null ? prog.phaseLine() : "";
+        String detailLine = prog.detailLine() != null ? prog.detailLine() : "";
 
-        int w = Math.max(150, Math.max(font.width(line1), font.width(line2)) + 16);
-        int h = 30;
+        int headerW = font.width(title) + (countText.isEmpty() ? 0 : font.width(countText) + 12);
+        int maxW = Math.max(headerW, Math.max(font.width(phaseLine), font.width(detailLine)));
+        int w = Math.max(176, Math.min(260, maxW + 18));
+        boolean hasDetail = !detailLine.isEmpty();
+        int h = hasDetail ? 48 : 37;
+
         int x0 = sw - w - 8;
         int areaBottom = AreaHudOverlay.lastBottomY();
         int y0 = areaBottom > 0 ? areaBottom + 6 : 8;
 
-        g.fill(x0, y0, x0 + w, y0 + h, 0xCC121921);
+        g.fill(x0 - 1, y0 - 1, x0 + w + 1, y0 + h + 1, 0xFF2B4A3B);
+        g.fill(x0, y0, x0 + w, y0 + h, 0xD8121921);
         g.fill(x0, y0, x0 + 2, y0 + h, 0xFF50E088);
-        g.fill(x0, y0, x0 + w, y0 + 1, 0xFF2B4A3B);
-        g.fill(x0, y0 + h - 1, x0 + w, y0 + h, 0xFF2B4A3B);
-        g.fill(x0 + w - 1, y0, x0 + w, y0 + h, 0xFF2B4A3B);
 
-        g.text(font, line1, x0 + 8, y0 + 5, 0xFF50E088, true);
-        g.text(font, line2, x0 + 8, y0 + 17, 0xFFD0E4DA, false);
+        g.text(font, font.plainSubstrByWidth(title, w - (countText.isEmpty() ? 16 : font.width(countText) + 24)),
+                x0 + 8, y0 + 5, 0xFF50E088, true);
+        if (!countText.isEmpty()) {
+            g.text(font, countText, x0 + w - font.width(countText) - 8, y0 + 5, 0xFFFFFFFF, true);
+        }
+
+        int barX0 = x0 + 8;
+        int barX1 = x0 + w - 8;
+        int barY0 = y0 + 16;
+        int barY1 = barY0 + 4;
+        g.fill(barX0, barY0, barX1, barY1, 0xFF0A1014);
+        int barW = barX1 - barX0;
+        if (prog.barRatio() >= 0.0) {
+            int fillW = (int) Math.round(barW * Math.max(0.0, Math.min(1.0, prog.barRatio())));
+            if (fillW > 0) {
+                int barCol = prog.barRatio() >= 0.999 ? 0xFF70FF90 : 0xFF38D8FF;
+                g.fill(barX0, barY0, barX0 + fillW, barY1, barCol);
+            }
+        } else {
+            int segW = Math.max(18, barW / 4);
+            double phase = ((System.currentTimeMillis() % 1400L) / 1400.0);
+            int sx = barX0 + (int) Math.round((barW - segW) * phase);
+            g.fill(sx, barY0, Math.min(barX1, sx + segW), barY1, 0xFF50E088);
+        }
+
+        g.text(font, font.plainSubstrByWidth(phaseLine, w - 16), x0 + 8, y0 + 23, 0xFFD8EDE2, false);
+        if (hasDetail) {
+            g.text(font, font.plainSubstrByWidth(detailLine, w - 16), x0 + 8, y0 + 35, 0xFF8FB0A0, false);
+        }
     }
 
     private static void renderPendingApprovalCard(GuiGraphicsExtractor g, Font font, int sw,

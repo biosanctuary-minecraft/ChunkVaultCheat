@@ -261,9 +261,14 @@ public final class ElytraAutopilot {
 
     private volatile TakeoffMode takeoffMode = TakeoffMode.NONE;
     private float takeoffYaw;
+    private float takeoffPitch = -22.0f;
     private double takeoffSafeY;
     private int verticalLevelOutTicks;
     private boolean verticalTakeoffNotified;
+    private int midflightGroundRetries = 0;
+    private long lastMidflightRetryMs = 0L;
+    private int recentRocketFiredTicks = 0;
+    private int flightSavedHotbarSlot = -1;
 
     private volatile boolean groundWalkActive;
     private volatile boolean groundWalkForward;
@@ -279,7 +284,19 @@ public final class ElytraAutopilot {
     private boolean restockEchestPlaced;
     private int restockBreakSlotWaitTicks;
 
+    private final NetherElytraPathfinder netherPathfinder = new NetherElytraPathfinder();
+    private final NetherElytraController.EvadeMemory netherEvadeMem = new NetherElytraController.EvadeMemory();
+    private volatile boolean netherBelowRoofActive;
+
     private ElytraAutopilot() {}
+
+    public List<Vec3> netherPathWaypoints() {
+        return (isActive() && netherBelowRoofActive) ? netherPathfinder.activePath() : List.of();
+    }
+
+    public void invalidateNetherChunk(int cx, int cz) {
+        netherPathfinder.invalidateChunk(cx, cz);
+    }
 
     public static ElytraAutopilot get() {
         return INSTANCE;
@@ -805,6 +822,7 @@ public final class ElytraAutopilot {
         rocketCooldown = 0;
         deployCooldown = 0;
         pendingRestoreSlot = -1;
+        flightSavedHotbarSlot = -1;
         glideClimbing = false;
         ecoRecover = false;
         ecoRocketsThisClimb = 0;
@@ -812,6 +830,9 @@ public final class ElytraAutopilot {
         takeoffActive = false;
         takeoffTicks = 0;
         takeoffBoostTicks = 0;
+        midflightGroundRetries = 0;
+        lastMidflightRetryMs = 0L;
+        recentRocketFiredTicks = 0;
         resetXpRepairState();
         resetTakeoffPlan();
         jumpCooldown = 0;
@@ -918,7 +939,9 @@ public final class ElytraAutopilot {
         boolean needRepair = !hasUsableElytra(player, elytraRepairThreshold());
         int rockets = countSafeRockets(player);
         boolean needRestock = rockets <= ROCKET_RESERVE && canStartRestock(player, s);
-        int ceilNeed = Level.NETHER.equals(level.dimension()) ? 16 : 8;
+        int ceilNeed = (Level.NETHER.equals(level.dimension()) && player.getY() < 126.5)
+                ? 4
+                : (Level.NETHER.equals(level.dimension()) ? 16 : 8);
         boolean ceilingBlocked = grounded && !isCeilingClear(level, player.getX(), player.getY(), player.getZ(), ceilNeed);
 
         if (grounded && rockets < 1 && !needRestock) {
@@ -976,6 +999,8 @@ public final class ElytraAutopilot {
             int minY = nether ? 35 : Math.max(level.getMinY() + 16, 16);
             int maxY = nether ? 118 : 318;
             effectiveY = Mth.clamp(customY, minY, maxY);
+        } else if (nether && player.getY() < 126.5) {
+            effectiveY = Mth.clamp(Mth.floor(player.getY()), 44, 96);
         } else {
             effectiveY = s.autopilotTargetY(dim);
         }
@@ -985,21 +1010,36 @@ public final class ElytraAutopilot {
                 tx, tz, effectiveY);
 
         if (isActive() && player.isFallFlying()
-                && (state == State.FLYING || state == State.AVOIDING || state == State.ORBIT_WAIT)) {
+                && (state == State.FLYING || state == State.AVOIDING || state == State.ORBIT_WAIT
+                || state == State.EMERGENCY_LAND || state == State.REPAIR_LANDING
+                || state == State.RESTOCK_LANDING || state == State.AUTOLOG_LANDING)) {
+            if (GhastAutopilot.get().isActive()) {
+                GhastAutopilot.get().stop();
+            }
             gotoMode = true;
             gotoTarget = new BlockPos(tx, effectiveY, tz);
             gotoDimension = dim;
             gotoLandOnArrival = landOnArrival;
             gotoCustomY = customY != null;
             gotoArrivalLandRequested = false;
+            currentTarget = gotoTarget;
             orbitAlertActive = false;
             alertReason = "";
             landSeekTarget = null;
             landingTarget = null;
+            fastLandingPhase = FastLandingPhase.APPROACH;
+            takeoffBoostTicks = 0;
+            takeoffMode = TakeoffMode.NONE;
+            avoidHoldTicks = 0;
             evadeTicks = 0;
+            netherPathfinder.resetPath();
+            netherEvadeMem.reset();
             state = State.FLYING;
             player.sendSystemMessage(Component.literal("§a[ChunkVault] " + startMsg));
             return true;
+        }
+        if (state == State.REPAIR_MINING || state == State.REPAIR_SURFACE) {
+            BaritoneBridge.stop();
         }
 
         if (!prepareStartEquipment(mc, level, player, s)) {
@@ -1010,7 +1050,7 @@ public final class ElytraAutopilot {
         boolean needRepair = !hasUsableElytra(player, elytraRepairThreshold());
         int rockets = countSafeRockets(player);
         boolean needRestock = rockets <= ROCKET_RESERVE && canStartRestock(player, s);
-        int ceilNeed = nether ? 16 : 8;
+        int ceilNeed = (nether && player.getY() < 126.5) ? 4 : (nether ? 16 : 8);
         boolean ceilingBlocked = grounded && !isCeilingClear(level, player.getX(), player.getY(), player.getZ(), ceilNeed);
 
         if (grounded && rockets < 1 && !needRestock) {
@@ -1034,6 +1074,7 @@ public final class ElytraAutopilot {
         gotoCustomY = customY != null;
         gotoArrivalLandRequested = false;
         resetFlightRuntimeFields();
+        currentTarget = gotoTarget;
 
         finishStartSequence(mc, level, player, s, grounded, needRepair, needRestock, ceilingBlocked);
         player.sendSystemMessage(Component.literal("§a[ChunkVault] " + startMsg));
@@ -1235,11 +1276,17 @@ public final class ElytraAutopilot {
 
     public void onDisconnect() {
         enderChestExhausted = false;
+        netherPathfinder.clearAll();
+        netherEvadeMem.reset();
+        netherBelowRoofActive = false;
         stopInternal(State.IDLE, "", false);
         RoutePlanner.get().reset();
     }
 
     private void stopInternal(State nextState, String reason, boolean notify) {
+        netherPathfinder.resetPath();
+        netherEvadeMem.reset();
+        netherBelowRoofActive = false;
         State prevState = state;
         boolean wasActive = isActive();
         state = nextState;
@@ -1292,6 +1339,10 @@ public final class ElytraAutopilot {
 
         restoreSilkTouchPickaxe(mc);
         restorePendingSlot(mc);
+        if (flightSavedHotbarSlot >= 0 && flightSavedHotbarSlot < 9 && mc.player != null) {
+            mc.player.getInventory().setSelectedSlot(flightSavedHotbarSlot);
+        }
+        flightSavedHotbarSlot = -1;
         restoreBackgroundOptions(mc);
 
         if (notify && wasActive && nextState == State.IDLE && mc.player != null) {
@@ -1365,6 +1416,9 @@ public final class ElytraAutopilot {
         if (deployCooldown > 0) {
             deployCooldown--;
         }
+        if (recentRocketFiredTicks > 0) {
+            recentRocketFiredTicks--;
+        }
 
         if (state == State.REPAIR_MINING) {
             tickRepairMining(mc, level, player);
@@ -1385,6 +1439,36 @@ public final class ElytraAutopilot {
         if (state == State.AUTOLOG_WAIT_SAVE) {
             tickAutoLogWaitSave(mc, player);
             return;
+        }
+
+        if ((player.onGround() || player.isInWater()) && isLanding()) {
+            if (state == State.REPAIR_LANDING) {
+                beginRepairAfterLanding(mc, level, player);
+                return;
+            }
+            if (state == State.RESTOCK_LANDING) {
+                beginRestockWork(player);
+                return;
+            }
+            if (state == State.AUTOLOG_LANDING) {
+                beginAutoLogWaitSave();
+                return;
+            }
+            if (state == State.EMERGENCY_LAND) {
+                if (gotoMode && gotoArrivalLandRequested && gotoTarget != null) {
+                    BlockPos arrived = gotoTarget;
+                    player.playSound(SoundEvents.NOTE_BLOCK_PLING.value(), 1.0f, 1.2f);
+                    player.sendSystemMessage(Component.literal("§a[ChunkVault] "
+                            + Lang.s("autopilot.elytra.goto.landed", arrived.getX(), arrived.getZ())));
+                    SafetyMonitor.flashWindow(mc);
+                    stopInternal(State.IDLE, "", false);
+                    return;
+                }
+                if (!player.isFallFlying()) {
+                    stopWithAlert(alertReason.isEmpty() ? Lang.s("autopilot.landed") : alertReason);
+                    return;
+                }
+            }
         }
 
         if (player.isInWater() && !player.isFallFlying()) {
@@ -1452,22 +1536,50 @@ public final class ElytraAutopilot {
                 tickTakeoffGround(level, player);
                 return;
             }
+            if (!isLanding() && countSafeRockets(player) >= 1 && hasUsableElytra(player, elytraRepairThreshold())) {
+                long now = System.currentTimeMillis();
+                if (now - lastMidflightRetryMs > 15_000L) {
+                    midflightGroundRetries = 0;
+                }
+                if (midflightGroundRetries < 4) {
+                    midflightGroundRetries++;
+                    lastMidflightRetryMs = now;
+                    takeoffActive = true;
+                    takeoffTicks = 0;
+                    takeoffBoostTicks = 0;
+                    jumpCooldown = 0;
+                    deployCooldown = 0;
+                    state = State.FLYING;
+                    planTakeoff(level, player);
+                    tickTakeoffGround(level, player);
+                    return;
+                }
+                stopWithAlert(Lang.s("autopilot.elytra.takeoff_blocked"));
+                return;
+            }
             stopInternal(State.IDLE, "", true);
             return;
         }
 
         if (!player.isFallFlying()) {
+            boolean netherLow = Level.NETHER.equals(level.dimension()) && player.getY() < 126.5;
             if (takeoffActive) {
-                player.setXRot(takeoffMode == TakeoffMode.VERTICAL_CLIMB ? -88.0f : -52.0f);
+                player.setXRot(takeoffMode == TakeoffMode.VERTICAL_CLIMB ? -88.0f : (netherLow ? takeoffPitch : -52.0f));
             }
             if (!player.onGround() && deployCooldown == 0) {
                 double velY = player.getDeltaMovement().y;
-                if (takeoffActive && velY < 0.08) {
-                    sendStartFallFlying(mc, player);
-                    deployCooldown = 3;
+                if (takeoffActive && velY < 0.12) {
+                    jumpRequested = true;
+                    if (velY < -0.75) {
+                        sendStartFallFlying(mc, player);
+                    }
+                    deployCooldown = 2;
                 } else if (!takeoffActive && velY < -0.15) {
-                    sendStartFallFlying(mc, player);
-                    deployCooldown = 6;
+                    jumpRequested = true;
+                    if (velY < -0.75) {
+                        sendStartFallFlying(mc, player);
+                    }
+                    deployCooldown = 3;
                 }
             }
             return;
@@ -1476,6 +1588,10 @@ public final class ElytraAutopilot {
         double px = player.getX();
         double py = player.getY();
         double pz = player.getZ();
+
+        if (py >= takeoffStartY + 4.0) {
+            midflightGroundRetries = 0;
+        }
 
         if (hasLastSpeedPos) {
             double stepDist = Math.hypot(px - lastSpeedX, pz - lastSpeedZ);
@@ -1503,17 +1619,25 @@ public final class ElytraAutopilot {
                 if (takeoffMode == TakeoffMode.NONE) {
                     takeoffMode = canTakeoffVertically(level, player)
                             ? TakeoffMode.VERTICAL_CLIMB : TakeoffMode.CAUTIOUS_SLOPED;
-                    takeoffSafeY = nether ? Math.min(py + 12.0, NETHER_MAX_Y - 10.0) : py + 22.0;
+                    takeoffSafeY = nether ? Math.min(py + 8.0, NETHER_MAX_Y - 12.0) : py + 22.0;
                     takeoffYaw = player.getYRot();
                 }
             }
-            if (takeoffMode == TakeoffMode.VERTICAL_CLIMB) {
+            if (takeoffMode == TakeoffMode.VERTICAL_CLIMB && (!nether || py >= 126.5)) {
                 takeoffBoostTicks = 160;
                 player.setXRot(-88.0f);
                 tryFireSafeRocket(mc, level, player, ECO_ROCKET_COOLDOWN_TICKS);
                 if (!verticalTakeoffNotified) {
                     verticalTakeoffNotified = true;
                     player.sendSystemMessage(Component.literal("§b[ChunkVault] " + Lang.s("autopilot.elytra.takeoff_vertical")));
+                }
+            } else if (nether && py < 126.5) {
+                takeoffMode = TakeoffMode.CAUTIOUS_SLOPED;
+                takeoffBoostTicks = 28;
+                player.setYRot(takeoffYaw);
+                player.setXRot(takeoffPitch);
+                if (isImmediateEyePathClear(level, player, takeoffYaw, takeoffPitch, 3.0)) {
+                    tryFireSafeRocket(mc, level, player, 12);
                 }
             } else {
                 takeoffBoostTicks = 110;
@@ -1560,17 +1684,13 @@ public final class ElytraAutopilot {
                 double gdx = gotoTarget.getX() + 0.5 - px;
                 double gdz = gotoTarget.getZ() + 0.5 - pz;
                 double gDistSq = gdx * gdx + gdz * gdz;
-                if (gotoLandOnArrival && gDistSq <= 48.0 * 48.0) {
-                    if (nether) {
-                        beginOrbitAlert(Lang.s("autopilot.elytra.goto.arrived_nether_noland",
-                                gotoTarget.getX(), gotoTarget.getZ()));
-                        return;
-                    }
-                    BlockPos spot = SafetyMonitor.findLandingSpotNear(level, player, gotoTarget, true, 48);
+                boolean targetChunkLoaded = level.hasChunk(gotoTarget.getX() >> 4, gotoTarget.getZ() >> 4);
+                if (gotoLandOnArrival && ((gDistSq <= 48.0 * 48.0 && targetChunkLoaded) || gDistSq <= 22.0 * 22.0)) {
+                    BlockPos spot = SafetyMonitor.findGotoLandingSpot(level, player, gotoTarget);
                     if (spot != null) {
                         gotoArrivalLandRequested = true;
-                        beginEmergencyLanding(spot, Lang.s("autopilot.elytra.goto.arrived_land",
-                                gotoTarget.getX(), gotoTarget.getZ()));
+                        String msgKey = nether ? "autopilot.elytra.goto.arrived_nether_land" : "autopilot.elytra.goto.arrived_land";
+                        beginEmergencyLanding(spot, Lang.s(msgKey, gotoTarget.getX(), gotoTarget.getZ()));
                         return;
                     }
                     if (gDistSq <= 22.0 * 22.0) {
@@ -1627,6 +1747,17 @@ public final class ElytraAutopilot {
         }
 
         currentTarget = target;
+
+        if (nether && py < 126.5) {
+            netherBelowRoofActive = true;
+            netherPathfinder.tickClientCache(level, player.position(), player.getLookAngle());
+            boolean fixedGoalY = gotoMode && gotoTarget != null && gotoCustomY;
+            int goalY = fixedGoalY ? Mth.clamp(gotoTarget.getY(), 38, 114) : 72;
+            BlockPos pathGoal = new BlockPos(target.getX(), goalY, target.getZ());
+            tickNetherPathfindingFlight(mc, level, player, s, px, py, pz, vel, pathGoal, fixedGoalY);
+            return;
+        }
+        netherBelowRoofActive = false;
 
         double dx = target.getX() + 0.5 - px;
         double dz = target.getZ() + 0.5 - pz;
@@ -1732,6 +1863,66 @@ public final class ElytraAutopilot {
             tickGlideHybrid(mc, level, player, py, targetY, horizSpeedBps, nether);
         } else {
             tickRocketCruise(mc, level, player, s, dy, horizSpeedBps);
+        }
+    }
+
+    private static NetherElytraController.BlockHazardProbe buildNetherProbe(
+            ClientLevel level, boolean hasSeed, long seed) {
+        BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
+        return (bx, by, bz) -> {
+            if (by <= 32 || by >= 123) {
+                return true;
+            }
+            if (level.hasChunk(bx >> 4, bz >> 4)) {
+                mpos.set(bx, by, bz);
+                return isTakeoffObstacle(level, mpos);
+            }
+            return hasSeed && NetherSeedTerrain.isSolidExact(seed, bx, by, bz);
+        };
+    }
+
+    private void tickNetherPathfindingFlight(Minecraft mc, ClientLevel level, LocalPlayer player,
+                                             ChunkVaultSettings s,
+                                             double px, double py, double pz, Vec3 vel,
+                                             BlockPos pathGoal, boolean fixedGoalY) {
+        if (!RoutePlanner.isInsideSafeBorder(level, px, pz, BORDER_MARGIN_ELYTRA + 4.0)) {
+            WorldBorder wb = level.getWorldBorder();
+            double safeX = RoutePlanner.clampXToBorder(wb, px, BORDER_MARGIN_ELYTRA + 16.0);
+            double safeZ = RoutePlanner.clampZToBorder(wb, pz, BORDER_MARGIN_ELYTRA + 16.0);
+            float inwardYaw = (float) Math.toDegrees(Math.atan2(-(safeX - px), safeZ - pz));
+            turnYawSmooth(player, inwardYaw, 16.0f);
+            stepPitch(player, 0.0f, 8.0f);
+            state = State.AVOIDING;
+            return;
+        }
+
+        boolean hasSeed = s.hasEffectiveNetherSeed();
+        long seed = s.effectiveNetherSeed().orElse(0L);
+        Vec3 pos = player.position();
+        List<Vec3> path = netherPathfinder.activePath();
+        boolean rocketActive = isRocketActive(level, player) || recentRocketFiredTicks > 0;
+
+        NetherElytraController.BlockHazardProbe probe = buildNetherProbe(level, hasSeed, seed);
+        NetherElytraController.ControlOutput out = NetherElytraController.computeControl(
+                probe,
+                path,
+                pathGoal,
+                pos,
+                vel,
+                player.getYRot(),
+                player.getXRot(),
+                rocketActive,
+                s.autopilotElytraSpeed(),
+                netherEvadeMem);
+
+        netherPathfinder.requestPathIfNeeded(pos, pathGoal, fixedGoalY, hasSeed, seed, out.requestReplan());
+
+        state = out.avoiding() ? State.AVOIDING : State.FLYING;
+        player.setYRot(out.nextYaw());
+        player.setXRot(out.nextPitch());
+
+        if (out.fireRocket()) {
+            tryFireSafeRocket(mc, level, player, 18);
         }
     }
 
@@ -1847,6 +2038,23 @@ public final class ElytraAutopilot {
                 }
             }
             default -> {
+                if (nether && py < 126.5) {
+                    float desiredPitch = isCeilingClear(level, px, py, pz, 5) ? takeoffPitch : -6.0f;
+                    turnYawSmooth(player, takeoffYaw, 14.0f);
+                    stepPitch(player, desiredPitch, 8.0f);
+                    if (!isRocketActive(level, player)
+                            && recentRocketFiredTicks == 0
+                            && horizSpeedBps < 11.0
+                            && takeoffBoostTicks > 4
+                            && isImmediateEyePathClear(level, player, takeoffYaw, desiredPitch, 3.0)) {
+                        tryFireSafeRocket(mc, level, player, 12);
+                    }
+                    if ((py >= takeoffStartY + 2.8 && horizSpeedBps >= 12.0) || takeoffBoostTicks == 0) {
+                        takeoffBoostTicks = 0;
+                        takeoffMode = TakeoffMode.NONE;
+                    }
+                    return;
+                }
                 if (isForwardClimbConeBlocked(level, px, py, pz, player.getYRot())) {
                     takeoffMode = TakeoffMode.VERTICAL_CLIMB;
                     takeoffSafeY = Math.max(takeoffSafeY, findNearbyMaxObstacleY(level, px, py, pz, 18) + 8.0);
@@ -1925,7 +2133,8 @@ public final class ElytraAutopilot {
             }
         }
         player.setYRot(takeoffYaw);
-        player.setXRot(takeoffMode == TakeoffMode.VERTICAL_CLIMB ? -88.0f : -52.0f);
+        boolean netherLow = Level.NETHER.equals(level.dimension()) && player.getY() < 126.5;
+        player.setXRot(takeoffMode == TakeoffMode.VERTICAL_CLIMB ? -88.0f : (netherLow ? takeoffPitch : -52.0f));
         if (takeoffTicks < 3) {
             return;
         }
@@ -1940,7 +2149,14 @@ public final class ElytraAutopilot {
     private void tickOrbit(Minecraft mc, ClientLevel level, LocalPlayer player,
                            double py, int targetY, double horizSpeedBps) {
         player.setYRot(Mth.wrapDegrees(player.getYRot() + 5.0f));
-        double dy = targetY - py;
+        int effectiveOrbitY = targetY;
+        if (Level.NETHER.equals(level.dimension()) && py < 126.5) {
+            effectiveOrbitY = Math.min(targetY, 96);
+            if (!isCeilingClear(level, player.getX(), py, player.getZ(), 8)) {
+                effectiveOrbitY = Math.max(42, Math.min(effectiveOrbitY, Mth.floor(py) - 4));
+            }
+        }
+        double dy = effectiveOrbitY - py;
         float desiredPitch;
         if (dy > 4.0) {
             desiredPitch = -Mth.clamp((float) (dy * 1.0), 6.0f, 24.0f);
@@ -2013,17 +2229,28 @@ public final class ElytraAutopilot {
 
         boolean fastDescentNearGround = heightAbove <= flareAlt && velY < -0.60;
         boolean inFlareZone = dist <= 28.0 && heightAbove <= flareAlt && (velY < -0.40 || horizSpeedBps > 11.5);
-        boolean continueFlare = phase == FastLandingPhase.FLARE && (velY < -0.40 || horizSpeedBps > 11.5);
+        boolean continueFlare = phase == FastLandingPhase.FLARE && (velY < -0.35 || horizSpeedBps > 13.0);
+        // If flared so hard we climbed well above flareAlt again without descending, re-enter DIVE cleanly
+        if (phase == FastLandingPhase.FLARE && heightAbove > flareAlt + 8.0 && velY >= -0.20) {
+            continueFlare = false;
+        }
         if (fastDescentNearGround || inFlareZone || continueFlare) {
-            float flarePitch = velY < -0.60 ? -45.0f : ((velY < -0.30 || horizSpeedBps > 15.0) ? -40.0f : -35.0f);
-            boolean steer = dist > 8.0 || horizSpeedBps <= 13.0;
-            boolean brake = dist <= 8.0 && horizSpeedBps > 13.0;
-            return new FastLandingControl(FastLandingPhase.FLARE, flarePitch, 24.0f, steer, 16.0f, brake, false);
+            // Prevent infinite bounce/zoom-climb: if actively climbing (velY > 0.08), level pitch and bleed speed via sharp turn
+            float flarePitch;
+            if (velY > 0.08) {
+                flarePitch = heightAbove < 10.0 ? -4.0f : 4.0f;
+            } else {
+                flarePitch = velY < -0.60 ? -45.0f : ((velY < -0.30 || horizSpeedBps > 15.0) ? -40.0f : -35.0f);
+            }
+            boolean steer = (dist > 10.0 && velY <= 0.08) || horizSpeedBps <= 13.0;
+            boolean brake = !steer;
+            float yawStep = brake ? 32.0f : 16.0f;
+            return new FastLandingControl(FastLandingPhase.FLARE, flarePitch, 24.0f, steer, yawStep, brake, false);
         }
 
         if (dist <= 28.0 && heightAbove <= flareAlt) {
             if (heightAbove <= 5.5) {
-                float pitch = (heightAbove > 2.5 && velY > -0.10) ? 2.0f : -4.0f;
+                float pitch = (heightAbove > 1.5 && velY > -0.12 && horizSpeedBps <= 9.5) ? 3.0f : -4.0f;
                 boolean steer = dist > 2.5;
                 return new FastLandingControl(FastLandingPhase.TOUCHDOWN, pitch, 8.0f, steer, 14.0f, false, false);
             }
@@ -2041,8 +2268,8 @@ public final class ElytraAutopilot {
         double slopeDeg = Math.toDegrees(Math.atan2(dropNeeded, Math.max(1.0, dist)));
         if (heightAbove > flareAlt && (dist <= 28.0 || slopeDeg >= 48.0)) {
             float divePitch = Mth.clamp((float) Math.max(55.0, slopeDeg), 55.0f, 70.0f);
-            boolean steer = dist > 5.0;
-            return new FastLandingControl(FastLandingPhase.DIVE, divePitch, 14.0f, steer, 18.0f, false, false);
+            boolean steer = dist > 14.0;
+            return new FastLandingControl(FastLandingPhase.DIVE, divePitch, 14.0f, steer, 12.0f, false, false);
         }
 
         float approachPitch = heightAbove <= flareAlt
@@ -2054,6 +2281,18 @@ public final class ElytraAutopilot {
 
     private static double sampleMotionBlockingGround(ClientLevel level, double py, int sx, int sz, double currentGround) {
         if (!level.hasChunk(sx >> 4, sz >> 4)) {
+            return currentGround;
+        }
+        if (Level.NETHER.equals(level.dimension()) && py < 126.0) {
+            int startY = Math.min(122, Mth.floor(py));
+            BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
+            for (int y = startY; y >= Math.max(level.getMinY(), (int) Math.floor(currentGround) - 2); y--) {
+                mpos.set(sx, y, sz);
+                BlockState st = level.getBlockState(mpos);
+                if (!st.isAir() && (!st.getCollisionShape(level, mpos).isEmpty() || !st.getFluidState().isEmpty())) {
+                    return Math.max(currentGround, y + 1.0);
+                }
+            }
             return currentGround;
         }
         int h = level.getHeight(Heightmap.Types.MOTION_BLOCKING, sx, sz);
@@ -2106,8 +2345,18 @@ public final class ElytraAutopilot {
             turnYawSmooth(player, desiredYaw, ctrl.yawStep());
         } else if (ctrl.brakingTurn()) {
             player.setYRot(Mth.wrapDegrees(player.getYRot() + ctrl.yawStep()));
-        } else if (ctrl.nextPhase() == FastLandingPhase.DIVE && dist > 2.0 && (vel.x * dx + vel.z * dz < -0.1)) {
-            turnYawSmooth(player, desiredYaw, 14.0f);
+        } else if (ctrl.nextPhase() == FastLandingPhase.DIVE) {
+            // Smooth descending corkscrew around the landing cylinder (no 180-deg whiplash)
+            double rx = px - (landingTarget.getX() + 0.5);
+            double rz = pz - (landingTarget.getZ() + 0.5);
+            double rLen = Math.max(1.0, Math.hypot(rx, rz));
+            double tangX = -rz / rLen;
+            double tangZ = rx / rLen;
+            double radialBias = Mth.clamp((7.0 - rLen) / 8.0, -0.6, 0.6);
+            double steerX = tangX + (rx / rLen) * radialBias;
+            double steerZ = tangZ + (rz / rLen) * radialBias;
+            float orbitYaw = (float) Math.toDegrees(Math.atan2(-steerX, steerZ));
+            turnYawSmooth(player, orbitYaw, 14.0f);
         }
 
         stepPitch(player, ctrl.targetPitch(), ctrl.pitchStep());
@@ -2119,67 +2368,71 @@ public final class ElytraAutopilot {
 
     private void tickSpiralLanding(Minecraft mc, ClientLevel level, LocalPlayer player,
                                    double px, double py, double pz, double horizSpeedBps) {
-        double dx = landingTarget.getX() + 0.5 - px;
-        double dz = landingTarget.getZ() + 0.5 - pz;
+        double tx = landingTarget.getX() + 0.5;
+        double tz = landingTarget.getZ() + 0.5;
+        double dx = tx - px;
+        double dz = tz - pz;
         double dist = Math.hypot(dx, dz);
-        double heightAbove = py - (landingTarget.getY() + 1.0);
-        double velY = player.getDeltaMovement().y;
+        Vec3 vel = player.getDeltaMovement();
+        double effectiveGroundY = computeEffectiveGroundY(level, px, py, pz, vel, dist, landingTarget);
+        double heightAbove = py - effectiveGroundY;
+        double velY = vel.y;
 
-        if (heightAbove <= 4.0) {
-            if (dist > 5.0) {
-                float desiredYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
-                turnYawSmooth(player, desiredYaw, 18.0f);
-            } else if (velY < -0.45 || horizSpeedBps > 9.0) {
-                player.setYRot(Mth.wrapDegrees(player.getYRot() + 18.0f));
-            }
-            if (velY < -0.45) {
-                stepPitch(player, -30.0f, 12.0f);
+        if (heightAbove <= 5.0) {
+            if (horizSpeedBps > 9.5 || velY < -0.42) {
+                player.setYRot(Mth.wrapDegrees(player.getYRot() + 26.0f));
+                stepPitch(player, velY < -0.42 ? -22.0f : -8.0f, 12.0f);
             } else {
-                stepPitch(player, -6.0f, 8.0f);
+                if (dist > 3.0) {
+                    float desiredYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+                    turnYawSmooth(player, desiredYaw, 16.0f);
+                }
+                float pitch = heightAbove > 1.5 && velY > -0.10 ? 2.0f : -4.0f;
+                stepPitch(player, pitch, 8.0f);
             }
             return;
         }
 
-        if (dist > 20.0) {
+        if (dist > 34.0) {
             float desiredYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
             turnYawSmooth(player, desiredYaw, MAX_YAW_STEP);
-            float desiredPitch;
-            if (heightAbove > 45.0) {
-                desiredPitch = Mth.clamp((float) (heightAbove * 0.45), 18.0f, 38.0f);
-            } else {
-                desiredPitch = heightAbove > 16.0 ? 14.0f : 4.0f;
-            }
+            float desiredPitch = heightAbove > 40.0 ? Mth.clamp((float) (heightAbove * 0.35), 14.0f, 26.0f) : 10.0f;
             smoothPitch(player, desiredPitch);
-            if (horizSpeedBps < 14.0 && dist > 40.0 && heightAbove < 25.0) {
+            if (horizSpeedBps < 14.0 && dist > 48.0 && heightAbove < 25.0) {
                 tryFireSafeRocket(mc, level, player);
             }
             return;
         }
 
-        if (heightAbove > 20.0) {
-            if (dist > 10.0) {
-                float desiredYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
-                turnYawSmooth(player, desiredYaw, 20.0f);
-            } else {
-                player.setYRot(Mth.wrapDegrees(player.getYRot() + 20.0f));
-            }
-            stepPitch(player, 50.0f, 7.0f);
-            return;
-        }
+        // Smooth tangent-circle spiral with shrinking radius and bounded airspeed
+        double rx = px - tx;
+        double rz = pz - tz;
+        double rLen = Math.max(0.5, dist);
+        double targetRadius = Mth.clamp(heightAbove * 0.35, 5.0, 18.0);
+        double tangX = -rz / rLen;
+        double tangZ = rx / rLen;
+        double radialGain = Mth.clamp((targetRadius - rLen) / 14.0, -0.75, 0.75);
+        double steerX = tangX + (rx / rLen) * radialGain;
+        double steerZ = tangZ + (rz / rLen) * radialGain;
+        float spiralYaw = (float) Math.toDegrees(Math.atan2(-steerX, steerZ));
+        turnYawSmooth(player, spiralYaw, 18.0f);
 
-        double centerTol = heightAbove <= 12.0 ? 5.0 : 12.0;
-        if (dist > centerTol) {
-            float desiredYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
-            turnYawSmooth(player, desiredYaw, 16.0f);
+        float targetPitch;
+        float pitchStep;
+        if (velY < -0.55) {
+            targetPitch = -22.0f;
+            pitchStep = 14.0f;
+        } else if (horizSpeedBps > 16.5) {
+            targetPitch = -4.0f;
+            pitchStep = 10.0f;
+        } else if (heightAbove > 18.0) {
+            targetPitch = 20.0f;
+            pitchStep = 6.0f;
         } else {
-            player.setYRot(Mth.wrapDegrees(player.getYRot() + 16.0f));
+            targetPitch = 10.0f;
+            pitchStep = 6.0f;
         }
-        if (velY < -0.55 || horizSpeedBps > 16.0) {
-            stepPitch(player, -26.0f, 9.0f);
-        } else {
-            float desiredPitch = heightAbove > 9.0 ? 10.0f : -4.0f;
-            stepPitch(player, desiredPitch, 6.0f);
-        }
+        stepPitch(player, targetPitch, pitchStep);
     }
 
     private void beginRepairAfterLanding(Minecraft mc, ClientLevel level, LocalPlayer player) {
@@ -3075,6 +3328,7 @@ public final class ElytraAutopilot {
     private void resetTakeoffPlan() {
         takeoffMode = TakeoffMode.NONE;
         takeoffYaw = 0.0f;
+        takeoffPitch = -22.0f;
         takeoffSafeY = 0.0;
         verticalLevelOutTicks = 0;
         verticalTakeoffNotified = false;
@@ -3147,16 +3401,82 @@ public final class ElytraAutopilot {
         if (!Float.isNaN(bestSloped)) {
             takeoffMode = TakeoffMode.CAUTIOUS_SLOPED;
             takeoffYaw = bestSloped;
+            takeoffPitch = (nether && py < 126.5)
+                    ? (isCeilingClear(level, px, py, pz, 8) ? -22.0f : -14.0f)
+                    : -52.0f;
+            return true;
+        }
+        if (nether && py < 126.5 && planNetherCavernTakeoff(level, player, preferredYaw)) {
             return true;
         }
         if (canTakeoffVertically(level, player)) {
             takeoffMode = TakeoffMode.VERTICAL_CLIMB;
             takeoffYaw = preferredYaw;
+            takeoffPitch = -88.0f;
             return true;
         }
         takeoffMode = TakeoffMode.NONE;
         takeoffYaw = preferredYaw;
+        takeoffPitch = -22.0f;
         return false;
+    }
+
+    private boolean planNetherCavernTakeoff(ClientLevel level, LocalPlayer player, float preferredYaw) {
+        NetherElytraController.BlockHazardProbe probe = buildNetherProbe(level, false, 0L);
+        Vec3 launchPos = player.position().add(0.0, 1.15, 0.0);
+        float bestYaw = Float.NaN;
+        float bestPitch = -16.0f;
+        double bestScore = -Double.MAX_VALUE;
+        float[] pitches = {-24.0f, -16.0f, -8.0f};
+        for (int i = 0; i < 16; i++) {
+            float yaw = Mth.wrapDegrees(i * 22.5f);
+            for (float pitch : pitches) {
+                NetherElytraController.SimResult sim = NetherElytraController.simulateTrajectory(
+                        probe, launchPos, Vec3.ZERO, yaw, pitch, yaw, pitch, 14.0f, 8.0f, 20, 16, 0.55);
+                if (sim.safeTicks() < 4) {
+                    continue;
+                }
+                double pitchBonus = pitch == -24.0f ? 8.0 : (pitch == -16.0f ? 4.0 : 0.0);
+                double score = sim.safeTicks() * 14.0
+                        + (sim.crashed() ? 0.0 : 80.0)
+                        + pitchBonus
+                        - Math.abs(Mth.wrapDegrees(yaw - preferredYaw)) * 0.25;
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestYaw = yaw;
+                    bestPitch = pitch;
+                }
+            }
+        }
+        if (Float.isNaN(bestYaw)) {
+            return false;
+        }
+        takeoffMode = TakeoffMode.CAUTIOUS_SLOPED;
+        takeoffYaw = bestYaw;
+        takeoffPitch = bestPitch;
+        return true;
+    }
+
+    private static boolean isImmediateEyePathClear(ClientLevel level, LocalPlayer player,
+                                                   float yawDeg, float pitchDeg, double maxDist) {
+        Vec3 eye = player.getEyePosition();
+        Vec3 dir = NetherElytraController.dirFromYawPitch(yawDeg, pitchDeg);
+        BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
+        for (double d = 1.5; d <= maxDist + 1e-4; d += 0.75) {
+            int bx = Mth.floor(eye.x + dir.x * d);
+            int by = Mth.floor(eye.y + dir.y * d);
+            int bz = Mth.floor(eye.z + dir.z * d);
+            if (!level.hasChunk(bx >> 4, bz >> 4)) {
+                continue;
+            }
+            for (int dy = -1; dy <= 1; dy++) {
+                mpos.set(bx, by + dy, bz);
+                if (isTakeoffObstacle(level, mpos)) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     private static boolean isTakeoffObstacle(ClientLevel level, BlockPos pos) {
@@ -3214,9 +3534,13 @@ public final class ElytraAutopilot {
         int maxWorldY = level.getMaxY();
         BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
 
+        boolean nether = Level.NETHER.equals(level.dimension());
+        boolean belowRoofNether = nether && py < 126.5;
+        int startTop = belowRoofNether ? 4 : 7;
+
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
-                for (int dy = 1; dy <= 7; dy++) {
+                for (int dy = 1; dy <= startTop; dy++) {
                     int y = by0 + dy;
                     if (y > maxWorldY) {
                         continue;
@@ -3234,13 +3558,19 @@ public final class ElytraAutopilot {
         double dirZ = Math.cos(rad);
         double sideX = -dirZ;
         double sideZ = dirX;
-        boolean nether = Level.NETHER.equals(level.dimension());
 
         for (double d = 1.5; d <= maxDist; d += 1.5) {
-            int yMin = (int) Math.floor(py + Math.max(1.0, d * 0.45 - 1.0));
-            int yMax = (int) Math.ceil(py + d * 1.15 + 4.0);
-            if (nether) {
-                yMax = Math.min(yMax, (int) NETHER_MAX_Y - 1);
+            int yMin;
+            int yMax;
+            if (belowRoofNether) {
+                yMin = (int) Math.floor(py + Math.min(1.5, d * 0.15));
+                yMax = (int) Math.ceil(Math.min(py + Math.max(4.0, d * 0.40 + 2.0), NETHER_MAX_Y - 1));
+            } else {
+                yMin = (int) Math.floor(py + Math.max(1.0, d * 0.45 - 1.0));
+                yMax = (int) Math.ceil(py + d * 1.15 + 4.0);
+                if (nether) {
+                    yMax = Math.min(yMax, (int) NETHER_MAX_Y - 1);
+                }
             }
             yMax = Math.min(yMax, maxWorldY);
             for (double w = -2.0; w <= 2.0; w += 1.0) {
@@ -3349,8 +3679,8 @@ public final class ElytraAutopilot {
         double py = player.getY();
         double pz = player.getZ();
         if (Level.NETHER.equals(level.dimension())) {
-            return isVerticalShaftClear(level, px, py, pz, 16, 1)
-                    || isStrictPlayerColumnClear(level, px, py, pz, 16);
+            // Never launch vertically toward the Nether bedrock ceiling from inside caverns!
+            return false;
         }
         if (!level.canSeeSky(pos.above())) {
             return false;
@@ -3579,6 +3909,7 @@ public final class ElytraAutopilot {
         if (isSafeFlightRocket(player.getOffhandItem())) {
             mc.gameMode.useItem(player, InteractionHand.OFF_HAND);
             rocketCooldown = cooldownTicks;
+            recentRocketFiredTicks = 5;
             rocketsFired++;
             return true;
         }
@@ -3594,10 +3925,17 @@ public final class ElytraAutopilot {
         int prev = player.getInventory().getSelectedSlot();
         if (prev != hotbarSlot) {
             player.getInventory().setSelectedSlot(hotbarSlot);
-            pendingRestoreSlot = prev;
+            if (isFlying()) {
+                if (flightSavedHotbarSlot < 0) {
+                    flightSavedHotbarSlot = prev;
+                }
+            } else {
+                pendingRestoreSlot = prev;
+            }
         }
         mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
         rocketCooldown = cooldownTicks;
+        recentRocketFiredTicks = 5;
         rocketsFired++;
         return true;
     }

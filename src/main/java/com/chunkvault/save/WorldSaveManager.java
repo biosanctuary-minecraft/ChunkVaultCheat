@@ -275,8 +275,16 @@ public final class WorldSaveManager {
         try {
             int regionX = Math.floorDiv(chunkX, 32);
             int regionZ = Math.floorDiv(chunkZ, 32);
+            int localX = Math.floorMod(chunkX, 32);
+            int localZ = Math.floorMod(chunkZ, 32);
             SimpleRegionFile region = openRegion(regionFolder, regionX, regionZ);
-            region.writeChunk(Math.floorMod(chunkX, 32), Math.floorMod(chunkZ, 32), nbtBytes);
+            String dim = ChunkBlockDiffTracker.dimensionFromRegionFolder(regionFolder);
+            ChunkBlockDiffTracker tracker = ChunkBlockDiffTracker.get();
+            if (tracker.needsBaseline(dim, chunkX, chunkZ)) {
+                byte[] prev = region.readChunk(localX, localZ);
+                tracker.registerBaselineFromBytes(dim, chunkX, chunkZ, prev != null ? prev : nbtBytes);
+            }
+            region.writeChunk(localX, localZ, nbtBytes);
         } catch (Exception e) {
             System.err.println("[ChunkVault] Failed to write chunk " + chunkX + "," + chunkZ + ": " + e);
         }

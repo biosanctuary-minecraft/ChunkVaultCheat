@@ -99,6 +99,15 @@ public final class BotSeedOracle {
         return overworldBiomes.findValue(rs.sampler().sample(blockX >> 2, blockY >> 2, blockZ >> 2));
     }
 
+    public RandomState getNetherRandomState(long seed) {
+        return getRandomState(seed, true);
+    }
+
+    public ResourceKey<Biome> getNetherBiome(long seed, int blockX, int blockY, int blockZ) {
+        RandomState rs = getRandomState(seed, true);
+        return netherBiomes.findValue(rs.sampler().sample(blockX >> 2, blockY >> 2, blockZ >> 2));
+    }
+
     public Optional<ResourceKey<Biome>> resolveBiomeByName(String rawName) {
         if (rawName == null || rawName.isBlank()) return Optional.empty();
         ensureInitialized();

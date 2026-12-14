@@ -8,8 +8,9 @@ import com.chunkvault.autopilot.RoutePlanner;
 import com.chunkvault.autopilot.SeedStructureLocator;
 import com.chunkvault.autopilot.StructureTargetType;
 import com.chunkvault.bot.BaseScanner;
-import com.chunkvault.bot.WoodcutterBot;
+import com.chunkvault.bot.GathererBot;
 import com.chunkvault.Lang;
+import com.chunkvault.save.ChunkBlockDiffTracker;
 import com.chunkvault.save.ContainerDatabase;
 import com.chunkvault.save.MapPngExporter;
 import com.chunkvault.state.AreaPlan;
@@ -31,10 +32,13 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.EmptyLevelChunk;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -51,8 +55,10 @@ public class MapScreen extends Screen {
     private static final double MIN_SCALE = 0.125;
     private static final double MAX_SCALE = 16.0;
     private static final int RECT_BUDGET = 9000;
-    private static final int FILTER_PANEL_W = 230;
-    private static final int FILTER_PANEL_H = 176;
+    private static final int FILTER_PANEL_W = 248;
+    private static final int FILTER_PANEL_H = 180;
+    private static final int WP_PANEL_H = 216;
+    private static final int WP_ROW_H = 22;
 
     private static double lastScale = 1.0;
     private static boolean showPins = true;
@@ -141,6 +147,11 @@ public class MapScreen extends Screen {
     private int filterBtnX1;
     private int filterBtnY1;
 
+    private int wpBtnX0;
+    private int wpBtnY0;
+    private int wpBtnX1;
+    private int wpBtnY1;
+
     private int dimBtnX0;
     private int dimBtnY0;
     private int dimBtnX1;
@@ -162,11 +173,32 @@ public class MapScreen extends Screen {
     private int zoomInBtnY1;
 
     private boolean filterPanelOpen;
+    private boolean wpPanelTab;
+    private boolean wpShowAllDims;
+    private int wpScroll;
+    private String wpSearchQuery = "";
+    private String highlightedWpId;
+    private long highlightWpUntilMs;
     private EditBox filterSearchBox;
     private int fpX0;
     private int fpY0;
     private int fpX1;
     private int fpY1;
+    private int fpTabFilterX0;
+    private int fpTabFilterX1;
+    private int fpTabWpX0;
+    private int fpTabWpX1;
+    private int fpTabY0;
+    private int fpTabY1;
+    private int wpAddX0;
+    private int wpAddX1;
+    private int wpDimX0;
+    private int wpDimX1;
+    private int wpCtrlY0;
+    private int wpCtrlY1;
+    private int wpListY0;
+    private int wpListY1;
+    private final List<WaypointStore.Waypoint> panelWaypoints = new ArrayList<>();
     private int fpResetX0;
     private int fpResetX1;
     private int fpResetY0;
@@ -260,10 +292,17 @@ public class MapScreen extends Screen {
         super.init();
         filterSearchBox = new EditBox(this.font, 0, 0, FILTER_PANEL_W - 16, 15, Lang.c("map.filter.search"));
         filterSearchBox.setMaxLength(80);
-        filterSearchBox.setValue(MapPinFilter.searchQuery());
+        filterSearchBox.setValue(wpPanelTab ? wpSearchQuery : MapPinFilter.searchQuery());
         filterSearchBox.setHint(Lang.c("map.filter.search_hint"));
-        filterSearchBox.setResponder(MapPinFilter::setSearchQuery);
-        filterSearchBox.setVisible(filterPanelOpen && ProjectMap.isOpen());
+        filterSearchBox.setResponder(q -> {
+            if (wpPanelTab) {
+                wpSearchQuery = q;
+                wpScroll = 0;
+            } else {
+                MapPinFilter.setSearchQuery(q);
+            }
+        });
+        filterSearchBox.setVisible(filterPanelOpen && (ProjectMap.isOpen() || wpPanelTab));
         this.addWidget(filterSearchBox);
     }
 
@@ -341,7 +380,8 @@ public class MapScreen extends Screen {
     }
 
     private void updateFilterPanelBounds(boolean hasProject, boolean showDimBtn) {
-        if (!hasProject || !filterPanelOpen) {
+        boolean visible = filterPanelOpen && (hasProject || wpPanelTab);
+        if (!visible) {
             fpX0 = 0;
             fpY0 = 0;
             fpX1 = 0;
@@ -351,21 +391,34 @@ public class MapScreen extends Screen {
             }
             return;
         }
-        int anchorTop = showDimBtn ? dimBtnY0 : pinBtnY0;
+        if (!hasProject) {
+            wpPanelTab = true;
+        }
+        int panelH = wpPanelTab ? WP_PANEL_H : FILTER_PANEL_H;
+        int anchorTop = (hasProject && showDimBtn) ? dimBtnY0 : wpBtnY0;
         fpX1 = this.width - 8;
         fpX0 = Math.max(8, fpX1 - FILTER_PANEL_W);
         fpY1 = anchorTop - 6;
-        fpY0 = Math.max(TOP_BAR + 4, fpY1 - FILTER_PANEL_H);
-        fpY1 = Math.min(this.height - BOTTOM_BAR - 4, fpY0 + FILTER_PANEL_H);
+        fpY0 = Math.max(TOP_BAR + 4, fpY1 - panelH);
+        fpY1 = Math.min(this.height - BOTTOM_BAR - 4, fpY0 + panelH);
         if (filterSearchBox != null) {
             filterSearchBox.setVisible(true);
             filterSearchBox.setX(fpX0 + 8);
             filterSearchBox.setY(fpY0 + 24);
             filterSearchBox.setWidth((fpX1 - fpX0) - 16);
             filterSearchBox.setHeight(15);
-            if (!filterSearchBox.isFocused() && !filterSearchBox.getValue().equals(MapPinFilter.searchQuery())) {
-                filterSearchBox.setValue(MapPinFilter.searchQuery());
+            String expected = wpPanelTab ? wpSearchQuery : MapPinFilter.searchQuery();
+            if (!filterSearchBox.isFocused() && !filterSearchBox.getValue().equals(expected)) {
+                filterSearchBox.setValue(expected);
             }
+        }
+    }
+
+    private void switchPanelTab(boolean toWaypoints) {
+        wpPanelTab = toWaypoints;
+        wpScroll = 0;
+        if (filterSearchBox != null) {
+            filterSearchBox.setValue(wpPanelTab ? wpSearchQuery : MapPinFilter.searchQuery());
         }
     }
 
@@ -424,7 +477,7 @@ public class MapScreen extends Screen {
 
         String dimensionId = level.dimension().identifier().toString();
         boolean hasProject = ProjectMap.isOpen();
-        if (!hasProject && filterPanelOpen) {
+        if (!hasProject && filterPanelOpen && !wpPanelTab) {
             filterPanelOpen = false;
             unfocusFilterSearch();
         }
@@ -444,6 +497,11 @@ public class MapScreen extends Screen {
         filterBtnX0 = hasProject ? filterBtnX1 - 22 : 0;
         filterBtnY0 = pinBtnY0;
         filterBtnY1 = pinBtnY1;
+
+        wpBtnX1 = hasProject ? filterBtnX0 - 6 : this.width - 8;
+        wpBtnX0 = wpBtnX1 - 22;
+        wpBtnY1 = this.height - BOTTOM_BAR - 8;
+        wpBtnY0 = wpBtnY1 - 22;
 
         if (showDimBtn) {
             dimBtnX0 = pinBtnX0;
@@ -478,6 +536,8 @@ public class MapScreen extends Screen {
                 && mouseY >= pinBtnY0 && mouseY < pinBtnY1;
         boolean overFilterBtn = hasProject && mouseX >= filterBtnX0 && mouseX < filterBtnX1
                 && mouseY >= filterBtnY0 && mouseY < filterBtnY1;
+        boolean overWpBtn = mouseX >= wpBtnX0 && mouseX < wpBtnX1
+                && mouseY >= wpBtnY0 && mouseY < wpBtnY1;
         boolean overDimBtn = showDimBtn && mouseX >= dimBtnX0 && mouseX < dimBtnX1
                 && mouseY >= dimBtnY0 && mouseY < dimBtnY1;
         boolean overFollowBtn = mouseX >= followBtnX0 && mouseX < followBtnX1
@@ -486,11 +546,11 @@ public class MapScreen extends Screen {
                 && mouseY >= zoomOutBtnY0 && mouseY < zoomOutBtnY1;
         boolean overZoomInBtn = mouseX >= zoomInBtnX0 && mouseX < zoomInBtnX1
                 && mouseY >= zoomInBtnY0 && mouseY < zoomInBtnY1;
-        boolean overFilterPanel = hasProject && filterPanelOpen
+        boolean overFilterPanel = (hasProject || wpPanelTab) && filterPanelOpen
                 && mouseX >= fpX0 && mouseX < fpX1 && mouseY >= fpY0 && mouseY < fpY1;
         boolean inAreaBar = showAreaBar && mouseY >= areaBarY0 && mouseY < areaBarY1;
         boolean inMap = mouseY >= mapY0 && mouseY < mapY1
-                && !inAreaBar && !overPinBtn && !overFilterBtn && !overDimBtn
+                && !inAreaBar && !overPinBtn && !overFilterBtn && !overWpBtn && !overDimBtn
                 && !overFollowBtn && !overZoomOutBtn && !overZoomInBtn && !overFilterPanel;
 
         dev = Math.max(1.0, (double) mc.getWindow().getWidth() / (double) this.width);
@@ -698,17 +758,27 @@ public class MapScreen extends Screen {
         double pcx = (mapCX + (playerX - centerX) * scale) * dev;
         double pcy = (mapCY + (playerZ - centerZ) * scale) * dev;
         double yaw = Math.toRadians(player.getViewYRot(partialTick));
+        if (ChunkVaultSettings.get().highlightChunkChanges()) {
+            drawChunkDiffOverlay(g, dimensionId, mapCX, mapCY, minCx, maxCx, minCz, maxCz, dev);
+        }
         if (hasProject && heatmapVisible) {
             drawHeatmapOverlay(g, dimensionId, mapCX, mapCY, minCx, maxCx, minCz, maxCz, dev);
         }
-        if (hasProject && ChunkVaultSettings.get().autopilotShowRoute()
+        ElytraAutopilot elytra = ElytraAutopilot.get();
+        boolean hideAreaRouteForGoto = elytra.isGotoMode() && elytra.isActive();
+        if (hasProject && !hideAreaRouteForGoto && ChunkVaultSettings.get().autopilotShowRoute()
                 && AreaPlan.isActive() && dimensionId.equals(AreaPlan.dimension())) {
             drawRouteOverlay(g, mapCX, mapCY, pcx, pcy, dev);
         }
-        ElytraAutopilot elytra = ElytraAutopilot.get();
         long now = System.currentTimeMillis();
         if (elytra.isGotoMode() && dimensionId.equals(elytra.gotoDimension())) {
             drawGotoOverlay(g, mapCX, mapCY, pcx, pcy, dev, elytra.gotoTarget(), elytra.isGotoLandOnArrival(), now);
+        }
+        if (elytra.isActive() && Level.NETHER.identifier().toString().equals(dimensionId)) {
+            List<Vec3> netherPath = elytra.netherPathWaypoints();
+            if (!netherPath.isEmpty()) {
+                drawNetherPathOverlay(g, mapCX, mapCY, pcx, pcy, dev, netherPath);
+            }
         }
         if (ctxMenuOpen) {
             int cxDev = (int) Math.round((mapCX + (ctxBlockX + 0.5 - centerX) * scale) * dev);
@@ -786,14 +856,15 @@ public class MapScreen extends Screen {
         if (showDimBtn) {
             drawDimToggleIcon(g, overDimBtn);
         }
+        drawWpToggleIcon(g, dimensionId, overWpBtn);
         if (hasProject) {
             drawFilterToggleIcon(g, overFilterBtn);
             drawPinToggleIcon(g, overPinBtn);
         }
 
         hoveredColor = null;
-        if (hasProject && filterPanelOpen) {
-            drawFilterPanel(g, mouseX, mouseY, partialTick);
+        if (filterPanelOpen && (hasProject || wpPanelTab)) {
+            drawFilterPanel(g, mouseX, mouseY, partialTick, hasProject, dimensionId);
         }
 
         g.fill(0, 0, this.width, TOP_BAR, 0xFF1A1A22);
@@ -858,7 +929,7 @@ public class MapScreen extends Screen {
                 baseHighlighted ? 0xFF2AA367 : 0xFF4E647A, mouseX, mouseY);
 
         botBtnX0 = baseBtnX1 + 5;
-        boolean botActive = WoodcutterBot.get().isActive();
+        boolean botActive = GathererBot.get().isActive();
         botBtnX1 = drawTopButton(g, botBtnX0, Lang.s("button.bot"),
                 botActive ? 0xFF5A3D82 : 0xFF444F68,
                 botActive ? 0xFF7B4FD6 : 0xFF5A6888, mouseX, mouseY);
@@ -963,6 +1034,9 @@ public class MapScreen extends Screen {
             String tip = Lang.s("map.dim_toggle_tip",
                     AreaPlan.isDimOutside() ? Lang.s("common.on") : Lang.s("common.off"));
             drawSimpleTooltip(g, List.of(tip), List.of(0xFFFFFFFF), mouseX, mouseY);
+        } else if (overWpBtn) {
+            int dimWpCount = WaypointStore.forDimension(dimensionId).size();
+            drawSimpleTooltip(g, List.of(Lang.s("map.wp.btn_tip") + " (" + dimWpCount + ")"), List.of(0xFFFFFFFF), mouseX, mouseY);
         } else if (overFilterBtn) {
             String tip = Lang.s("map.filter_btn_tip");
             if (MapPinFilter.isRestricting()) {
@@ -1022,9 +1096,11 @@ public class MapScreen extends Screen {
         double myDev = mouseY * dev;
         WaypointStore.Waypoint best = null;
         double bestDistSq = Double.MAX_VALUE;
+        long nowMs = System.currentTimeMillis();
         for (int i = 0; i < wps.size(); i++) {
             WaypointStore.Waypoint wp = wps.get(i);
-            if (!wp.visible()) {
+            boolean highlighted = wp.id().equals(highlightedWpId) && nowMs < highlightWpUntilMs;
+            if (!wp.visible() && !highlighted) {
                 continue;
             }
             int sx = (int) Math.round((mapCX + (wp.x() + 0.5 - centerX) * scale) * dev);
@@ -1040,6 +1116,16 @@ public class MapScreen extends Screen {
                     bestDistSq = d2;
                     best = wp;
                 }
+            }
+            if (highlighted) {
+                boolean pulse = ((nowMs / 200L) & 1L) == 0;
+                int ringCol = pulse ? 0xFFFFFFFF : 0xFF38D8FF;
+                int hr = r + Math.max(4, (int) Math.round(5.0 * dev));
+                int hw = Math.max(1, (int) Math.round(1.5 * dev));
+                fillI(g, sx - hr, sy - hr, sx + hr, sy - hr + hw, ringCol);
+                fillI(g, sx - hr, sy + hr - hw, sx + hr, sy + hr, ringCol);
+                fillI(g, sx - hr, sy - hr, sx - hr + hw, sy + hr, ringCol);
+                fillI(g, sx + hr - hw, sy - hr, sx + hr, sy + hr, ringCol);
             }
             drawDiamondDev(g, sx, sy, r, borderW, 0xFF0A0C12, wp.color());
             int dotR = Math.max(1, (int) Math.round(dev));
@@ -1143,8 +1229,8 @@ public class MapScreen extends Screen {
         }
 
         ctxItems.clear();
-        ctxItems.add(new CtxMenuItem("fly", Lang.s("map.ctx.fly_here"), 0xFF38D8FF));
         ctxItems.add(new CtxMenuItem("fly_land", Lang.s("map.ctx.fly_land"), 0xFFFFD070));
+        ctxItems.add(new CtxMenuItem("fly", Lang.s("map.ctx.fly_hover"), 0xFF38D8FF));
         if (ctxWaypoint != null) {
             ctxItems.add(new CtxMenuItem("edit_wp", Lang.s("map.ctx.edit_waypoint"), ctxWaypoint.color()));
             ctxItems.add(new CtxMenuItem("delete_wp", Lang.s("map.ctx.delete_waypoint"), 0xFFFF6060));
@@ -1264,14 +1350,15 @@ public class MapScreen extends Screen {
     }
 
     private void drawFilterToggleIcon(GuiGraphicsExtractor g, boolean hover) {
-        int border = filterPanelOpen ? 0xFF38D8FF : hover ? 0xFFFFFFFF : 0xFF3A3A48;
-        int bg = filterPanelOpen ? 0xF01C2836 : hover ? 0xF0262A34 : 0xE014161C;
+        boolean active = filterPanelOpen && !wpPanelTab;
+        int border = active ? 0xFF38D8FF : hover ? 0xFFFFFFFF : 0xFF3A3A48;
+        int bg = active ? 0xF01C2836 : hover ? 0xF0262A34 : 0xE014161C;
         g.fill(filterBtnX0 - 1, filterBtnY0 - 1, filterBtnX1 + 1, filterBtnY1 + 1, border);
         g.fill(filterBtnX0, filterBtnY0, filterBtnX1, filterBtnY1, bg);
 
         int cx = (filterBtnX0 + filterBtnX1) / 2;
         int cy = (filterBtnY0 + filterBtnY1) / 2;
-        int col = filterPanelOpen ? 0xFF38D8FF : 0xFFFFFFFF;
+        int col = active ? 0xFF38D8FF : 0xFFFFFFFF;
 
         g.fill(cx - 6, cy - 5, cx + 6, cy - 3, col);
         g.fill(cx - 4, cy - 3, cx + 4, cy - 1, col);
@@ -1284,7 +1371,32 @@ public class MapScreen extends Screen {
         }
     }
 
-    private void drawFilterPanel(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+    private void drawWpToggleIcon(GuiGraphicsExtractor g, String dimensionId, boolean hover) {
+        boolean active = filterPanelOpen && wpPanelTab;
+        int border = active ? 0xFF38D8FF : hover ? 0xFFFFFFFF : 0xFF3A3A48;
+        int bg = active ? 0xF01C2836 : hover ? 0xF0262A34 : 0xE014161C;
+        g.fill(wpBtnX0 - 1, wpBtnY0 - 1, wpBtnX1 + 1, wpBtnY1 + 1, border);
+        g.fill(wpBtnX0, wpBtnY0, wpBtnX1, wpBtnY1, bg);
+
+        int cx = (wpBtnX0 + wpBtnX1) / 2;
+        int cy = (wpBtnY0 + wpBtnY1) / 2;
+        int col = active ? 0xFF38D8FF : 0xFFFFFFFF;
+        // White Xaero-style diamond pin icon
+        int r = 5;
+        for (int dy = -r; dy <= r; dy++) {
+            int span = r - Math.abs(dy);
+            g.fill(cx - span, cy + dy, cx + span + 1, cy + dy + 1, col);
+        }
+        g.fill(cx - 1, cy - 1, cx + 2, cy + 2, 0xFF14161C);
+
+        int dimCount = WaypointStore.forDimension(dimensionId).size();
+        if (dimCount > 0) {
+            g.fill(wpBtnX1 - 5, wpBtnY0 + 2, wpBtnX1 - 2, wpBtnY0 + 5, 0xFF55FFAA);
+        }
+    }
+
+    private void drawFilterPanel(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick,
+                                 boolean hasProject, String dimensionId) {
         g.fill(fpX0 - 1, fpY0 - 1, fpX1 + 1, fpY1 + 1, 0xFF3A3A48);
         g.fill(fpX0, fpY0, fpX1, fpY1, 0xF214161C);
 
@@ -1292,22 +1404,55 @@ public class MapScreen extends Screen {
         int innerX1 = fpX1 - 8;
         int innerW = innerX1 - innerX0;
 
-        g.text(this.font, Lang.s("map.filter.title"), innerX0, fpY0 + 7, 0xFFFFFFFF, true);
+        int dimWpCount = WaypointStore.forDimension(dimensionId).size();
+        fpTabY0 = fpY0 + 4;
+        fpTabY1 = fpY0 + 20;
 
-        String resetTxt = Lang.s("map.filter.reset");
-        int rw = this.font.width(resetTxt) + 8;
-        fpResetX1 = innerX1;
-        fpResetX0 = fpResetX1 - rw;
-        fpResetY0 = fpY0 + 5;
-        fpResetY1 = fpY0 + 18;
-        boolean resetHover = mouseX >= fpResetX0 && mouseX < fpResetX1 && mouseY >= fpResetY0 && mouseY < fpResetY1;
-        g.fill(fpResetX0, fpResetY0, fpResetX1, fpResetY1, 0xFF5A6074);
-        g.fill(fpResetX0 + 1, fpResetY0 + 1, fpResetX1 - 1, fpResetY1 - 1,
-                resetHover ? 0xFF7A3838 : MapPinFilter.isRestricting() ? 0xFF5A2A2A : 0xFF262A34);
-        g.text(this.font, resetTxt, fpResetX0 + 4, fpResetY0 + 3, 0xFFFFFFFF, true);
+        if (hasProject) {
+            String filterLbl = Lang.s("map.panel.tab_filter");
+            String wpLbl = Lang.s("map.panel.tab_waypoints", dimWpCount);
+            int fw = Math.max(54, this.font.width(filterLbl) + 12);
+            int ww = Math.max(76, this.font.width(wpLbl) + 12);
+            fpTabFilterX0 = innerX0;
+            fpTabFilterX1 = fpTabFilterX0 + fw;
+            fpTabWpX0 = fpTabFilterX1 + 4;
+            fpTabWpX1 = Math.min(innerX1 - 48, fpTabWpX0 + ww);
+
+            drawTabPill(g, fpTabFilterX0, fpTabFilterX1, fpTabY0, fpTabY1, filterLbl, !wpPanelTab, mouseX, mouseY);
+            drawTabPill(g, fpTabWpX0, fpTabWpX1, fpTabY0, fpTabY1, wpLbl, wpPanelTab, mouseX, mouseY);
+        } else {
+            fpTabFilterX0 = 0;
+            fpTabFilterX1 = 0;
+            fpTabWpX0 = innerX0;
+            fpTabWpX1 = innerX1;
+            drawTabPill(g, fpTabWpX0, fpTabWpX1, fpTabY0, fpTabY1,
+                    Lang.s("map.panel.tab_waypoints", dimWpCount), true, mouseX, mouseY);
+        }
+
+        if (!wpPanelTab && hasProject) {
+            String resetTxt = Lang.s("map.filter.reset");
+            int rw = this.font.width(resetTxt) + 8;
+            fpResetX1 = innerX1;
+            fpResetX0 = fpResetX1 - rw;
+            fpResetY0 = fpY0 + 5;
+            fpResetY1 = fpY0 + 18;
+            boolean resetHover = mouseX >= fpResetX0 && mouseX < fpResetX1 && mouseY >= fpResetY0 && mouseY < fpResetY1;
+            g.fill(fpResetX0, fpResetY0, fpResetX1, fpResetY1, 0xFF5A6074);
+            g.fill(fpResetX0 + 1, fpResetY0 + 1, fpResetX1 - 1, fpResetY1 - 1,
+                    resetHover ? 0xFF7A3838 : MapPinFilter.isRestricting() ? 0xFF5A2A2A : 0xFF262A34);
+            g.text(this.font, resetTxt, fpResetX0 + 4, fpResetY0 + 3, 0xFFFFFFFF, true);
+        } else {
+            fpResetX0 = 0;
+            fpResetX1 = 0;
+        }
 
         if (filterSearchBox != null) {
             filterSearchBox.extractRenderState(g, mouseX, mouseY, partialTick);
+        }
+
+        if (wpPanelTab || !hasProject) {
+            drawWaypointsTabBody(g, innerX0, innerX1, innerW, mouseX, mouseY, dimensionId);
+            return;
         }
 
         fpStatusY0 = fpY0 + 44;
@@ -1449,10 +1594,149 @@ public class MapScreen extends Screen {
         return cut + "…";
     }
 
+    private void drawTabPill(GuiGraphicsExtractor g, int x0, int x1, int y0, int y1,
+                             String label, boolean active, int mx, int my) {
+        boolean hov = mx >= x0 && mx < x1 && my >= y0 && my < y1;
+        g.fill(x0, y0, x1, y1, active ? 0xFF38D8FF : hov ? 0xFFB0B8CC : 0xFF343844);
+        g.fill(x0 + 1, y0 + 1, x1 - 1, y1 - 1, active ? 0xFF1C2C3E : hov ? 0xFF252A36 : 0xFF181B22);
+        String fit = fitText(label, (x1 - x0) - 6);
+        int tx = x0 + ((x1 - x0) - this.font.width(fit)) / 2;
+        g.text(this.font, fit, tx, y0 + 4, active ? 0xFFFFFFFF : 0xFF9AA0B0, true);
+    }
+
+    private List<WaypointStore.Waypoint> collectFilteredPanelWaypoints(String dimensionId) {
+        List<WaypointStore.Waypoint> src = wpShowAllDims ? WaypointStore.all() : WaypointStore.forDimension(dimensionId);
+        String q = wpSearchQuery == null ? "" : wpSearchQuery.trim().toLowerCase(Locale.ROOT);
+        panelWaypoints.clear();
+        for (WaypointStore.Waypoint wp : src) {
+            if (!q.isEmpty()) {
+                String hay = (wp.name() + " " + wp.x() + " " + wp.y() + " " + wp.z() + " " + wp.dimension())
+                        .toLowerCase(Locale.ROOT);
+                if (!hay.contains(q)) {
+                    continue;
+                }
+            }
+            panelWaypoints.add(wp);
+        }
+        return panelWaypoints;
+    }
+
+    private void drawWaypointsTabBody(GuiGraphicsExtractor g, int innerX0, int innerX1, int innerW,
+                                      int mouseX, int mouseY, String dimensionId) {
+        wpCtrlY0 = fpY0 + 43;
+        wpCtrlY1 = wpCtrlY0 + 16;
+        int halfW = (innerW - 6) / 2;
+        wpAddX0 = innerX0;
+        wpAddX1 = wpAddX0 + halfW;
+        wpDimX0 = wpAddX1 + 6;
+        wpDimX1 = innerX1;
+
+        drawFilterPill(g, wpAddX0, wpAddX1, wpCtrlY0, wpCtrlY1,
+                Lang.s("map.wp.add_btn"), true, 0xFF256846, mouseX, mouseY);
+        drawFilterPill(g, wpDimX0, wpDimX1, wpCtrlY0, wpCtrlY1,
+                Lang.s(wpShowAllDims ? "map.wp.dim_all" : "map.wp.dim_cur"), wpShowAllDims, 0xFF2B4C70, mouseX, mouseY);
+
+        wpListY0 = wpCtrlY1 + 4;
+        wpListY1 = fpY1 - 6;
+        List<WaypointStore.Waypoint> list = collectFilteredPanelWaypoints(dimensionId);
+        if (list.isEmpty()) {
+            String empty = Lang.s("map.wp.empty");
+            List<String> lines = new ArrayList<>();
+            for (var seq : this.font.split(Component.literal(empty), innerW - 8)) {
+                g.text(this.font, seq, innerX0 + 4, wpListY0 + 12 + lines.size() * 11, 0xFF80889A, false);
+                lines.add("");
+            }
+            return;
+        }
+
+        int visibleRows = Math.max(1, (wpListY1 - wpListY0) / WP_ROW_H);
+        int maxScroll = Math.max(0, list.size() - visibleRows);
+        wpScroll = Math.max(0, Math.min(wpScroll, maxScroll));
+
+        long nowMs = System.currentTimeMillis();
+        for (int i = 0; i < visibleRows && (wpScroll + i) < list.size(); i++) {
+            WaypointStore.Waypoint wp = list.get(wpScroll + i);
+            int ry0 = wpListY0 + i * WP_ROW_H;
+            int ry1 = ry0 + WP_ROW_H - 2;
+            boolean rowHov = mouseX >= innerX0 && mouseX < innerX1 && mouseY >= ry0 && mouseY < ry1;
+            boolean isHi = wp.id().equals(highlightedWpId) && nowMs < highlightWpUntilMs;
+            int rowBg = isHi ? 0xFF23384C : rowHov ? 0xFF232834 : 0xFF191C24;
+            g.fill(innerX0, ry0, innerX1, ry1, isHi ? 0xFF38D8FF : rowHov ? 0xFF4C556B : 0xFF272C38);
+            g.fill(innerX0 + 1, ry0 + 1, innerX1 - 1, ry1 - 1, rowBg);
+
+            // Color diamond swatch
+            int swCx = innerX0 + 8;
+            int swCy = (ry0 + ry1) / 2;
+            for (int dy = -3; dy <= 3; dy++) {
+                int span = 3 - Math.abs(dy);
+                g.fill(swCx - span, swCy + dy, swCx + span + 1, swCy + dy + 1, wp.color());
+            }
+
+            // Micro buttons on right: [Eye] [Edit] [Del]
+            int btnSz = 14;
+            int btnY0 = ry0 + 3;
+            int btnY1 = btnY0 + btnSz;
+            int delX1 = innerX1 - 3;
+            int delX0 = delX1 - btnSz;
+            int editX1 = delX0 - 2;
+            int editX0 = editX1 - btnSz;
+            int eyeX1 = editX0 - 2;
+            int eyeX0 = eyeX1 - btnSz;
+
+            drawMicroBtn(g, eyeX0, btnY0, btnSz, wp.visible() ? 0xFF20382C : 0xFF24242E,
+                    mouseX, mouseY, wp.visible() ? 0xFF70FF90 : 0xFF777E8E, "V");
+            drawMicroBtn(g, editX0, btnY0, btnSz, 0xFF243044, mouseX, mouseY, 0xFF8CC8FF, "E");
+            drawMicroBtn(g, delX0, btnY0, btnSz, 0xFF3A2024, mouseX, mouseY, 0xFFFF6868, "X");
+
+            int textMaxW = eyeX0 - (innerX0 + 17);
+            String title = fitText(wp.name(), textMaxW);
+            g.text(this.font, title, innerX0 + 15, ry0 + 2, wp.visible() ? 0xFFFFFFFF : 0xFF8C92A2, false);
+            String coords = wp.x() + ", " + wp.y() + ", " + wp.z();
+            if (wpShowAllDims) {
+                coords += " [" + wp.dimension().replace("minecraft:", "") + "]";
+            }
+            g.text(this.font, fitText(coords, textMaxW), innerX0 + 15, ry0 + 11, 0xFF8892A8, false);
+        }
+
+        if (maxScroll > 0) {
+            int barX0 = innerX1 + 2;
+            int barX1 = innerX1 + 4;
+            int barH = wpListY1 - wpListY0;
+            g.fill(barX0, wpListY0, barX1, wpListY1, 0xFF222630);
+            int thumbH = Math.max(10, barH * visibleRows / list.size());
+            int thumbY = wpListY0 + (int) ((barH - thumbH) * (wpScroll / (double) maxScroll));
+            g.fill(barX0, thumbY, barX1, thumbY + thumbH, 0xFF38D8FF);
+        }
+    }
+
+    private void drawMicroBtn(GuiGraphicsExtractor g, int x0, int y0, int sz, int bg,
+                              int mx, int my, int fg, String ch) {
+        boolean hov = mx >= x0 && mx < x0 + sz && my >= y0 && my < y0 + sz;
+        g.fill(x0, y0, x0 + sz, y0 + sz, hov ? 0xFFFFFFFF : 0xFF3C4456);
+        g.fill(x0 + 1, y0 + 1, x0 + sz - 1, y0 + sz - 1, hov ? 0xFF343E52 : bg);
+        g.centeredText(this.font, ch, x0 + sz / 2, y0 + 3, fg);
+    }
+
     private boolean handleFilterPanelClick(MouseButtonEvent event, boolean isDoubleClick) {
         double mx = event.x();
         double my = event.y();
         int btn = event.button();
+        boolean hasProject = ProjectMap.isOpen();
+        var level = Minecraft.getInstance().level;
+        String dimensionId = level != null ? level.dimension().identifier().toString() : "minecraft:overworld";
+
+        if (btn == InputConstants.MOUSE_BUTTON_LEFT && my >= fpTabY0 && my < fpTabY1) {
+            if (hasProject && fpTabFilterX1 > fpTabFilterX0 && mx >= fpTabFilterX0 && mx < fpTabFilterX1) {
+                UiSound.click();
+                switchPanelTab(false);
+                return true;
+            }
+            if (fpTabWpX1 > fpTabWpX0 && mx >= fpTabWpX0 && mx < fpTabWpX1) {
+                UiSound.click();
+                switchPanelTab(true);
+                return true;
+            }
+        }
 
         if (filterSearchBox != null
                 && mx >= filterSearchBox.getX() && mx < filterSearchBox.getX() + filterSearchBox.getWidth()
@@ -1464,8 +1748,12 @@ public class MapScreen extends Screen {
         }
         unfocusFilterSearch();
 
+        if (wpPanelTab || !hasProject) {
+            return handleWaypointsTabClick(mx, my, btn, dimensionId);
+        }
+
         if (btn == InputConstants.MOUSE_BUTTON_LEFT
-                && mx >= fpResetX0 && mx < fpResetX1 && my >= fpResetY0 && my < fpResetY1) {
+                && fpResetX1 > fpResetX0 && mx >= fpResetX0 && mx < fpResetX1 && my >= fpResetY0 && my < fpResetY1) {
             UiSound.click();
             MapPinFilter.reset();
             if (filterSearchBox != null) {
@@ -1568,6 +1856,79 @@ public class MapScreen extends Screen {
             }
         }
 
+        return true;
+    }
+
+    private boolean handleWaypointsTabClick(double mx, double my, int btn, String dimensionId) {
+        int innerX0 = fpX0 + 8;
+        int innerX1 = fpX1 - 8;
+
+        if (btn == InputConstants.MOUSE_BUTTON_LEFT && my >= wpCtrlY0 && my < wpCtrlY1) {
+            if (mx >= wpAddX0 && mx < wpAddX1) {
+                UiSound.click();
+                var player = Minecraft.getInstance().player;
+                int px = player != null ? (int) Math.floor(player.getX()) : (int) Math.floor(centerX);
+                int py = player != null ? (int) Math.floor(player.getY()) : 64;
+                int pz = player != null ? (int) Math.floor(player.getZ()) : (int) Math.floor(centerZ);
+                Minecraft.getInstance().setScreenAndShow(new WaypointEditScreen(this, dimensionId, px, py, pz));
+                return true;
+            }
+            if (mx >= wpDimX0 && mx < wpDimX1) {
+                UiSound.click();
+                wpShowAllDims = !wpShowAllDims;
+                wpScroll = 0;
+                return true;
+            }
+        }
+
+        List<WaypointStore.Waypoint> list = collectFilteredPanelWaypoints(dimensionId);
+        int visibleRows = Math.max(1, (wpListY1 - wpListY0) / WP_ROW_H);
+        for (int i = 0; i < visibleRows && (wpScroll + i) < list.size(); i++) {
+            WaypointStore.Waypoint wp = list.get(wpScroll + i);
+            int ry0 = wpListY0 + i * WP_ROW_H;
+            int ry1 = ry0 + WP_ROW_H - 2;
+            if (mx >= innerX0 && mx < innerX1 && my >= ry0 && my < ry1) {
+                if (btn == InputConstants.MOUSE_BUTTON_RIGHT) {
+                    UiSound.click();
+                    hoveredWaypoint = wp;
+                    openContextMenu(mx, my);
+                    return true;
+                }
+                if (btn == InputConstants.MOUSE_BUTTON_LEFT) {
+                    int btnSz = 14;
+                    int btnY0 = ry0 + 3;
+                    int btnY1 = btnY0 + btnSz;
+                    int delX1 = innerX1 - 3;
+                    int delX0 = delX1 - btnSz;
+                    int editX1 = delX0 - 2;
+                    int editX0 = editX1 - btnSz;
+                    int eyeX1 = editX0 - 2;
+                    int eyeX0 = eyeX1 - btnSz;
+                    UiSound.click();
+                    if (my >= btnY0 && my < btnY1) {
+                        if (mx >= delX0 && mx < delX1) {
+                            WaypointStore.remove(wp.id());
+                            showToast(Lang.s("wp.deleted", wp.name()));
+                            return true;
+                        }
+                        if (mx >= editX0 && mx < editX1) {
+                            Minecraft.getInstance().setScreenAndShow(new WaypointEditScreen(this, wp));
+                            return true;
+                        }
+                        if (mx >= eyeX0 && mx < eyeX1) {
+                            WaypointStore.update(wp.id(), wp.name(), wp.x(), wp.y(), wp.z(), wp.color(), !wp.visible());
+                            return true;
+                        }
+                    }
+                    // Jump to waypoint on map & pulse highlight
+                    highlightedWpId = wp.id();
+                    highlightWpUntilMs = System.currentTimeMillis() + 5000L;
+                    focusOn(wp.x(), wp.z());
+                    showToast(Lang.s("map.wp.jumped", wp.name(), wp.x(), wp.z()));
+                    return true;
+                }
+            }
+        }
         return true;
     }
 
@@ -2281,6 +2642,41 @@ public class MapScreen extends Screen {
         }
     }
 
+    private void drawChunkDiffOverlay(GuiGraphicsExtractor g, String dimensionId, double mapCX, double mapCY,
+                                      int minCx, int maxCx, int minCz, int maxCz, double dev) {
+        if ((maxCx - minCx + 1) * (maxCz - minCz + 1) > 4096) {
+            return;
+        }
+        ChunkBlockDiffTracker tracker = ChunkBlockDiffTracker.get();
+        int blockPx = Math.max(1, (int) Math.ceil(scale * dev));
+        for (int cz = minCz; cz <= maxCz; cz++) {
+            for (int cx = minCx; cx <= maxCx; cx++) {
+                byte[] mask = tracker.getColumnMask(dimensionId, cx, cz);
+                if (mask == null) {
+                    continue;
+                }
+                int baseBx = cx << 4;
+                int baseBz = cz << 4;
+                for (int lz = 0; lz < 16; lz++) {
+                    for (int lx = 0; lx < 16; lx++) {
+                        byte code = mask[(lz << 4) | lx];
+                        if (code == 0) {
+                            continue;
+                        }
+                        int col = switch (code) {
+                            case 3 -> 0xCCFF3B4E;
+                            case 2 -> 0xBB2ECC71;
+                            default -> 0xBBF59E0B;
+                        };
+                        int sx0 = (int) Math.round((mapCX + (baseBx + lx - centerX) * scale) * dev);
+                        int sy0 = (int) Math.round((mapCY + (baseBz + lz - centerZ) * scale) * dev);
+                        fillI(g, sx0, sy0, sx0 + blockPx, sy0 + blockPx, col);
+                    }
+                }
+            }
+        }
+    }
+
     private void drawHeatmapOverlay(GuiGraphicsExtractor g, String dimensionId, double mapCX, double mapCY,
                                     int minCx, int maxCx, int minCz, int maxCz, double dev) {
         Map<Long, Integer> heat = BaseFinder.forDimension(dimensionId);
@@ -2386,6 +2782,25 @@ public class MapScreen extends Screen {
         for (int dy = -r; dy <= r; dy++) {
             int span = r - Math.abs(dy);
             fillI(g, cx - span, cy + dy, cx + span + 1, cy + dy + 1, fillCol);
+        }
+    }
+
+    private void drawNetherPathOverlay(GuiGraphicsExtractor g, double mapCX, double mapCY,
+                                       double pcx, double pcy, double dev, List<Vec3> path) {
+        int lineW = Math.max(2, (int) Math.round(1.5 * dev));
+        double prevX = pcx;
+        double prevY = pcy;
+        for (int i = 0; i < path.size(); i++) {
+            Vec3 wp = path.get(i);
+            double wx = (mapCX + (wp.x - centerX) * scale) * dev;
+            double wy = (mapCY + (wp.z - centerZ) * scale) * dev;
+            drawDevLine(g, prevX, prevY, wx, wy, lineW, 0xEEFF9030);
+            int r = Math.max(1, (int) Math.round(1.5 * dev));
+            int ix = (int) Math.round(wx);
+            int iy = (int) Math.round(wy);
+            fillI(g, ix - r, iy - r, ix + r + 1, iy + r + 1, 0xFF38D8FF);
+            prevX = wx;
+            prevY = wy;
         }
     }
 
@@ -2568,6 +2983,20 @@ public class MapScreen extends Screen {
                     ChunkVaultClient.toggleAutopilot();
                     return true;
                 }
+                if (ChunkVaultClient.matchesStopAutopilot(event)) {
+                    ChunkVaultClient.stopAutopilotWithFeedback();
+                    return true;
+                }
+                if (ChunkVaultClient.matchesCvGoto(event)) {
+                    Minecraft.getInstance().setScreenAndShow(new GotoCoordsScreen(this));
+                    return true;
+                }
+                if (ChunkVaultClient.matchesToggleDiffHighlight(event)) {
+                    boolean on = !ChunkVaultSettings.get().highlightChunkChanges();
+                    ChunkVaultSettings.get().setHighlightChunkChanges(on);
+                    showToast(Lang.s("diff.toggle_msg", on ? Lang.s("common.on") : Lang.s("common.off")));
+                    return true;
+                }
                 if (ChunkVaultClient.matchesOpenBot(event)) {
                     Minecraft.getInstance().setScreenAndShow(new BotScreen(this));
                     return true;
@@ -2671,6 +3100,20 @@ public class MapScreen extends Screen {
 
         unfocusFilterSearch();
 
+        if (mx >= wpBtnX0 && mx < wpBtnX1 && my >= wpBtnY0 && my < wpBtnY1) {
+            if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
+                UiSound.click();
+                if (filterPanelOpen && wpPanelTab) {
+                    filterPanelOpen = false;
+                    unfocusFilterSearch();
+                } else {
+                    filterPanelOpen = true;
+                    switchPanelTab(true);
+                }
+                return true;
+            }
+        }
+
         if (mx >= zoomInBtnX0 && mx < zoomInBtnX1 && my >= zoomInBtnY0 && my < zoomInBtnY1) {
             if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
                 UiSound.click();
@@ -2701,9 +3144,12 @@ public class MapScreen extends Screen {
         if (filterBtnX1 > filterBtnX0 && mx >= filterBtnX0 && mx < filterBtnX1 && my >= filterBtnY0 && my < filterBtnY1) {
             if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
                 UiSound.click();
-                filterPanelOpen = !filterPanelOpen;
-                if (!filterPanelOpen) {
+                if (filterPanelOpen && !wpPanelTab) {
+                    filterPanelOpen = false;
                     unfocusFilterSearch();
+                } else {
+                    filterPanelOpen = true;
+                    switchPanelTab(false);
                 }
                 return true;
             }
@@ -3164,6 +3610,9 @@ public class MapScreen extends Screen {
         }
         ctxMenuOpen = false;
         if (filterPanelOpen && fpX1 > fpX0 && mouseX >= fpX0 && mouseX < fpX1 && mouseY >= fpY0 && mouseY < fpY1) {
+            if (wpPanelTab) {
+                wpScroll = Math.max(0, wpScroll + (scrollY > 0 ? -1 : 1));
+            }
             return true;
         }
         if (followPlayer) {

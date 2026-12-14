@@ -3,10 +3,15 @@ package com.chunkvault;
 import com.chunkvault.autopilot.ElytraAutopilot;
 import com.chunkvault.autopilot.ElytraLandingMode;
 import com.chunkvault.autopilot.FireworkCrafter;
+import com.chunkvault.autopilot.NetherElytraController;
+import com.chunkvault.autopilot.NetherElytraPathfinder;
+import com.chunkvault.autopilot.NetherSeedTerrain;
+import com.chunkvault.autopilot.SafetyMonitor;
 import com.chunkvault.bot.BotApprovalManager;
 import com.chunkvault.bot.BotBlockBreaker;
 import com.chunkvault.bot.BotContext;
 import com.chunkvault.bot.BotInventoryHelper;
+import com.chunkvault.bot.BotPickaxeCrafter;
 import com.chunkvault.bot.BotSeedOracle;
 import com.chunkvault.bot.BotTask;
 import com.chunkvault.bot.BotTaskRunner;
@@ -20,6 +25,7 @@ import com.chunkvault.bot.VanillaRecipeCatalog;
 import com.chunkvault.bot.WoodType;
 import com.chunkvault.bot.WoodcutterBot;
 import com.chunkvault.bot.WorldMemory;
+import com.chunkvault.save.ChunkBlockDiffTracker;
 import com.chunkvault.save.ContainerDatabase;
 import com.chunkvault.save.SeedStructureClassifier;
 import com.chunkvault.state.BaseAreaStore;
@@ -29,12 +35,22 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponentInitializers;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.data.registries.VanillaRegistries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.LongArrayTag;
+import net.minecraft.nbt.NbtIo;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
@@ -959,5 +975,791 @@ class BotCoreTest {
         assertTrue(TravelService.isTransientDimensionSwitch(true, true, 15));
         assertFalse(TravelService.isTransientDimensionSwitch(false, true, 0));
         assertFalse(TravelService.isTransientDimensionSwitch(true, true, TravelService.MAX_NULL_LEVEL_GRACE_TICKS));
+    }
+
+    @Test
+    void pickaxeCrafterPlansAllTiersFromInventoryResources() {
+        // Logs + cobblestone with no table nearby -> crafts planks, sticks, crafting table, stone pickaxe
+        var stonePlan = BotPickaxeCrafter.planFromInventory(
+                Map.of("minecraft:oak_log", 3, "minecraft:cobblestone", 5), false);
+        assertTrue(stonePlan.isPresent());
+        assertEquals("minecraft:stone_pickaxe", stonePlan.get().pickaxeId());
+        assertTrue(stonePlan.get().craftTable());
+        assertTrue(stonePlan.get().placeTable());
+        assertTrue(stonePlan.get().logBatches() > 0);
+        assertEquals(1, stonePlan.get().stickBatches());
+
+        // Iron ingots + planks with table already nearby -> no crafting table needed
+        var ironPlan = BotPickaxeCrafter.planFromInventory(
+                Map.of("minecraft:spruce_planks", 4, "minecraft:iron_ingot", 3), true);
+        assertTrue(ironPlan.isPresent());
+        assertEquals("minecraft:iron_pickaxe", ironPlan.get().pickaxeId());
+        assertFalse(ironPlan.get().craftTable());
+        assertFalse(ironPlan.get().placeTable());
+
+        // Diamonds + existing sticks + table in inv -> needs placeTable=true, craftTable=false
+        var diamondPlan = BotPickaxeCrafter.planFromInventory(
+                Map.of("minecraft:diamond", 3, "minecraft:stick", 2, "minecraft:crafting_table", 1), false);
+        assertTrue(diamondPlan.isPresent());
+        assertEquals("minecraft:diamond_pickaxe", diamondPlan.get().pickaxeId());
+        assertFalse(diamondPlan.get().craftTable());
+        assertTrue(diamondPlan.get().placeTable());
+
+        // Wooden fallback from logs alone
+        var woodPlan = BotPickaxeCrafter.planFromInventory(Map.of("minecraft:birch_log", 4), false);
+        assertTrue(woodPlan.isPresent());
+        assertEquals("minecraft:wooden_pickaxe", woodPlan.get().pickaxeId());
+
+        // Insufficient materials -> empty
+        assertTrue(BotPickaxeCrafter.planFromInventory(Map.of("minecraft:cobblestone", 64), false).isEmpty());
+    }
+
+    @Test
+    void miningJunkFilterDropsJunkAndProtectsTargetsAndTools() {
+        assertTrue(BotInventoryHelper.isMiningJunk(new ItemStack(Items.COBBLESTONE, 64), Set.of()));
+        assertTrue(BotInventoryHelper.isMiningJunk(new ItemStack(Items.NETHERRACK, 32), Set.of()));
+        assertTrue(BotInventoryHelper.isMiningJunk(new ItemStack(Items.TUFF, 16), Set.of()));
+
+        // Protected gather target items must never be dropped
+        assertFalse(BotInventoryHelper.isMiningJunk(new ItemStack(Items.COBBLESTONE, 64), Set.of(Items.COBBLESTONE)));
+        assertFalse(BotInventoryHelper.isMiningJunk(new ItemStack(Items.NETHERRACK, 64), Set.of(Items.NETHERRACK)));
+
+        // Essential tools/food/rockets must never be dropped
+        assertFalse(BotInventoryHelper.isMiningJunk(new ItemStack(Items.DIAMOND_PICKAXE, 1), Set.of()));
+        assertFalse(BotInventoryHelper.isMiningJunk(new ItemStack(Items.TORCH, 32), Set.of()));
+        assertFalse(BotInventoryHelper.isMiningJunk(new ItemStack(Items.COOKED_BEEF, 16), Set.of()));
+        assertFalse(BotInventoryHelper.isMiningJunk(new ItemStack(Items.FIREWORK_ROCKET, 32), Set.of()));
+    }
+
+    @Test
+    void fastDiveLandingPreventsZoomClimbAndReentersDiveWhenHigh() {
+        // When flaring at high horizontal speed results in positive climb velY > 0.08,
+        // pitch must stop pitching sharply up (-40) and bleed speed via brakingTurn instead.
+        var zoomGuard = ElytraAutopilot.computeFastLandingControl(
+                ElytraAutopilot.FastLandingPhase.FLARE, 14.0, 14.0, 0.25, 22.0);
+        assertEquals(ElytraAutopilot.FastLandingPhase.FLARE, zoomGuard.nextPhase());
+        assertTrue(zoomGuard.targetPitch() >= -4.0f, "Must not keep steep negative pitch while climbing");
+        assertTrue(zoomGuard.brakingTurn());
+
+        // If heightAbove climbs back far above flareAlt without descending, exit FLARE into DIVE.
+        var reDive = ElytraAutopilot.computeFastLandingControl(
+                ElytraAutopilot.FastLandingPhase.FLARE, 12.0, 42.0, 0.05, 18.0);
+        assertEquals(ElytraAutopilot.FastLandingPhase.DIVE, reDive.nextPhase());
+    }
+
+    @Test
+    void netherSeedTerrainAndPathfinderNavigateAroundWall() {
+        long seed = 424242L;
+        NetherSeedTerrain.invalidate();
+        // Bedrock bounds and lava sea must never be treated as passable air
+        assertEquals(NetherSeedTerrain.CELL_SOLID, NetherSeedTerrain.classifyCell(seed, 100, 2, 100));
+        assertEquals(NetherSeedTerrain.CELL_SOLID, NetherSeedTerrain.classifyCell(seed, 100, 125, 100));
+        byte low = NetherSeedTerrain.classifyCell(seed, 100, 20, 100);
+        assertTrue(low == NetherSeedTerrain.CELL_LAVA || low == NetherSeedTerrain.CELL_SOLID);
+        // Mid-cavern query must succeed cleanly using RandomState(NETHER)
+        byte mid = NetherSeedTerrain.classifyCell(seed, 64, 70, -64);
+        assertTrue(mid == NetherSeedTerrain.CELL_OPEN || mid == NetherSeedTerrain.CELL_SOLID);
+
+        // Synthetic 3D cave wall at X=20..24 open ONLY through upper gap Y=78..94 & |Z|<=10
+        NetherElytraPathfinder.VoxelSource wallWorld = new NetherElytraPathfinder.VoxelSource() {
+            @Override
+            public boolean isLoaded(int wx, int wy, int wz) {
+                return true;
+            }
+
+            @Override
+            public boolean isBlocked(int wx, int wy, int wz) {
+                if (wy < 32 || wy > 122) return true;
+                if (wx >= 18 && wx <= 26) {
+                    boolean inGap = wy >= 76 && wy <= 96 && wz >= -12 && wz <= 12;
+                    return !inGap;
+                }
+                return false;
+            }
+
+            @Override
+            public boolean isLavaBelow(int wx, int wy, int wz) {
+                return wy <= 36;
+            }
+
+            @Override
+            public int biomePenalty(int wx, int wy, int wz) {
+                return 0;
+            }
+        };
+
+        List<Vec3> path = NetherElytraPathfinder.findPath(
+                wallWorld, new Vec3(2.0, 56.0, 2.0), new Vec3(46.0, 56.0, 2.0), 8000);
+        assertTrue(path.size() >= 2, "Expected 3D A* path around cave barrier");
+        assertTrue(path.get(path.size() - 1).x >= 38.0, "Path should cross barrier X=26 toward goal");
+        boolean wentThroughUpperGap = false;
+        for (int i = 0; i < path.size() - 1; i++) {
+            assertTrue(NetherElytraPathfinder.hasClearTube(wallWorld, path.get(i), path.get(i + 1), 1.0),
+                    "Smoothed segment " + i + " clipped solid wall");
+            if (path.get(i).y >= 72.0) {
+                wentThroughUpperGap = true;
+            }
+        }
+        assertTrue(wentThroughUpperGap || path.stream().anyMatch(p -> p.y >= 72.0),
+                "Path must climb through elevated tunnel Y=76..96");
+    }
+
+    @Test
+    void chunkBlockDiffTrackerDecodesChunkNbtAndClassifiesDiffs() throws Exception {
+        // Build a minimal chunk NBT matching ChunkNbtWriter format
+        CompoundTag root = new CompoundTag();
+        ListTag sections = new ListTag();
+        CompoundTag sec4 = new CompoundTag();
+        sec4.putByte("Y", (byte) 4);
+
+        CompoundTag bs = new CompoundTag();
+        ListTag palette = new ListTag();
+        CompoundTag p0 = new CompoundTag();
+        p0.putString("Name", "minecraft:air");
+        CompoundTag p1 = new CompoundTag();
+        p1.putString("Name", "minecraft:stone");
+        CompoundTag p2 = new CompoundTag();
+        p2.putString("Name", "minecraft:deepslate_diamond_ore");
+        palette.add(p0);
+        palette.add(p1);
+        palette.add(p2);
+        bs.put("palette", palette);
+
+        // Index = ly * 256 + lz * 16 + lx, 4 bits per entry => 16 entries per long
+        long[] data = new long[256];
+        int stoneIdx = 1 * 256 + 2 * 16 + 3;   // lx=3, ly=1 (Y=65), lz=2 -> 1 (stone)
+        int oreIdx = 4 * 256 + 5 * 16 + 6;     // lx=6, ly=4 (Y=68), lz=5 -> 2 (diamond ore)
+        data[stoneIdx / 16] |= (1L << ((stoneIdx % 16) * 4));
+        data[oreIdx / 16] |= (2L << ((oreIdx % 16) * 4));
+        bs.put("data", new LongArrayTag(data));
+        sec4.put("block_states", bs);
+        sections.add(sec4);
+        root.put("sections", sections);
+
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        NbtIo.write(root, new DataOutputStream(baos));
+
+        ChunkBlockDiffTracker.ChunkSnapshot snap = ChunkBlockDiffTracker.decodeChunkBlocks(baos.toByteArray());
+        assertEquals("minecraft:air", snap.blockAt(0, 64, 0));
+        assertEquals("minecraft:stone", snap.blockAt(3, 65, 2));
+        assertEquals("minecraft:deepslate_diamond_ore", snap.blockAt(6, 68, 5));
+
+        assertEquals(ChunkBlockDiffTracker.DiffKind.REMOVED,
+                ChunkBlockDiffTracker.classifyChange("minecraft:stone", "minecraft:air"));
+        assertEquals(ChunkBlockDiffTracker.DiffKind.REMOVED,
+                ChunkBlockDiffTracker.classifyChange("minecraft:stone", "minecraft:cave_air"));
+        assertEquals(ChunkBlockDiffTracker.DiffKind.ADDED,
+                ChunkBlockDiffTracker.classifyChange("minecraft:air", "minecraft:cobblestone"));
+        assertEquals(ChunkBlockDiffTracker.DiffKind.CHANGED,
+                ChunkBlockDiffTracker.classifyChange("minecraft:stone", "minecraft:oak_planks"));
+        assertNull(ChunkBlockDiffTracker.classifyChange("minecraft:air", "minecraft:cave_air"));
+        assertNull(ChunkBlockDiffTracker.classifyChange("minecraft:air", "minecraft:snow"));
+    }
+
+    @Test
+    void landingAirAllowsNonCollidingFoliageAndRejectsHazardsOrSolids() {
+        assertTrue(SafetyMonitor.isPassableLandingAir(Blocks.AIR.defaultBlockState(), true));
+        assertTrue(SafetyMonitor.isPassableLandingAir(Blocks.SHORT_GRASS.defaultBlockState(), true));
+        assertTrue(SafetyMonitor.isPassableLandingAir(Blocks.DANDELION.defaultBlockState(), true));
+
+        assertFalse(SafetyMonitor.isPassableLandingAir(Blocks.STONE.defaultBlockState(), false));
+        assertFalse(SafetyMonitor.isPassableLandingAir(Blocks.OAK_LOG.defaultBlockState(), false));
+        assertFalse(SafetyMonitor.isPassableLandingAir(Blocks.WATER.defaultBlockState(), true));
+        assertFalse(SafetyMonitor.isPassableLandingAir(Blocks.LAVA.defaultBlockState(), true));
+        assertFalse(SafetyMonitor.isPassableLandingAir(Blocks.CACTUS.defaultBlockState(), false));
+        assertFalse(SafetyMonitor.isPassableLandingAir(Blocks.SWEET_BERRY_BUSH.defaultBlockState(), true));
+        assertFalse(SafetyMonitor.isPassableLandingAir(Blocks.POWDER_SNOW.defaultBlockState(), true));
+    }
+
+    @Test
+    void netherControllerPhysicsAndSurpriseWallAvoidance() {
+        // Verify vanilla elytra rocket impulse accelerates forward
+        Vec3 v0 = new Vec3(0.0, 0.0, 0.5);
+        Vec3 vRocket = NetherElytraController.stepElytraPhysics(v0, 0.0f, 0.0f, true);
+        assertTrue(vRocket.z > 0.9, "Rocket impulse should boost forward speed cleanly");
+
+        // Surprise solid wall at X >= 18 while flying +X at 24 bps (1.2 b/tick)
+        NetherElytraController.BlockHazardProbe wallProbe = (bx, by, bz) -> by <= 32 || by >= 123 || bx >= 18;
+        Vec3 pos = new Vec3(0.0, 72.0, 0.0);
+        Vec3 vel = new Vec3(1.2, -0.02, 0.0);
+        float yaw = -90.0f; // +X
+        float pitch = 0.0f;
+        NetherElytraController.EvadeMemory mem = new NetherElytraController.EvadeMemory();
+        List<Vec3> straightLinePath = List.of(new Vec3(0.0, 72.0, 0.0), new Vec3(100.0, 72.0, 0.0));
+        BlockPos goal = new BlockPos(100, 72, 0);
+
+        for (int t = 0; t < 60; t++) {
+            var out = NetherElytraController.computeControl(
+                    wallProbe, straightLinePath, goal, pos, vel, yaw, pitch, false, 22.0, mem);
+            if (out.avoiding()) {
+                assertFalse(out.fireRocket() && out.nextYaw() == -90.0f, "Must never fire rocket straight into close wall");
+            }
+            yaw = out.nextYaw();
+            pitch = out.nextPitch();
+            vel = NetherElytraController.stepElytraPhysics(vel, yaw, pitch, out.fireRocket());
+            pos = pos.add(vel);
+            assertFalse(NetherElytraController.isBodyBlocked(wallProbe, pos.x, pos.y, pos.z, 0.3),
+                    "Crashed into surprise wall at tick " + t + " pos=" + pos);
+        }
+        assertTrue(pos.x < 17.7, "Must stay safely short of the solid wall");
+    }
+
+    @Test
+    void netherAutopilotFliesRealSeedWithoutCrashing() {
+        long seed = 866579671613218588L;
+        NetherSeedTerrain.invalidate();
+
+        NetherElytraController.BlockHazardProbe seedProbe =
+                (bx, by, bz) -> NetherSeedTerrain.isSolidExact(seed, bx, by, bz);
+
+        NetherElytraPathfinder.VoxelSource seedSource = new NetherElytraPathfinder.VoxelSource() {
+            @Override
+            public boolean isLoaded(int wx, int wy, int wz) {
+                return true;
+            }
+
+            @Override
+            public boolean isBlocked(int wx, int wy, int wz) {
+                return wy < 32 || wy > 122 || !NetherSeedTerrain.isPassable(seed, wx, wy, wz);
+            }
+
+            @Override
+            public boolean isLavaBelow(int wx, int wy, int wz) {
+                return NetherSeedTerrain.isLavaHazard(seed, wx, wy, wz);
+            }
+
+            @Override
+            public int biomePenalty(int wx, int wy, int wz) {
+                return NetherSeedTerrain.isBasaltDelta(seed, wx, wy, wz) ? 65 : 0;
+            }
+        };
+
+        // Find open cavern start near user's logged coordinates (1996, 80, 1443)
+        Vec3 startPos = null;
+        outer:
+        for (int r = 0; r <= 64; r += 4) {
+            for (int ox = -r; ox <= r; ox += 4) {
+                for (int oz = -r; oz <= r; oz += 4) {
+                    for (int y = 92; y >= 50; y -= 4) {
+                        int x = 1996 + ox;
+                        int z = 1443 + oz;
+                        if (!NetherElytraController.isBodyBlocked(seedProbe, x + 0.5, y, z + 0.5, 1.5)) {
+                            startPos = new Vec3(x + 0.5, y, z + 0.5);
+                            break outer;
+                        }
+                    }
+                }
+            }
+        }
+        assertNotNull(startPos, "Expected open Nether cavern near (1996, 80, 1443) on seed");
+
+        BlockPos goal = new BlockPos(1313, 72, 5535);
+        Vec3 goalVec = new Vec3(goal.getX() + 0.5, goal.getY() + 0.5, goal.getZ() + 0.5);
+        double initialGoalDist = startPos.distanceTo(goalVec);
+
+        List<Vec3> path = NetherElytraPathfinder.findPath(seedSource, startPos, goalVec, false, 24_000);
+        assertTrue(path.size() >= 2, "Pathfinder must produce valid route on real Nether seed");
+
+        Vec3 pos = startPos;
+        Vec3 launchTarget = path.get(1);
+        double dx0 = launchTarget.x - pos.x;
+        double dz0 = launchTarget.z - pos.z;
+        float yaw = (float) Math.toDegrees(Math.atan2(-dx0, dz0));
+        float pitch = -4.0f;
+        Vec3 vel = NetherElytraController.dirFromYawPitch(yaw, pitch).scale(0.65);
+
+        NetherElytraController.EvadeMemory mem = new NetherElytraController.EvadeMemory();
+        int rocketActiveTicks = 0;
+        int rocketCooldown = 0;
+
+        for (int t = 0; t < 500; t++) {
+            if ((t % 15 == 0) || !NetherElytraPathfinder.isActivePathValid(seedSource, path, pos)) {
+                List<Vec3> replanned = NetherElytraPathfinder.findPath(seedSource, pos, goalVec, false, 24_000);
+                if (!replanned.isEmpty()) {
+                    path = replanned;
+                }
+            }
+
+            var out = NetherElytraController.computeControl(
+                    seedProbe, path, goal, pos, vel, yaw, pitch,
+                    rocketActiveTicks > 0, 24.0, mem);
+
+            yaw = out.nextYaw();
+            pitch = out.nextPitch();
+            if (out.fireRocket() && rocketCooldown == 0 && rocketActiveTicks == 0) {
+                rocketActiveTicks = 22;
+                rocketCooldown = 20;
+            }
+
+            vel = NetherElytraController.stepElytraPhysics(vel, yaw, pitch, rocketActiveTicks > 0);
+            if (rocketActiveTicks > 0) rocketActiveTicks--;
+            if (rocketCooldown > 0) rocketCooldown--;
+
+            pos = pos.add(vel);
+            assertFalse(NetherElytraController.isBodyBlocked(seedProbe, pos.x, pos.y, pos.z, 0.3),
+                    "Simulated collision at tick " + t + " pos=" + pos + " vel=" + vel);
+            assertTrue(pos.y > 33.0 && pos.y < 121.0, "Out of safe Nether Y bounds at tick " + t + " y=" + pos.y);
+        }
+
+        double progressTowardGoal = initialGoalDist - pos.distanceTo(goalVec);
+        assertTrue(progressTowardGoal > 120.0,
+                "Expected significant flight progress toward goal over 500 ticks, got " + progressTowardGoal);
+    }
+
+    @Test
+    void netherAutoAdjustsAltitudeWhenTargetHeightOrCeilingBlocked() {
+        // Case A: fixedGoalY = true aimed at blocked ceiling altitude Y=112 when Y>=92 is solid
+        NetherElytraPathfinder.VoxelSource ceilingWorld = new NetherElytraPathfinder.VoxelSource() {
+            @Override
+            public boolean isLoaded(int wx, int wy, int wz) {
+                return true;
+            }
+
+            @Override
+            public boolean isBlocked(int wx, int wy, int wz) {
+                return wy < 36 || wy >= 92;
+            }
+
+            @Override
+            public boolean isLavaBelow(int wx, int wy, int wz) {
+                return wy <= 38;
+            }
+
+            @Override
+            public int biomePenalty(int wx, int wy, int wz) {
+                return 0;
+            }
+        };
+
+        List<Vec3> ceilingPath = NetherElytraPathfinder.findPath(
+                ceilingWorld, new Vec3(2.0, 68.0, 2.0), new Vec3(80.0, 112.0, 2.0), true, 8000);
+        assertTrue(ceilingPath.size() >= 2, "Should find path when custom target Y is inside solid ceiling");
+        assertTrue(ceilingPath.get(ceilingPath.size() - 1).x >= 72.0, "Ceiling fallback path must reach target X");
+        for (int i = 0; i < ceilingPath.size(); i++) {
+            assertTrue(ceilingPath.get(i).y < 92.0, "Waypoint must stay below solid ceiling Y=92");
+            if (i < ceilingPath.size() - 1) {
+                assertTrue(NetherElytraPathfinder.hasClearTube(
+                        ceilingWorld, ceilingPath.get(i), ceilingPath.get(i + 1), 1.0));
+            }
+        }
+
+        // Case B: Unbroken solid slab Y=84..92 separating lower cavern (Y=36..83) from upper cavern (Y=93..118)
+        NetherElytraPathfinder.VoxelSource slabWorld = new NetherElytraPathfinder.VoxelSource() {
+            @Override
+            public boolean isLoaded(int wx, int wy, int wz) {
+                return true;
+            }
+
+            @Override
+            public boolean isBlocked(int wx, int wy, int wz) {
+                return wy < 36 || wy > 118 || (wy >= 84 && wy <= 92);
+            }
+
+            @Override
+            public boolean isLavaBelow(int wx, int wy, int wz) {
+                return wy <= 38;
+            }
+
+            @Override
+            public int biomePenalty(int wx, int wy, int wz) {
+                return 0;
+            }
+        };
+
+        List<Vec3> slabPath = NetherElytraPathfinder.findPath(
+                slabWorld, new Vec3(2.0, 60.0, 2.0), new Vec3(80.0, 108.0, 2.0), true, 8000);
+        assertTrue(slabPath.size() >= 2, "Should fall back to open lower cavern when slab blocks target Y");
+        assertTrue(slabPath.get(slabPath.size() - 1).x >= 72.0, "Slab fallback path must reach target X");
+        for (int i = 0; i < slabPath.size(); i++) {
+            assertTrue(slabPath.get(i).y < 84.0, "Must stay safely below unbroken slab Y=84");
+            if (i < slabPath.size() - 1) {
+                assertTrue(NetherElytraPathfinder.hasClearTube(
+                        slabWorld, slabPath.get(i), slabPath.get(i + 1), 1.0));
+            }
+        }
+
+        // Case C1: Pure MPC controller ducking under an achievable overhang (bx >= 22 && by >= 86)
+        NetherElytraController.BlockHazardProbe overhangProbe =
+                (bx, by, bz) -> by <= 32 || by >= 123 || (bx >= 22 && by >= 86);
+        Vec3 pos = new Vec3(0.0, 90.0, 0.0);
+        Vec3 vel = new Vec3(0.9, 0.0, 0.0);
+        float yaw = -90.0f;
+        float pitch = 0.0f;
+        NetherElytraController.EvadeMemory mem = new NetherElytraController.EvadeMemory();
+        List<Vec3> linePath = List.of(new Vec3(0.0, 90.0, 0.0), new Vec3(100.0, 90.0, 0.0));
+        BlockPos goal = new BlockPos(100, 90, 0);
+
+        for (int t = 0; t < 40; t++) {
+            var out = NetherElytraController.computeControl(
+                    overhangProbe, linePath, goal, pos, vel, yaw, pitch, false, 20.0, mem);
+            yaw = out.nextYaw();
+            pitch = out.nextPitch();
+            vel = NetherElytraController.stepElytraPhysics(vel, yaw, pitch, out.fireRocket());
+            pos = pos.add(vel);
+            assertFalse(NetherElytraController.isBodyBlocked(overhangProbe, pos.x, pos.y, pos.z, 0.3),
+                    "Crashed into ceiling overhang in C1 at tick " + t + " pos=" + pos);
+        }
+        assertTrue(pos.y < 85.0, "Controller should duck below Y=86 overhang in C1, final y=" + pos.y);
+        assertTrue(pos.x > 25.0, "Controller should keep making forward progress under overhang in C1, final x=" + pos.x);
+
+        // Case C2: Closed-loop pathfinder + controller descending under a 10-block overhang even with fixedGoalY=true at Y=96
+        NetherElytraPathfinder.VoxelSource overhangSource = new NetherElytraPathfinder.VoxelSource() {
+            @Override
+            public boolean isLoaded(int wx, int wy, int wz) {
+                return true;
+            }
+
+            @Override
+            public boolean isBlocked(int wx, int wy, int wz) {
+                return wy <= 32 || wy >= 123 || (wx >= 20 && wy >= 86);
+            }
+
+            @Override
+            public boolean isLavaBelow(int wx, int wy, int wz) {
+                return wy <= 36;
+            }
+
+            @Override
+            public int biomePenalty(int wx, int wy, int wz) {
+                return 0;
+            }
+        };
+        NetherElytraController.BlockHazardProbe deepProbe =
+                (bx, by, bz) -> by <= 32 || by >= 123 || (bx >= 20 && by >= 86);
+        Vec3 pos2 = new Vec3(0.0, 96.0, 0.0);
+        Vec3 vel2 = new Vec3(1.0, 0.0, 0.0);
+        float yaw2 = -90.0f;
+        float pitch2 = 0.0f;
+        NetherElytraController.EvadeMemory mem2 = new NetherElytraController.EvadeMemory();
+        List<Vec3> path2 = List.of(new Vec3(0.0, 96.0, 0.0), new Vec3(120.0, 96.0, 0.0));
+        BlockPos goal2 = new BlockPos(120, 96, 0);
+        Vec3 goalVec2 = new Vec3(120.5, 96.5, 0.5);
+        int rocketActiveTicks = 0;
+        int rocketCooldown = 0;
+        int replanCooldown = 0;
+
+        for (int t = 0; t < 90; t++) {
+            var out = NetherElytraController.computeControl(
+                    deepProbe, path2, goal2, pos2, vel2, yaw2, pitch2, rocketActiveTicks > 0, 20.0, mem2);
+            if (replanCooldown == 0 && (out.requestReplan() || !NetherElytraPathfinder.isActivePathValid(overhangSource, path2, pos2))) {
+                List<Vec3> replanned = NetherElytraPathfinder.findPath(overhangSource, pos2, goalVec2, true, 12_000);
+                if (!replanned.isEmpty()) {
+                    path2 = replanned;
+                }
+                replanCooldown = 6;
+            }
+            yaw2 = out.nextYaw();
+            pitch2 = out.nextPitch();
+            if (out.fireRocket() && rocketCooldown == 0 && rocketActiveTicks == 0) {
+                rocketActiveTicks = 20;
+                rocketCooldown = 18;
+            }
+            vel2 = NetherElytraController.stepElytraPhysics(vel2, yaw2, pitch2, rocketActiveTicks > 0);
+            if (rocketActiveTicks > 0) rocketActiveTicks--;
+            if (rocketCooldown > 0) rocketCooldown--;
+            if (replanCooldown > 0) replanCooldown--;
+            pos2 = pos2.add(vel2);
+            assertFalse(NetherElytraController.isBodyBlocked(deepProbe, pos2.x, pos2.y, pos2.z, 0.3),
+                    "Crashed into overhang in C2 at tick " + t + " pos=" + pos2);
+        }
+        assertTrue(pos2.y < 85.0, "Closed-loop pathfinder+MPC should descend below Y=86 overhang in C2, final y=" + pos2.y);
+        assertTrue(pos2.x > 40.0, "Closed-loop flight should advance under overhang in C2, final x=" + pos2.x);
+    }
+
+    @Test
+    void netherControllerMaintainsFloorClearanceOverRisingTerrain() {
+        NetherElytraController.BlockHazardProbe floorProbe =
+                (bx, by, bz) -> by <= 64 || by >= 123 || (bx >= 14 && by <= 66);
+        Vec3 pos = new Vec3(0.0, 67.0, 0.0);
+        Vec3 vel = new Vec3(0.95, -0.05, 0.0);
+        float yaw = -90.0f;
+        float pitch = 2.0f;
+        NetherElytraController.EvadeMemory mem = new NetherElytraController.EvadeMemory();
+        List<Vec3> lowPath = List.of(new Vec3(0.0, 67.0, 0.0), new Vec3(100.0, 67.0, 0.0));
+        BlockPos goal = new BlockPos(100, 67, 0);
+
+        for (int t = 0; t < 50; t++) {
+            var out = NetherElytraController.computeControl(
+                    floorProbe, lowPath, goal, pos, vel, yaw, pitch, false, 20.0, mem);
+            yaw = out.nextYaw();
+            pitch = out.nextPitch();
+            vel = NetherElytraController.stepElytraPhysics(vel, yaw, pitch, out.fireRocket());
+            pos = pos.add(vel);
+            double minSafeFloor = pos.x >= 14.0 ? 67.1 : 65.1;
+            assertTrue(pos.y > minSafeFloor,
+                    "Scraped floor at tick " + t + " pos=" + pos);
+            assertFalse(NetherElytraController.isBodyBlocked(floorProbe, pos.x, pos.y, pos.z, 0.3),
+                    "Body blocked by rising floor at tick " + t + " pos=" + pos);
+        }
+        assertTrue(pos.x > 25.0, "Expected forward progress over rising terrain, final x=" + pos.x);
+        assertTrue(pos.y >= 67.8, "Expected climb clearance over rising floor, final y=" + pos.y);
+    }
+
+    @Test
+    void netherCaveTunnelAndDeadEndEscapeAreSmoothAndUnstuck() {
+        // Part 1: Tight 7x7 winding 3D cave tunnel: +X (0..36, Y=71..77) -> +Z descending (0..36, Y=74->66) -> +X (36..76, Y=63..69)
+        NetherElytraController.BlockHazardProbe caveProbe = (bx, by, bz) -> {
+            if (by <= 32 || by >= 123) return true;
+            if (bx >= -4 && bx <= 39 && bz >= -3 && bz <= 3 && by >= 71 && by <= 77) return false;
+            if (bx >= 33 && bx <= 39 && bz >= -3 && bz <= 39) {
+                double yc = 74.0 - ((bz + 3.0) / 42.0) * 8.0;
+                if (by >= Math.floor(yc - 3.2) && by <= Math.ceil(yc + 3.2)) return false;
+            }
+            if (bx >= 33 && bx <= 78 && bz >= 33 && bz <= 39 && by >= 63 && by <= 69) return false;
+            return true;
+        };
+        NetherElytraPathfinder.VoxelSource caveSource = new NetherElytraPathfinder.VoxelSource() {
+            @Override
+            public boolean isLoaded(int wx, int wy, int wz) {
+                return true;
+            }
+
+            @Override
+            public boolean isSolidBlock(int wx, int wy, int wz) {
+                return caveProbe.isHazardous(wx, wy, wz);
+            }
+
+            @Override
+            public boolean isBlocked(int wx, int wy, int wz) {
+                return !isCellPassable(wx, wy, wz);
+            }
+
+            @Override
+            public boolean isCellPassable(int wx, int wy, int wz) {
+                if (wy < 34 || wy > 121 || isSolidBlock(wx, wy - 1, wz)) return false;
+                for (int oy = 0; oy <= 1; oy++) {
+                    for (int ox = -1; ox <= 1; ox++) {
+                        for (int oz = -1; oz <= 1; oz++) {
+                            if (isSolidBlock(wx + ox, wy + oy, wz + oz)) return false;
+                        }
+                    }
+                }
+                return true;
+            }
+
+            @Override
+            public int wallClearance(int wx, int wy, int wz) {
+                for (int r = 1; r <= 4; r++) {
+                    if (isSolidBlock(wx + r, wy, wz) || isSolidBlock(wx - r, wy, wz)
+                            || isSolidBlock(wx, wy, wz + r) || isSolidBlock(wx, wy, wz - r)
+                            || isSolidBlock(wx, wy + r, wz) || isSolidBlock(wx, wy - r, wz)) {
+                        return r - 1;
+                    }
+                }
+                return 4;
+            }
+
+            @Override
+            public boolean isLavaBelow(int wx, int wy, int wz) {
+                return wy <= 36;
+            }
+
+            @Override
+            public int biomePenalty(int wx, int wy, int wz) {
+                return 0;
+            }
+        };
+
+        Vec3 pos = new Vec3(2.0, 74.0, 0.5);
+        BlockPos goal = new BlockPos(74, 66, 36);
+        Vec3 goalVec = new Vec3(74.5, 66.5, 36.5);
+        List<Vec3> path = NetherElytraPathfinder.findPath(caveSource, pos, goalVec, false, 16_000);
+        assertTrue(path.size() >= 2, "Pathfinder must thread 5x5 winding cave tunnel");
+
+        float yaw = -90.0f;
+        float pitch = 0.0f;
+        Vec3 vel = new Vec3(0.65, 0.0, 0.0);
+        NetherElytraController.EvadeMemory mem = new NetherElytraController.EvadeMemory();
+        int rocketActiveTicks = 0;
+        int rocketCooldown = 0;
+        double sumYawStep = 0.0;
+        double maxYawStep = 0.0;
+
+        for (int t = 0; t < 260; t++) {
+            if ((t % 12 == 0) || !NetherElytraPathfinder.isActivePathValid(caveSource, path, pos)) {
+                List<Vec3> replanned = NetherElytraPathfinder.findPath(caveSource, pos, goalVec, false, 16_000);
+                if (!replanned.isEmpty()) path = replanned;
+            }
+            var out = NetherElytraController.computeControl(
+                    caveProbe, path, goal, pos, vel, yaw, pitch, rocketActiveTicks > 0, 18.0, mem);
+            double step = Math.abs(net.minecraft.util.Mth.wrapDegrees(out.nextYaw() - yaw));
+            sumYawStep += step;
+            if (step > maxYawStep) maxYawStep = step;
+
+            yaw = out.nextYaw();
+            pitch = out.nextPitch();
+            if (out.fireRocket() && rocketCooldown == 0 && rocketActiveTicks == 0) {
+                rocketActiveTicks = 20;
+                rocketCooldown = 18;
+            }
+            vel = NetherElytraController.stepElytraPhysics(vel, yaw, pitch, rocketActiveTicks > 0);
+            if (rocketActiveTicks > 0) rocketActiveTicks--;
+            if (rocketCooldown > 0) rocketCooldown--;
+            pos = pos.add(vel);
+            assertFalse(NetherElytraController.isBodyBlocked(caveProbe, pos.x, pos.y, pos.z, 0.3),
+                    "Cave collision at tick " + t + " pos=" + pos);
+            if (pos.x > 64.0 && pos.z > 32.0) {
+                break;
+            }
+        }
+        assertTrue(pos.x > 58.0, "Must exit winding 5x5 cave tunnel cleanly, final pos=" + pos);
+        assertTrue(maxYawStep <= 16.0, "Max yaw step too jerky in cave: " + maxYawStep);
+        assertTrue((sumYawStep / 260.0) < 5.0, "Avg yaw step too jerky in cave: " + (sumYawStep / 260.0));
+
+        // Part 2: Deep dead-end cavern pocket: closed ahead at X=40..56 (|Z|<=80) & sidewalls |Z|>=20 for X=-30..40
+        NetherElytraPathfinder.VoxelSource deadEndSource = new NetherElytraPathfinder.VoxelSource() {
+            @Override
+            public boolean isLoaded(int wx, int wy, int wz) {
+                return false;
+            }
+
+            @Override
+            public boolean isBlocked(int wx, int wy, int wz) {
+                if (wy < 56 || wy > 88) return true;
+                if (wx >= 40 && wx <= 56 && Math.abs(wz) <= 80) return true;
+                if (wx >= -30 && wx <= 40 && Math.abs(wz) >= 20 && Math.abs(wz) <= 80) return true;
+                return false;
+            }
+
+            @Override
+            public boolean isLavaBelow(int wx, int wy, int wz) {
+                return false;
+            }
+
+            @Override
+            public int biomePenalty(int wx, int wy, int wz) {
+                return 0;
+            }
+        };
+        List<Vec3> escapePath = NetherElytraPathfinder.findPath(
+                deadEndSource, new Vec3(20.0, 72.0, 0.0), new Vec3(120.0, 72.0, 0.0), false, 24_000);
+        assertTrue(escapePath.size() >= 2, "Expected dead-end escape path");
+        double minX = escapePath.stream().mapToDouble(p -> p.x).min().orElse(20.0);
+        double maxAbsZ = escapePath.stream().mapToDouble(p -> Math.abs(p.z)).max().orElse(0.0);
+        assertTrue(minX < -15.0 || maxAbsZ >= 78.0,
+                "Pathfinder must escape backward out of dead-end pocket (minX=" + minX + ", maxAbsZ=" + maxAbsZ + ")");
+    }
+
+    @Test
+    void netherAutopilotFliesRealSeedRegionWhereUserStuck() {
+        long seed = 866579671613218588L;
+        NetherSeedTerrain.invalidate();
+
+        NetherElytraController.BlockHazardProbe seedProbe =
+                (bx, by, bz) -> NetherSeedTerrain.isSolidExact(seed, bx, by, bz);
+
+        NetherElytraPathfinder.VoxelSource seedSource = new NetherElytraPathfinder.VoxelSource() {
+            @Override
+            public boolean isLoaded(int wx, int wy, int wz) {
+                return false;
+            }
+
+            @Override
+            public boolean isBlocked(int wx, int wy, int wz) {
+                return wy < 32 || wy > 122 || !NetherSeedTerrain.isPassable(seed, wx, wy, wz);
+            }
+
+            @Override
+            public boolean isLavaBelow(int wx, int wy, int wz) {
+                return NetherSeedTerrain.isLavaHazard(seed, wx, wy, wz);
+            }
+
+            @Override
+            public int biomePenalty(int wx, int wy, int wz) {
+                return NetherSeedTerrain.isBasaltDelta(seed, wx, wy, wz) ? 65 : 0;
+            }
+        };
+
+        // Find open cavern start near Baritone region 4,8 / 4,9 (~2300, 75, 4800) heading to (13134, 72, 31413)
+        Vec3 startPos = null;
+        outer:
+        for (int r = 0; r <= 96; r += 4) {
+            for (int ox = -r; ox <= r; ox += 4) {
+                for (int oz = -r; oz <= r; oz += 4) {
+                    for (int y = 92; y >= 48; y -= 4) {
+                        int x = 2300 + ox;
+                        int z = 4800 + oz;
+                        if (!NetherElytraController.isBodyBlocked(seedProbe, x + 0.5, y, z + 0.5, 1.4)) {
+                            startPos = new Vec3(x + 0.5, y, z + 0.5);
+                            break outer;
+                        }
+                    }
+                }
+            }
+        }
+        assertNotNull(startPos, "Expected open cavern near region 4,8 / 4,9 on real seed");
+
+        BlockPos goal = new BlockPos(13134, 72, 31413);
+        Vec3 goalVec = new Vec3(goal.getX() + 0.5, goal.getY() + 0.5, goal.getZ() + 0.5);
+        double initialGoalDist = startPos.distanceTo(goalVec);
+
+        List<NetherElytraPathfinder.DeadEndZone> zones = new ArrayList<>();
+        List<Vec3> path = NetherElytraPathfinder.findPath(seedSource, startPos, goalVec, false, 36_000, zones);
+        assertTrue(path.size() >= 2, "Pathfinder must find initial path in region 4,8/4,9");
+
+        Vec3 pos = startPos;
+        Vec3 launchTarget = path.get(1);
+        float yaw = (float) Math.toDegrees(Math.atan2(-(launchTarget.x - pos.x), launchTarget.z - pos.z));
+        float pitch = -4.0f;
+        Vec3 vel = NetherElytraController.dirFromYawPitch(yaw, pitch).scale(0.65);
+
+        NetherElytraController.EvadeMemory mem = new NetherElytraController.EvadeMemory();
+        int rocketActiveTicks = 0;
+        int rocketCooldown = 0;
+        double sumYawStep = 0.0;
+        double maxYawStep = 0.0;
+        Vec3 anchorPos = pos;
+        int anchorTick = 0;
+
+        for (int t = 0; t < 700; t++) {
+            boolean needReplan = false;
+            if (t - anchorTick >= 100) {
+                double oldDist = Math.hypot(goalVec.x - anchorPos.x, goalVec.z - anchorPos.z);
+                double curDist = Math.hypot(goalVec.x - pos.x, goalVec.z - pos.z);
+                if (oldDist - curDist < 24.0) {
+                    Vec3 tip = path.get(path.size() - 1);
+                    zones.add(new NetherElytraPathfinder.DeadEndZone(tip.x, tip.z, Long.MAX_VALUE));
+                    needReplan = true;
+                }
+                anchorPos = pos;
+                anchorTick = t;
+            }
+            if (needReplan || (t % 35 == 0) || !NetherElytraPathfinder.isActivePathValid(seedSource, path, pos)) {
+                List<Vec3> replanned = NetherElytraPathfinder.findPath(seedSource, pos, goalVec, false, 36_000, zones);
+                if (!replanned.isEmpty()) {
+                    path = replanned;
+                }
+            }
+
+            var out = NetherElytraController.computeControl(
+                    seedProbe, path, goal, pos, vel, yaw, pitch,
+                    rocketActiveTicks > 0, 24.0, mem);
+            double yawStep = Math.abs(net.minecraft.util.Mth.wrapDegrees(out.nextYaw() - yaw));
+            sumYawStep += yawStep;
+            if (yawStep > maxYawStep) maxYawStep = yawStep;
+
+            yaw = out.nextYaw();
+            pitch = out.nextPitch();
+            if (out.fireRocket() && rocketCooldown == 0 && rocketActiveTicks == 0) {
+                rocketActiveTicks = 22;
+                rocketCooldown = 20;
+            }
+
+            vel = NetherElytraController.stepElytraPhysics(vel, yaw, pitch, rocketActiveTicks > 0);
+            if (rocketActiveTicks > 0) rocketActiveTicks--;
+            if (rocketCooldown > 0) rocketCooldown--;
+
+            pos = pos.add(vel);
+            assertFalse(NetherElytraController.isBodyBlocked(seedProbe, pos.x, pos.y, pos.z, 0.3),
+                    "Simulated collision at tick " + t + " pos=" + pos + " vel=" + vel);
+            assertTrue(pos.y > 33.0 && pos.y < 121.0, "Out of safe Nether Y bounds at tick " + t + " y=" + pos.y);
+        }
+
+        double progressTowardGoal = initialGoalDist - pos.distanceTo(goalVec);
+        double avgYawStep = sumYawStep / 700.0;
+        assertTrue(progressTowardGoal > 250.0,
+                "Expected >250m progress through region 4,8/4,9 caves over 700 ticks, got " + progressTowardGoal);
+        assertTrue(avgYawStep < 5.5, "Expected smooth average yaw steering (<5.5 deg/tick), got " + avgYawStep);
+        assertTrue(maxYawStep <= 16.0, "Expected bounded max yaw step (<=16 deg/tick), got " + maxYawStep);
     }
 }

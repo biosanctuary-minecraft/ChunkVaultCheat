@@ -40,6 +40,7 @@ public final class NetherQuartzStrategy implements GatherStrategy {
         WAIT_APPROVAL,
         TRANSIT_TO_NETHER,
         MINING_NETHER,
+        CRAFT_PICKAXE,
         TRANSIT_TO_OVERWORLD,
         FLYING_TO_BASE_OVERWORLD,
         DEPOSITING_OVERWORLD,
@@ -52,9 +53,12 @@ public final class NetherQuartzStrategy implements GatherStrategy {
     private BotStorageFetcher gearFetcher;
     private BotChestDepositor depositor;
     private BotSafety safety;
+    private BotPickaxeCrafter pickaxeCrafter;
 
     private int initialQuartz;
     private int targetQuartz;
+    private int junkDropCooldown;
+    private int pickaxeCraftAttempts;
     private boolean checkedGold;
     private boolean checkedFireRes;
     private boolean checkedTotems;
@@ -99,8 +103,11 @@ public final class NetherQuartzStrategy implements GatherStrategy {
         this.gearFetcher = new BotStorageFetcher(mc);
         this.depositor = new BotChestDepositor(mc);
         this.safety = new BotSafety(mc);
+        this.pickaxeCrafter = new BotPickaxeCrafter(mc);
         this.initialQuartz = countQuartz(mc.player);
         this.targetQuartz = req != null && req.targetCount() > 0 ? req.targetCount() : 64;
+        this.junkDropCooldown = 0;
+        this.pickaxeCraftAttempts = 0;
         this.checkedGold = false;
         this.checkedFireRes = false;
         this.checkedTotems = false;
@@ -203,6 +210,7 @@ public final class NetherQuartzStrategy implements GatherStrategy {
                 }
             }
             case MINING_NETHER -> tickMiningNether(mc, cfg, ctx);
+            case CRAFT_PICKAXE -> tickCraftPickaxe(mc, cfg);
             case TRANSIT_TO_OVERWORLD -> {
                 TravelService.PortalState ps = ctx.travel().tickPortalTransit(mc);
                 if (ps == TravelService.PortalState.DONE) {
@@ -382,7 +390,27 @@ public final class NetherQuartzStrategy implements GatherStrategy {
         }
 
         int gained = collectedCount();
+        if (junkDropCooldown > 0) {
+            junkDropCooldown--;
+        }
         int freeSlots = BotInventoryHelper.countFreeMainSlots(player.getInventory());
+        if (freeSlots <= cfg.botMinFreeSlots() && junkDropCooldown == 0) {
+            int junkSlot = BotInventoryHelper.findBestJunkSlotToDrop(
+                    player.getInventory(),
+                    java.util.Set.of(Items.QUARTZ, Items.NETHER_QUARTZ_ORE, Items.DIAMOND, Items.IRON_INGOT, Items.STICK));
+            if (junkSlot >= 0) {
+                ItemStack dropped = player.getInventory().getItem(junkSlot).copy();
+                if (BotInventoryHelper.dropSlotStackAway(mc, junkSlot)) {
+                    junkDropCooldown = 4;
+                    if (freeSlots <= 1) {
+                        chat(mc, "§7[ChunkVault] " + Lang.s("bot.univ.dropped_junk",
+                                dropped.getHoverName().getString()));
+                    }
+                    return;
+                }
+            }
+        }
+        freeSlots = BotInventoryHelper.countFreeMainSlots(player.getInventory());
         if (gained >= targetQuartz || freeSlots <= cfg.botMinFreeSlots()) {
             BotBlockBreaker.stop(mc);
             BaritoneBridge.stop();
@@ -395,6 +423,20 @@ public final class NetherQuartzStrategy implements GatherStrategy {
 
         int pickSlot = BotInventoryHelper.findAnyPickaxeSlot(player);
         if (pickSlot < 0) {
+            if (pickaxeCraftAttempts < 3 && pickaxeCrafter != null
+                    && BotPickaxeCrafter.planFromInventory(
+                            BotInventoryHelper.snapshotInventoryCounts(player), false).isPresent()) {
+                BotBlockBreaker.stop(mc);
+                BaritoneBridge.stop();
+                BaritoneBridge.restoreAllMiningSettings();
+                baritoneMineIssued = false;
+                baritoneMineIdleTicks = 0;
+                pickaxeCraftAttempts++;
+                if (pickaxeCrafter.start(null, cfg.botChestClickDelay())) {
+                    phase = Phase.CRAFT_PICKAXE;
+                    return;
+                }
+            }
             BotBlockBreaker.stop(mc);
             BaritoneBridge.stop();
             BaritoneBridge.restoreAllMiningSettings();
@@ -438,6 +480,25 @@ public final class NetherQuartzStrategy implements GatherStrategy {
                 beginReturnThroughPortal(mc, ctx);
             }
         }
+    }
+
+    private void tickCraftPickaxe(Minecraft mc, ChunkVaultSettings cfg) {
+        if (pickaxeCrafter == null) {
+            phase = Phase.MINING_NETHER;
+            return;
+        }
+        BotPickaxeCrafter.State st = pickaxeCrafter.tick();
+        if (!pickaxeCrafter.isFinished()) {
+            return;
+        }
+        if (st == BotPickaxeCrafter.State.DONE) {
+            String pickName = VanillaRecipeCatalog.get().displayName(pickaxeCrafter.craftedPickaxeId());
+            chat(mc, "§a[ChunkVault] " + Lang.s("bot.univ.crafted_pickaxe", pickName));
+        }
+        pickaxeCrafter.reset();
+        baritoneMineIssued = false;
+        baritoneMineIdleTicks = 0;
+        phase = Phase.MINING_NETHER;
     }
 
     private void beginReturnThroughPortal(Minecraft mc, BotContext ctx) {
@@ -655,6 +716,7 @@ public final class NetherQuartzStrategy implements GatherStrategy {
         if (gearFetcher != null) gearFetcher.reset();
         if (depositor != null) depositor.reset();
         if (safety != null) safety.reset();
+        if (pickaxeCrafter != null) pickaxeCrafter.reset();
         if (drinkingFireRes && mc.options != null) mc.options.keyUse.setDown(false);
         drinkingFireRes = false;
         phase = Phase.IDLE;
@@ -668,6 +730,7 @@ public final class NetherQuartzStrategy implements GatherStrategy {
             case WAIT_APPROVAL -> Lang.s("bot.state.waiting_approval");
             case TRANSIT_TO_NETHER -> Lang.s("bot.quartz.transit_nether");
             case MINING_NETHER -> Lang.s("bot.quartz.mining", collectedCount(), targetQuartz);
+            case CRAFT_PICKAXE -> Lang.s("bot.univ.status_craft_pickaxe");
             case TRANSIT_TO_OVERWORLD -> Lang.s("bot.quartz.transit_overworld");
             case DEPOSITING_OVERWORLD -> Lang.s("bot.state.depositing");
             default -> Lang.s("bot.state.idle");
@@ -679,6 +742,17 @@ public final class NetherQuartzStrategy implements GatherStrategy {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null) return 0;
         return Math.max(0, countQuartz(mc.player) - initialQuartz);
+    }
+
+    @Override
+    public HudProgress hudProgress(int queueRemaining) {
+        int got = collectedCount();
+        int tgt = Math.max(1, targetQuartz);
+        String title = VanillaRecipeCatalog.get().displayName("minecraft:quartz");
+        String countText = got + "/" + tgt;
+        String detail = queueRemaining > 0 ? Lang.s("bot.hud.queue", queueRemaining) : "";
+        double ratio = Math.max(0.0, Math.min(1.0, (double) got / tgt));
+        return new HudProgress(title, countText, statusText(), detail, ratio);
     }
 
     private static void chat(Minecraft mc, String msg) {

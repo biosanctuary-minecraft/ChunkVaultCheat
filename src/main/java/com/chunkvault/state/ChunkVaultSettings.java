@@ -2,6 +2,7 @@ package com.chunkvault.state;
 
 import com.chunkvault.autopilot.ElytraFlightMode;
 import com.chunkvault.autopilot.ElytraLandingMode;
+import com.chunkvault.autopilot.NetherSeedTerrain;
 import com.chunkvault.autopilot.RouteMode;
 import com.chunkvault.autopilot.SeedStructureLocator;
 import com.chunkvault.autopilot.StructureTargetType;
@@ -115,6 +116,8 @@ public final class ChunkVaultSettings {
     private volatile boolean saveContainers = true;
     private volatile boolean savePlayerInventory = true;
     private volatile boolean saveEnderChest = true;
+    private volatile boolean highlightChunkChanges = true;
+    private volatile boolean highlightChunkChangesThroughWalls = false;
     private volatile ContainerNotifyMode containerNotifyMode = ContainerNotifyMode.CHAT;
     private volatile boolean preventMobSpawning = true;
     private volatile boolean useSeed = false;
@@ -270,6 +273,24 @@ public final class ChunkVaultSettings {
         save();
     }
 
+    public boolean highlightChunkChanges() {
+        return highlightChunkChanges;
+    }
+
+    public void setHighlightChunkChanges(boolean value) {
+        this.highlightChunkChanges = value;
+        save();
+    }
+
+    public boolean highlightChunkChangesThroughWalls() {
+        return highlightChunkChangesThroughWalls;
+    }
+
+    public void setHighlightChunkChangesThroughWalls(boolean value) {
+        this.highlightChunkChangesThroughWalls = value;
+        save();
+    }
+
     public ContainerNotifyMode containerNotifyMode() {
         return containerNotifyMode;
     }
@@ -324,6 +345,9 @@ public final class ChunkVaultSettings {
     }
 
     public void setSeed(long value) {
+        if (this.seed != value) {
+            NetherSeedTerrain.invalidate();
+        }
         this.seed = value;
         save();
     }
@@ -819,6 +843,7 @@ public final class ChunkVaultSettings {
         this.botSeedOverrideSet = true;
         if (changed) {
             SeedStructureLocator.get().invalidate();
+            NetherSeedTerrain.invalidate();
         }
         save();
     }
@@ -829,6 +854,7 @@ public final class ChunkVaultSettings {
         this.botSeedOverride = 0L;
         if (changed) {
             SeedStructureLocator.get().invalidate();
+            NetherSeedTerrain.invalidate();
         }
         save();
     }
@@ -842,14 +868,22 @@ public final class ChunkVaultSettings {
     }
 
     public void setBotNetherSeedOverride(long seed) {
+        boolean changed = !this.botNetherSeedOverrideSet || this.botNetherSeedOverride != seed;
         this.botNetherSeedOverride = seed;
         this.botNetherSeedOverrideSet = true;
+        if (changed) {
+            NetherSeedTerrain.invalidate();
+        }
         save();
     }
 
     public void clearBotNetherSeedOverride() {
+        boolean changed = this.botNetherSeedOverrideSet || this.botNetherSeedOverride != 0L;
         this.botNetherSeedOverrideSet = false;
         this.botNetherSeedOverride = 0L;
+        if (changed) {
+            NetherSeedTerrain.invalidate();
+        }
         save();
     }
 
@@ -907,6 +941,10 @@ public final class ChunkVaultSettings {
             return effectiveEndSeed();
         }
         return effectiveBotSeed();
+    }
+
+    public boolean hasEffectiveNetherSeed() {
+        return effectiveNetherSeed().isPresent();
     }
 
     public String botWoodType() {
@@ -1310,6 +1348,8 @@ public final class ChunkVaultSettings {
             saveContainers = Boolean.parseBoolean(p.getProperty("saveContainers", "true"));
             savePlayerInventory = Boolean.parseBoolean(p.getProperty("savePlayerInventory", "true"));
             saveEnderChest = Boolean.parseBoolean(p.getProperty("saveEnderChest", "true"));
+            highlightChunkChanges = Boolean.parseBoolean(p.getProperty("highlightChunkChanges", "true"));
+            highlightChunkChangesThroughWalls = Boolean.parseBoolean(p.getProperty("highlightChunkChangesThroughWalls", "false"));
             containerNotifyMode = ContainerNotifyMode.byId(p.getProperty("containerNotifyMode", "chat"));
             preventMobSpawning = Boolean.parseBoolean(p.getProperty("preventMobSpawning", "true"));
             useSeed = Boolean.parseBoolean(p.getProperty("useSeed", "false"));
@@ -1453,6 +1493,8 @@ public final class ChunkVaultSettings {
         p.setProperty("saveContainers", Boolean.toString(saveContainers));
         p.setProperty("savePlayerInventory", Boolean.toString(savePlayerInventory));
         p.setProperty("saveEnderChest", Boolean.toString(saveEnderChest));
+        p.setProperty("highlightChunkChanges", Boolean.toString(highlightChunkChanges));
+        p.setProperty("highlightChunkChangesThroughWalls", Boolean.toString(highlightChunkChangesThroughWalls));
         p.setProperty("containerNotifyMode", containerNotifyMode.id());
         p.setProperty("preventMobSpawning", Boolean.toString(preventMobSpawning));
         p.setProperty("useSeed", Boolean.toString(useSeed));

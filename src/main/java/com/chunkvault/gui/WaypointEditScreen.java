@@ -11,13 +11,19 @@ import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
 /**
  * Xaero-style waypoint create / edit modal dialog.
  */
 public class WaypointEditScreen extends Screen {
 
-    private static final int CARD_W = 300;
-    private static final int CARD_H = 196;
+    private static final int CARD_W = 312;
+    private static final int CARD_H = 218;
+    private static final Pattern INT_PATTERN = Pattern.compile("-?\\d+");
 
     private final MapScreen parent;
     private final WaypointStore.Waypoint editing;
@@ -30,11 +36,17 @@ public class WaypointEditScreen extends Screen {
     private int selectedColor;
     private boolean visible;
     private String error;
+    private boolean updatingPaste;
 
     private EditBox boxName;
     private EditBox boxX;
     private EditBox boxY;
     private EditBox boxZ;
+
+    private int myPosX0;
+    private int myPosX1;
+    private int myPosY0;
+    private int myPosY1;
 
     private int swY0;
     private int swY1;
@@ -87,38 +99,52 @@ public class WaypointEditScreen extends Screen {
         int innerX = x0 + 14;
         int innerW = CARD_W - 28;
 
-        boxName = new EditBox(this.font, innerX, y0 + 36, innerW, 18, Component.empty());
+        boxName = new EditBox(this.font, innerX, y0 + 45, innerW, 18, Component.empty());
         boxName.setMaxLength(48);
         boxName.setValue(valName);
         boxName.setResponder(s -> valName = s);
         this.addRenderableWidget(boxName);
 
-        int thirdW = (innerW - 12) / 3;
-        boxX = new EditBox(this.font, innerX, y0 + 74, thirdW, 18, Component.empty());
-        boxX.setMaxLength(12);
+        int myPosW = 62;
+        int gap = 6;
+        int coordW = (innerW - myPosW - gap * 3) / 3;
+
+        boxX = new EditBox(this.font, innerX, y0 + 82, coordW, 18, Component.empty());
+        boxX.setMaxLength(40);
         boxX.setValue(valX);
-        boxX.setResponder(s -> valX = s);
+        boxX.setResponder(this::onXChanged);
         this.addRenderableWidget(boxX);
 
-        boxY = new EditBox(this.font, innerX + thirdW + 6, y0 + 74, thirdW, 18, Component.empty());
-        boxY.setMaxLength(8);
+        boxY = new EditBox(this.font, innerX + coordW + gap, y0 + 82, coordW, 18, Component.empty());
+        boxY.setMaxLength(12);
         boxY.setValue(valY);
-        boxY.setResponder(s -> valY = s);
+        boxY.setResponder(s -> {
+            valY = s;
+            error = null;
+        });
         this.addRenderableWidget(boxY);
 
-        boxZ = new EditBox(this.font, innerX + (thirdW + 6) * 2, y0 + 74, thirdW, 18, Component.empty());
-        boxZ.setMaxLength(12);
+        boxZ = new EditBox(this.font, innerX + (coordW + gap) * 2, y0 + 82, coordW, 18, Component.empty());
+        boxZ.setMaxLength(16);
         boxZ.setValue(valZ);
-        boxZ.setResponder(s -> valZ = s);
+        boxZ.setResponder(s -> {
+            valZ = s;
+            error = null;
+        });
         this.addRenderableWidget(boxZ);
 
+        myPosX1 = innerX + innerW;
+        myPosX0 = myPosX1 - myPosW;
+        myPosY0 = y0 + 82;
+        myPosY1 = myPosY0 + 18;
+
         swX0 = innerX;
-        swY0 = y0 + 112;
+        swY0 = y0 + 118;
         swY1 = swY0 + 16;
 
         visX0 = innerX;
         visX1 = innerX + innerW;
-        visY0 = y0 + 136;
+        visY0 = y0 + 142;
         visY1 = visY0 + 18;
 
         btnY0 = y0 + CARD_H - 28;
@@ -143,11 +169,70 @@ public class WaypointEditScreen extends Screen {
         this.setInitialFocus(boxName);
     }
 
+    private void onXChanged(String raw) {
+        valX = raw;
+        error = null;
+        if (updatingPaste || raw == null) {
+            return;
+        }
+        if (raw.contains(" ") || raw.contains(",") || raw.contains(";")) {
+            List<String> nums = new ArrayList<>(3);
+            Matcher m = INT_PATTERN.matcher(raw);
+            while (m.find() && nums.size() < 4) {
+                nums.add(m.group());
+            }
+            if (nums.size() == 2 || nums.size() == 3) {
+                updatingPaste = true;
+                try {
+                    valX = nums.get(0);
+                    boxX.setValue(valX);
+                    if (nums.size() == 2) {
+                        valZ = nums.get(1);
+                        boxZ.setValue(valZ);
+                    } else {
+                        valY = nums.get(1);
+                        boxY.setValue(valY);
+                        valZ = nums.get(2);
+                        boxZ.setValue(valZ);
+                    }
+                } finally {
+                    updatingPaste = false;
+                }
+            }
+        }
+    }
+
+    private void fillMyPos() {
+        var player = Minecraft.getInstance().player;
+        if (player == null) {
+            return;
+        }
+        updatingPaste = true;
+        try {
+            valX = String.valueOf((int) Math.floor(player.getX()));
+            valY = String.valueOf((int) Math.floor(player.getY()));
+            valZ = String.valueOf((int) Math.floor(player.getZ()));
+            boxX.setValue(valX);
+            boxY.setValue(valY);
+            boxZ.setValue(valZ);
+            error = null;
+        } finally {
+            updatingPaste = false;
+        }
+    }
+
     private void trySave() {
         try {
             int x = Integer.parseInt(valX.trim());
-            int y = Integer.parseInt(valY.trim());
             int z = Integer.parseInt(valZ.trim());
+            int y;
+            String rawY = valY == null ? "" : valY.trim();
+            if (rawY.isEmpty()) {
+                var player = Minecraft.getInstance().player;
+                y = player != null ? (int) Math.floor(player.getY()) : 64;
+            } else {
+                y = Integer.parseInt(rawY);
+            }
             String name = valName == null ? "" : valName.trim();
             if (editing != null) {
                 WaypointStore.update(editing.id(), name, x, y, z, selectedColor, visible);
@@ -162,7 +247,7 @@ public class WaypointEditScreen extends Screen {
             }
             Minecraft.getInstance().setScreenAndShow(parent);
         } catch (NumberFormatException ex) {
-            error = Lang.s("area.input.invalid");
+            error = Lang.s("area.input.err_number");
         }
     }
 
@@ -178,20 +263,25 @@ public class WaypointEditScreen extends Screen {
         g.fill(x0, y0, x1, y1, 0xF5141822);
 
         g.centeredText(this.font, editing != null ? Lang.s("wp.title_edit") : Lang.s("wp.title_new"),
-                this.width / 2, y0 + 10, 0xFFFFFFFF);
+                this.width / 2, y0 + 8, 0xFFFFFFFF);
+        String shortDim = dimension != null ? dimension.replace("minecraft:", "") : "overworld";
+        g.centeredText(this.font, Lang.s("wp.dim_label", shortDim), this.width / 2, y0 + 20, 0xFF70809A);
 
         int innerX = x0 + 14;
-        g.text(this.font, Lang.s("wp.name"), innerX, y0 + 25, 0xFF9AA4B8, false);
-        int thirdW = (CARD_W - 28 - 12) / 3;
-        g.text(this.font, "X", innerX, y0 + 63, 0xFF9AA4B8, false);
-        g.text(this.font, "Y", innerX + thirdW + 6, y0 + 63, 0xFF9AA4B8, false);
-        g.text(this.font, "Z", innerX + (thirdW + 6) * 2, y0 + 63, 0xFF9AA4B8, false);
+        int innerW = CARD_W - 28;
+        g.text(this.font, Lang.s("wp.name"), innerX, y0 + 34, 0xFF9AA4B8, false);
+        int gap = 6;
+        int coordW = (innerW - 62 - gap * 3) / 3;
+        g.text(this.font, "X", innerX, y0 + 71, 0xFF9AA4B8, false);
+        g.text(this.font, "Y", innerX + coordW + gap, y0 + 71, 0xFF9AA4B8, false);
+        g.text(this.font, "Z", innerX + (coordW + gap) * 2, y0 + 71, 0xFF9AA4B8, false);
+        drawBtn(g, myPosX0, myPosX1, myPosY0, myPosY1, Lang.s("wp.my_pos"), mouseX, mouseY, 0xFF223044, 0xFF324866);
 
-        g.text(this.font, Lang.s("wp.color"), innerX, y0 + 100, 0xFF9AA4B8, false);
+        g.text(this.font, Lang.s("wp.color"), innerX, y0 + 106, 0xFF9AA4B8, false);
         int cell = 16;
-        int gap = 4;
+        int swGap = 4;
         for (int i = 0; i < WaypointStore.PRESET_COLORS.length; i++) {
-            int cx0 = swX0 + i * (cell + gap);
+            int cx0 = swX0 + i * (cell + swGap);
             int c = WaypointStore.PRESET_COLORS[i];
             boolean sel = (c & 0xFFFFFF) == (selectedColor & 0xFFFFFF);
             boolean hov = mouseX >= cx0 && mouseX < cx0 + cell && mouseY >= swY0 && mouseY < swY1;
@@ -206,7 +296,7 @@ public class WaypointEditScreen extends Screen {
         g.centeredText(this.font, visTxt, (visX0 + visX1) / 2, visY0 + 5, visible ? 0xFF70FF90 : 0xFFCCCCCC);
 
         if (error != null) {
-            g.centeredText(this.font, error, this.width / 2, y0 + 157, 0xFFFF6060);
+            g.centeredText(this.font, error, this.width / 2, y0 + 166, 0xFFFF6060);
         }
 
         drawBtn(g, saveX0, saveX1, btnY0, btnY1, Lang.s("wp.save"), mouseX, mouseY, 0xFF2E8B4E, 0xFF3FB365);
@@ -231,6 +321,11 @@ public class WaypointEditScreen extends Screen {
         if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
             double mx = event.x();
             double my = event.y();
+            if (mx >= myPosX0 && mx < myPosX1 && my >= myPosY0 && my < myPosY1) {
+                UiSound.click();
+                fillMyPos();
+                return true;
+            }
             if (my >= swY0 && my < swY1) {
                 int cell = 16;
                 int gap = 4;
@@ -275,6 +370,24 @@ public class WaypointEditScreen extends Screen {
 
     @Override
     public boolean keyPressed(KeyEvent event) {
+        if (event.key() == InputConstants.KEY_TAB) {
+            boolean back = event.hasShiftDown();
+            EditBox[] order = {boxName, boxX, boxY, boxZ};
+            int cur = -1;
+            for (int i = 0; i < order.length; i++) {
+                if (order[i].isFocused()) {
+                    cur = i;
+                    break;
+                }
+            }
+            int next = cur < 0 ? 0 : Math.floorMod(cur + (back ? -1 : 1), order.length);
+            for (EditBox b : order) {
+                b.setFocused(false);
+            }
+            order[next].setFocused(true);
+            this.setFocused(order[next]);
+            return true;
+        }
         if (event.key() == InputConstants.KEY_RETURN || event.key() == InputConstants.KEY_NUMPADENTER) {
             UiSound.click();
             trySave();

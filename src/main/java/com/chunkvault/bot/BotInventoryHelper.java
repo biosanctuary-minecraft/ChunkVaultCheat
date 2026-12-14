@@ -606,6 +606,11 @@ public final class BotInventoryHelper {
     }
 
     public static int findNonSilkPickaxeSlot(LocalPlayer player) {
+        int strict = findStrictNonSilkPickaxeSlot(player);
+        return strict >= 0 ? strict : findAnyPickaxeSlot(player);
+    }
+
+    public static int findStrictNonSilkPickaxeSlot(LocalPlayer player) {
         if (player == null) return -1;
         Inventory inv = player.getInventory();
         for (int i = 0; i < 36; i++) {
@@ -614,7 +619,83 @@ public final class BotInventoryHelper {
                 return i;
             }
         }
-        return findAnyPickaxeSlot(player);
+        return -1;
+    }
+
+    private static final Set<Item> MINING_JUNK_ITEMS = Set.of(
+            Items.COBBLESTONE,
+            Items.COBBLED_DEEPSLATE,
+            Items.NETHERRACK,
+            Items.DIRT,
+            Items.COARSE_DIRT,
+            Items.GRAVEL,
+            Items.TUFF,
+            Items.ANDESITE,
+            Items.DIORITE,
+            Items.GRANITE,
+            Items.BASALT,
+            Items.BLACKSTONE,
+            Items.SOUL_SAND,
+            Items.SOUL_SOIL,
+            Items.DEEPSLATE,
+            Items.STONE,
+            Items.CALCITE,
+            Items.DRIPSTONE_BLOCK,
+            Items.MUD,
+            Items.ROTTEN_FLESH,
+            Items.POISONOUS_POTATO,
+            Items.WHEAT_SEEDS
+    );
+
+    public static boolean isMiningJunk(ItemStack stack, Set<Item> protectedItems) {
+        if (stack == null || stack.isEmpty()) return false;
+        if (isEssentialBotItem(stack)) return false;
+        if (protectedItems != null && protectedItems.contains(stack.getItem())) return false;
+        return MINING_JUNK_ITEMS.contains(stack.getItem());
+    }
+
+    public static int findBestJunkSlotToDrop(Inventory inv, Set<Item> protectedItems) {
+        if (inv == null) return -1;
+        int bestSlot = -1;
+        int bestScore = Integer.MIN_VALUE;
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = inv.getItem(i);
+            if (!isMiningJunk(st, protectedItems)) continue;
+            // Prefer main inventory (9..35) over hotbar (0..8), and larger stacks first
+            int score = (i >= 9 ? 1000 : 0) + st.getCount();
+            if (score > bestScore) {
+                bestScore = score;
+                bestSlot = i;
+            }
+        }
+        return bestSlot;
+    }
+
+    public static boolean dropSlotStackAway(Minecraft mc, int invSlot) {
+        if (mc == null || mc.player == null || mc.gameMode == null) return false;
+        if (invSlot < 0 || invSlot >= 36) return false;
+        if (mc.player.containerMenu != mc.player.inventoryMenu) return false;
+        ItemStack st = mc.player.getInventory().getItem(invSlot);
+        if (st.isEmpty()) return false;
+
+        float prevYaw = mc.player.getYRot();
+        float prevPitch = mc.player.getXRot();
+        mc.player.setYRot(Mth.wrapDegrees(prevYaw + 180.0f));
+        mc.player.setXRot(-8.0f);
+        try {
+            int menuSlot = invSlot < 9 ? 36 + invSlot : invSlot;
+            mc.gameMode.handleContainerInput(
+                    mc.player.inventoryMenu.containerId,
+                    menuSlot,
+                    1,
+                    ContainerInput.THROW,
+                    mc.player
+            );
+            return true;
+        } finally {
+            mc.player.setYRot(prevYaw);
+            mc.player.setXRot(prevPitch);
+        }
     }
 
     public static int findBestShovelSlot(LocalPlayer player) {

@@ -47,6 +47,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         FETCH_STEP,
         ESCAPE_BASE_ZONE,
         MINE_STEP,
+        CRAFT_PICKAXE,
         PLACE_WORKSTATION,
         CRAFT_STEP,
         SMELT_STEP,
@@ -61,6 +62,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
     private final BotChestDepositor depositor;
     private final BotShulkerStasher stasher;
     private final BotAutoCrafter crafter;
+    private final BotPickaxeCrafter pickaxeCrafter;
     private final BotAutoSmelter smelter;
     private final BotAutoSmither smither;
     private final BotSafety safety;
@@ -94,6 +96,8 @@ public final class UniversalGatherStrategy implements GatherStrategy {
     private int stateTicks;
     private int placeTicks;
     private int placeAttempts;
+    private int junkDropCooldown;
+    private int pickaxeCraftAttemptsForStep;
     private boolean combatPauseLogged;
 
     public UniversalGatherStrategy() {
@@ -102,6 +106,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         this.depositor = new BotChestDepositor(mc);
         this.stasher = new BotShulkerStasher(mc);
         this.crafter = new BotAutoCrafter(mc);
+        this.pickaxeCrafter = new BotPickaxeCrafter(mc);
         this.smelter = new BotAutoSmelter(mc);
         this.smither = new BotAutoSmither(mc);
         this.safety = new BotSafety(mc);
@@ -274,6 +279,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
             case FETCH_STEP -> tickFetchStep(mc, cfg, ctx);
             case ESCAPE_BASE_ZONE -> tickEscapeBaseZone(mc, cfg, ctx);
             case MINE_STEP -> tickMineStep(mc, cfg, ctx);
+            case CRAFT_PICKAXE -> tickCraftPickaxe(mc, cfg, ctx);
             case PLACE_WORKSTATION -> tickPlaceWorkstation(mc, cfg, ctx);
             case CRAFT_STEP -> tickCraftStep(mc, ctx);
             case SMELT_STEP -> tickSmeltStep(mc, ctx);
@@ -313,6 +319,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
                     : name;
                 yield Lang.s("bot.univ.status_mine", resName);
             }
+            case CRAFT_PICKAXE -> Lang.s("bot.univ.status_craft_pickaxe");
             case PLACE_WORKSTATION -> Lang.s("bot.univ.status_place", name);
             case CRAFT_STEP -> Lang.s("bot.univ.status_craft", name);
             case SMELT_STEP -> Lang.s("bot.univ.status_smelt", name);
@@ -334,6 +341,43 @@ public final class UniversalGatherStrategy implements GatherStrategy {
             total += Math.max(0, Math.min(ti.count(), cur - init));
         }
         return total;
+    }
+
+    @Override
+    public HudProgress hudProgress(int queueRemaining) {
+        String title = formatTargetsLabel();
+        int totalSteps = plan != null ? Math.max(1, plan.steps().size()) : 1;
+        int displayStep = Math.min(totalSteps, Math.max(1, stepIndex + 1));
+        int collected = collectedCount();
+        String countText = collected + "/" + Math.max(1, targetCount);
+
+        double stepFrac = 0.0;
+        String phaseLine = statusText();
+        Minecraft mc = Minecraft.getInstance();
+        if (phase == Phase.MINE_STEP && mc.player != null && currentStep() instanceof ResourcePlanner.MineResource mr) {
+            int cur = BotInventoryHelper.countItemById(mc.player, mr.itemId());
+            int startInv = Math.max(0, mineGoalInvCount - mr.count());
+            int gained = Math.max(0, Math.min(mr.count(), cur - startInv));
+            stepFrac = (double) gained / Math.max(1, mr.count());
+            String resName = VanillaRecipeCatalog.get().displayName(mr.itemId());
+            phaseLine = Lang.s("bot.univ.status_mine", resName) + " " + gained + "/" + mr.count();
+        } else if (phase == Phase.DONE) {
+            stepFrac = 1.0;
+        }
+
+        double ratio;
+        if (plan != null && !plan.steps().isEmpty()) {
+            double progressSteps = phase == Phase.DONE ? totalSteps : Math.min(totalSteps, stepIndex + stepFrac);
+            ratio = Math.max(0.0, Math.min(1.0, progressSteps / totalSteps));
+        } else {
+            ratio = Math.max(0.0, Math.min(1.0, (double) collected / Math.max(1, targetCount)));
+        }
+
+        String detail = Lang.s("bot.hud.step", displayStep, totalSteps);
+        if (queueRemaining > 0) {
+            detail += " • " + Lang.s("bot.hud.queue", queueRemaining);
+        }
+        return new HudProgress(title, countText, phaseLine, detail, ratio);
     }
 
     private String formatTargetsLabel() {
@@ -474,6 +518,8 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         mineGoalInvCount = BotInventoryHelper.countItemById(mc.player, mine.itemId()) + mine.count();
         mineBaritoneStarted = false;
         mineIdleTicks = 0;
+        pickaxeCraftAttemptsForStep = 0;
+        junkDropCooldown = 0;
         MaintenanceService.get().prepareForGroundWork(mc, cfg);
 
         BaseAreaStore.BaseState base = BaseAreaStore.state();
@@ -875,6 +921,51 @@ public final class UniversalGatherStrategy implements GatherStrategy {
             return;
         }
 
+        // Smart junk drop when inventory is nearly full (without flying back to buffer chests)
+        if (junkDropCooldown > 0) {
+            junkDropCooldown--;
+        } else {
+            String curDim = mc.level.dimension().identifier().toString();
+            int freeSlots = BotInventoryHelper.countFreeMainSlots(mc.player.getInventory());
+            int minKeepFree = Math.max(2, cfg.botMinFreeSlots());
+            if (freeSlots <= minKeepFree && !BaseAreaStore.state().isInsideAnyBase(mc.player.blockPosition(), curDim)) {
+                int junkSlot = BotInventoryHelper.findBestJunkSlotToDrop(mc.player.getInventory(), protectedJunkItems());
+                if (junkSlot >= 0) {
+                    ItemStack droppedStack = mc.player.getInventory().getItem(junkSlot).copy();
+                    if (BotInventoryHelper.dropSlotStackAway(mc, junkSlot)) {
+                        junkDropCooldown = 4;
+                        if (freeSlots <= 1) {
+                            chat(mc, "§7[ChunkVault] " + Lang.s("bot.univ.dropped_junk",
+                                    droppedStack.getHoverName().getString()));
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+
+        // Auto-craft replacement regular pickaxe if broken and inventory has materials
+        if (!mine.isWoodLog() && !mine.requiresSilkTouch() && !isShovelMine(mine)
+                && BotInventoryHelper.findStrictNonSilkPickaxeSlot(mc.player) < 0
+                && pickaxeCraftAttemptsForStep < 3) {
+            BlockPos nearbyTable = findWorkstationPos(mc, BaseAreaStore.state().craftingTables, Blocks.CRAFTING_TABLE);
+            if (nearbyTable != null && nearbyTable.distSqr(mc.player.blockPosition()) > 16.0 * 16.0) {
+                nearbyTable = null;
+            }
+            if (BotPickaxeCrafter.planFromInventory(
+                    BotInventoryHelper.snapshotInventoryCounts(mc.player), nearbyTable != null).isPresent()) {
+                BaritoneBridge.stop();
+                BaritoneBridge.restoreAllMiningSettings();
+                mineBaritoneStarted = false;
+                pickaxeCraftAttemptsForStep++;
+                if (pickaxeCrafter.start(nearbyTable, cfg.botChestClickDelay())) {
+                    phase = Phase.CRAFT_PICKAXE;
+                    stateTicks = 0;
+                    return;
+                }
+            }
+        }
+
         selectBestToolForMine(mc, cfg, mine);
 
         if (!mineBaritoneStarted) {
@@ -913,6 +1004,70 @@ public final class UniversalGatherStrategy implements GatherStrategy {
                     advanceToNextStep(ctx);
                 }
             }
+        }
+    }
+
+    private void tickCraftPickaxe(Minecraft mc, ChunkVaultSettings cfg, BotContext ctx) {
+        BotPickaxeCrafter.State st = pickaxeCrafter.tick();
+        if (!pickaxeCrafter.isFinished()) {
+            return;
+        }
+        if (st == BotPickaxeCrafter.State.DONE) {
+            String pickName = VanillaRecipeCatalog.get().displayName(pickaxeCrafter.craftedPickaxeId());
+            chat(mc, "§a[ChunkVault] " + Lang.s("bot.univ.crafted_pickaxe", pickName));
+        }
+        pickaxeCrafter.reset();
+        mineBaritoneStarted = false;
+        mineIdleTicks = 0;
+        phase = Phase.MINE_STEP;
+        stateTicks = 0;
+    }
+
+    private static boolean isShovelMine(ResourcePlanner.MineResource mine) {
+        String id = mine.itemId();
+        return id.equals("minecraft:sand") || id.equals("minecraft:red_sand")
+                || id.equals("minecraft:gravel") || id.equals("minecraft:flint")
+                || id.equals("minecraft:dirt") || id.equals("minecraft:clay_ball")
+                || id.equals("minecraft:soul_sand") || id.equals("minecraft:soul_soil");
+    }
+
+    private Set<Item> protectedJunkItems() {
+        Set<Item> protectedSet = new HashSet<>(targetItemSet);
+        if (plan != null) {
+            for (int i = Math.max(0, stepIndex); i < plan.steps().size(); i++) {
+                ResourcePlanner.PlanStep st = plan.steps().get(i);
+                if (st instanceof ResourcePlanner.MineResource mr) {
+                    addProtectedItemId(protectedSet, mr.itemId());
+                } else if (st instanceof ResourcePlanner.CraftItem ci) {
+                    addProtectedItemId(protectedSet, ci.recipe().outputItemId());
+                    for (String ing : ci.slotItemIds().values()) {
+                        addProtectedItemId(protectedSet, ing);
+                    }
+                } else if (st instanceof ResourcePlanner.SmeltItem sm) {
+                    addProtectedItemId(protectedSet, sm.inputItemId());
+                    addProtectedItemId(protectedSet, sm.outputItemId());
+                    addProtectedItemId(protectedSet, sm.fuelItemId());
+                } else if (st instanceof ResourcePlanner.SmithItem smi) {
+                    addProtectedItemId(protectedSet, smi.templateItemId());
+                    addProtectedItemId(protectedSet, smi.baseItemId());
+                    addProtectedItemId(protectedSet, smi.additionItemId());
+                    addProtectedItemId(protectedSet, smi.outputItemId());
+                } else if (st instanceof ResourcePlanner.PlaceWorkstation pw) {
+                    addProtectedItemId(protectedSet, pw.blockItemId());
+                }
+            }
+        }
+        // Protect basic pickaxe crafting materials when we don't have a spare pickaxe
+        protectedSet.add(net.minecraft.world.item.Items.DIAMOND);
+        protectedSet.add(net.minecraft.world.item.Items.IRON_INGOT);
+        protectedSet.add(net.minecraft.world.item.Items.STICK);
+        return protectedSet;
+    }
+
+    private static void addProtectedItemId(Set<Item> set, String itemId) {
+        Item item = BotInventoryHelper.itemById(itemId);
+        if (item != null) {
+            set.add(item);
         }
     }
 
@@ -1057,6 +1212,7 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         depositor.reset();
         stasher.reset();
         crafter.reset();
+        pickaxeCrafter.reset();
         smelter.reset();
         smither.reset();
         safety.reset();
@@ -1067,6 +1223,8 @@ public final class UniversalGatherStrategy implements GatherStrategy {
         stepIndex = 0;
         mineBaritoneStarted = false;
         mineIdleTicks = 0;
+        junkDropCooldown = 0;
+        pickaxeCraftAttemptsForStep = 0;
         stateTicks = 0;
         pendingTravelDest = null;
         travelWaitingForSurface = false;

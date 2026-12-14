@@ -58,4 +58,24 @@ public final class TreeHarvestStrategy implements GatherStrategy {
     public int collectedCount() {
         return WoodcutterBot.get().choppedLogs();
     }
+
+    @Override
+    public HudProgress hudProgress(int queueRemaining) {
+        return buildWoodHudProgress(queueRemaining);
+    }
+
+    public static HudProgress buildWoodHudProgress(int queueRemaining) {
+        WoodcutterBot bot = WoodcutterBot.get();
+        WoodType wt = WoodType.byName(ChunkVaultSettings.get().botWoodType());
+        int target = ChunkVaultSettings.get().botTargetLogs();
+        int chopped = bot.choppedLogs();
+        String countText = target > 0 ? (chopped + "/" + target) : Integer.toString(chopped);
+        String phaseLine = Lang.s(bot.stateLangKey());
+        String detail = Lang.s("bot.hud.zones", com.chunkvault.state.BaseAreaStore.zones().size());
+        if (queueRemaining > 0) {
+            detail += " • " + Lang.s("bot.hud.queue", queueRemaining);
+        }
+        double ratio = target > 0 ? Math.max(0.0, Math.min(1.0, (double) chopped / target)) : -1.0;
+        return new HudProgress(Lang.s(wt.langKey()), countText, phaseLine, detail, ratio);
+    }
 }

@@ -117,6 +117,25 @@ public final class GathererBot {
         return Lang.s("bot.state.idle") + " [" + queue.size() + "]";
     }
 
+    public GatherStrategy.HudProgress hudProgress() {
+        int qSize;
+        synchronized (this) {
+            qSize = queue.size();
+        }
+        if (!utilityRunner.isEmpty()) {
+            String lbl = utilityRunner.currentLabel();
+            String qDetail = qSize > 0 ? Lang.s("bot.hud.queue", qSize) : "";
+            return new GatherStrategy.HudProgress(lbl, "", lbl, qDetail, -1.0);
+        }
+        if (active && currentStrategy != null) {
+            return currentStrategy.hudProgress(qSize);
+        }
+        if (WoodcutterBot.get().isActive()) {
+            return TreeHarvestStrategy.buildWoodHudProgress(qSize);
+        }
+        return null;
+    }
+
     public boolean toggle() {
         if (isActive()) {
             stop(Lang.s("bot.msg.stopped_user"));

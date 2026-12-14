@@ -28,6 +28,8 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.level.chunk.EmptyLevelChunk;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -305,13 +307,20 @@ public final class MinimapOverlay {
             double pcx = mapCX * dev;
             double pcy = mapCY * dev;
             double yaw = Math.toRadians(player.getViewYRot(partialTick));
-            if (settings.autopilotShowRoute() && AreaPlan.isActive() && dimensionId.equals(AreaPlan.dimension())) {
+            ElytraAutopilot elytra = ElytraAutopilot.get();
+            boolean hideAreaRouteForGoto = elytra.isGotoMode() && elytra.isActive();
+            if (!hideAreaRouteForGoto && settings.autopilotShowRoute() && AreaPlan.isActive() && dimensionId.equals(AreaPlan.dimension())) {
                 drawRouteOverlay(g, mapCX, mapCY, centerX, centerZ, scale, dev, pcx, pcy);
             }
-            ElytraAutopilot elytra = ElytraAutopilot.get();
             if (elytra.isGotoMode() && dimensionId.equals(elytra.gotoDimension())) {
                 drawGotoOverlay(g, mapCX, mapCY, centerX, centerZ, scale, dev, pcx, pcy,
                         elytra.gotoTarget(), elytra.isGotoLandOnArrival());
+            }
+            if (elytra.isActive() && Level.NETHER.identifier().toString().equals(dimensionId)) {
+                List<Vec3> netherPath = elytra.netherPathWaypoints();
+                if (!netherPath.isEmpty()) {
+                    drawNetherPathOverlay(g, mapCX, mapCY, centerX, centerZ, scale, dev, pcx, pcy, netherPath);
+                }
             }
             drawArrow(g, pcx, pcy, -Math.sin(yaw), Math.cos(yaw), 2.2 * dev + 3.0);
 
@@ -836,6 +845,22 @@ public final class MinimapOverlay {
         int r = Math.max(1, (int) Math.round(2.0 * dev));
         fillI(g, tx - r - 1, ty - r - 1, tx + r + 1, ty + r + 1, 0xE0000000);
         fillI(g, tx - r, ty - r, tx + r, ty + r, 0xFFFFD070);
+    }
+
+    private static void drawNetherPathOverlay(GuiGraphicsExtractor g, double mapCX, double mapCY,
+                                              double centerX, double centerZ, double scale, double dev,
+                                              double pcx, double pcy, List<Vec3> path) {
+        int lineW = Math.max(1, (int) Math.round(dev));
+        double prevX = pcx;
+        double prevY = pcy;
+        for (int i = 0; i < path.size(); i++) {
+            Vec3 wp = path.get(i);
+            double wx = (mapCX + (wp.x - centerX) * scale) * dev;
+            double wy = (mapCY + (wp.z - centerZ) * scale) * dev;
+            drawDevLine(g, prevX, prevY, wx, wy, lineW, 0xEEFF9030);
+            prevX = wx;
+            prevY = wy;
+        }
     }
 
     private static void drawGotoOverlay(GuiGraphicsExtractor g, double mapCX, double mapCY,

@@ -914,6 +914,7 @@ public final class ProjectMap {
             return;
         }
         int nextSession = SESSION_GEN.incrementAndGet();
+        com.chunkvault.save.ChunkBlockDiffTracker.get().clear();
         Path projectDir = root().resolve(folder);
         ProjectInstance next = new ProjectInstance(folder, projectDir, nextSession);
         next.loading = true;
@@ -958,6 +959,7 @@ public final class ProjectMap {
     }
 
     public static void closeAsync() {
+        com.chunkvault.save.ChunkBlockDiffTracker.get().clear();
         ProjectInstance prev = active;
         if (prev == null) {
             LIFECYCLE_IO.execute(() -> {

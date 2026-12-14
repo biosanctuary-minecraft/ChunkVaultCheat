@@ -51,13 +51,13 @@ public final class AreaHudOverlay {
         }
         ElytraAutopilot elytra = ElytraAutopilot.get();
         boolean gotoActive = elytra.isGotoMode() && elytra.isActive();
+        if (gotoActive) {
+            renderGotoOnlyHud(g, mc, elytra);
+            return;
+        }
         boolean areaVisible = ProjectMap.isOpen() && AreaPlan.isActive() && AreaPlan.isHudVisible();
         if (!areaVisible) {
-            if (gotoActive) {
-                renderGotoOnlyHud(g, mc, elytra);
-            } else {
-                lastRenderedBottomY = 0;
-            }
+            lastRenderedBottomY = 0;
             return;
         }
 

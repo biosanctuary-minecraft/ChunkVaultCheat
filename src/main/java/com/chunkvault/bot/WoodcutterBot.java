@@ -1377,19 +1377,42 @@ public final class WoodcutterBot {
     }
 
     private boolean needsInventoryCleanup(ChunkVaultSettings cfg) {
-        return mc.player != null
-                && BotInventoryHelper.countFreeMainSlots(mc.player.getInventory()) <= cfg.botMinFreeSlots();
+        if (mc.player == null) return false;
+        if (BotInventoryHelper.countFreeMainSlots(mc.player.getInventory()) > cfg.botMinFreeSlots()) {
+            return false;
+        }
+        tryDropMiningJunkInPlace(cfg);
+        return BotInventoryHelper.countFreeMainSlots(mc.player.getInventory()) <= cfg.botMinFreeSlots();
     }
 
     private boolean needsInventoryCleanupWhileChopping(ChunkVaultSettings cfg) {
         if (mc.player == null) return false;
         var inv = mc.player.getInventory();
         int freeSlots = BotInventoryHelper.countFreeMainSlots(inv);
+        if (freeSlots <= cfg.botMinFreeSlots()) {
+            tryDropMiningJunkInPlace(cfg);
+            freeSlots = BotInventoryHelper.countFreeMainSlots(inv);
+        }
         int partialRoom = BotInventoryHelper.countPartialStackRoom(inv, this::isTargetLogStack);
         int currentLogs = BotInventoryHelper.countMatchingItems(inv, this::isTargetLogStack);
         return shouldStopChoppingForInventory(
                 freeSlots, cfg.botMinFreeSlots(), partialRoom, currentLogs, cfg.botTargetLogs()
         );
+    }
+
+    private void tryDropMiningJunkInPlace(ChunkVaultSettings cfg) {
+        if (mc.player == null || mc.level == null) return;
+        String curDim = mc.level.dimension().identifier().toString();
+        if (BaseAreaStore.state().isInsideAnyBase(mc.player.blockPosition(), curDim)) return;
+        for (int i = 0; i < 3; i++) {
+            if (BotInventoryHelper.countFreeMainSlots(mc.player.getInventory()) > cfg.botMinFreeSlots() + 1) {
+                break;
+            }
+            int junkSlot = BotInventoryHelper.findBestJunkSlotToDrop(mc.player.getInventory(), Set.of());
+            if (junkSlot < 0 || !BotInventoryHelper.dropSlotStackAway(mc, junkSlot)) {
+                break;
+            }
+        }
     }
 
     private boolean needsPreDepartureCleanup(ChunkVaultSettings cfg) {

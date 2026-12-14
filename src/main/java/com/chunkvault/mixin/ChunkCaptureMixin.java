@@ -1,7 +1,9 @@
 package com.chunkvault.mixin;
 
+import com.chunkvault.autopilot.ElytraAutopilot;
 import com.chunkvault.gui.MapCache;
 import com.chunkvault.gui.ProjectMap;
+import com.chunkvault.save.ChunkBlockDiffTracker;
 import com.chunkvault.save.ContainerDatabase;
 import com.chunkvault.state.ChunkVaultSettings;
 import com.chunkvault.state.DirtyChunkTracker;
@@ -29,7 +31,11 @@ public abstract class ChunkCaptureMixin {
     @Inject(method = "handleLevelChunkWithLight", at = @At("RETURN"))
     private void chunkvault$onChunkLoaded(ClientboundLevelChunkWithLightPacket packet, CallbackInfo ci) {
         ClientLevel level = Minecraft.getInstance().level;
-        if (level == null || !RecordingState.get().isActive()) {
+        if (level == null) {
+            return;
+        }
+        ChunkBlockDiffTracker.get().onChunkLoaded(level, packet.getX(), packet.getZ());
+        if (!RecordingState.get().isActive()) {
             return;
         }
         var manager = RecordingState.get().saveManager();
@@ -57,6 +63,8 @@ public abstract class ChunkCaptureMixin {
         }
         BlockPos pos = packet.getPos();
         String dim = level.dimension().identifier().toString();
+        ChunkBlockDiffTracker.get().onLiveBlockChanged(dim, pos, packet.getBlockState());
+        ElytraAutopilot.get().invalidateNetherChunk(pos.getX() >> 4, pos.getZ() >> 4);
         if (ProjectMap.isOpen() && !ContainerDatabase.isTrackedContainerBlock(packet.getBlockState().getBlock())) {
             ContainerDatabase.removeAt(dim, pos);
         }
@@ -75,11 +83,21 @@ public abstract class ChunkCaptureMixin {
         String dim = level.dimension().identifier().toString();
         boolean checkDb = ProjectMap.isOpen();
         boolean rec = RecordingState.get().isActive();
-        if (!checkDb && !rec) {
+        boolean diffOn = ChunkVaultSettings.get().highlightChunkChanges();
+        boolean netherOn = ElytraAutopilot.get().isActive();
+        if (!checkDb && !rec && !diffOn && !netherOn) {
             return;
         }
         boolean[] marked = {false};
+        boolean[] invalidatedNether = {false};
         packet.runUpdates((pos, state) -> {
+            if (diffOn) {
+                ChunkBlockDiffTracker.get().onLiveBlockChanged(dim, pos, state);
+            }
+            if (netherOn && !invalidatedNether[0]) {
+                invalidatedNether[0] = true;
+                ElytraAutopilot.get().invalidateNetherChunk(pos.getX() >> 4, pos.getZ() >> 4);
+            }
             if (checkDb && !ContainerDatabase.isTrackedContainerBlock(state.getBlock())) {
                 ContainerDatabase.removeAt(dim, pos);
             }
@@ -97,7 +115,11 @@ public abstract class ChunkCaptureMixin {
             return;
         }
         ClientLevel level = mc.level;
-        if (level == null || !RecordingState.get().isActive()) {
+        if (level == null) {
+            return;
+        }
+        ElytraAutopilot.get().invalidateNetherChunk(packet.pos().x(), packet.pos().z());
+        if (!RecordingState.get().isActive()) {
             return;
         }
         var manager = RecordingState.get().saveManager();

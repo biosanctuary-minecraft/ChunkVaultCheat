@@ -17,14 +17,17 @@ import com.chunkvault.gui.BaseAreaInputScreen;
 import com.chunkvault.gui.BotApprovalOverlay;
 import com.chunkvault.gui.BotScreen;
 import com.chunkvault.gui.CenterToastOverlay;
+import com.chunkvault.gui.ChunkDiffRenderer;
 import com.chunkvault.gui.AreaInputScreen;
 import com.chunkvault.gui.ContainerDatabaseScreen;
 import com.chunkvault.gui.ExplorerScreen;
+import com.chunkvault.gui.GotoCoordsScreen;
 import com.chunkvault.gui.MapCache;
 import com.chunkvault.gui.MapScreen;
 import com.chunkvault.gui.MinimapOverlay;
 import com.chunkvault.gui.ProjectMap;
 import com.chunkvault.gui.SettingsScreen;
+import com.chunkvault.save.ChunkBlockDiffTracker;
 import com.chunkvault.save.MapPngExporter;
 import com.chunkvault.save.PlayerDataWriter;
 import com.chunkvault.save.VoidWorldGenBuilder;
@@ -88,6 +91,9 @@ public class ChunkVaultClient implements ClientModInitializer {
     private static KeyMapping toggleMinimapKey;
     private static KeyMapping openSettingsKey;
     private static KeyMapping toggleAutopilotKey;
+    private static KeyMapping stopAutopilotKey;
+    private static KeyMapping cvGotoKey;
+    private static KeyMapping toggleDiffHighlightKey;
     private static KeyMapping openBotKey;
     private static KeyMapping botApproveKey;
     private static KeyMapping botAlwaysKey;
@@ -100,6 +106,7 @@ public class ChunkVaultClient implements ClientModInitializer {
     private static volatile boolean openAreaInputNextTick;
     private static volatile boolean openBotNextTick;
     private static volatile boolean openBaseInputNextTick;
+    private static volatile boolean openGotoCoordsNextTick;
     private static int tickCounter;
 
     public static List<HotkeyEntry> hotkeys() {
@@ -148,6 +155,18 @@ public class ChunkVaultClient implements ClientModInitializer {
 
     public static boolean matchesToggleAutopilot(KeyEvent event) {
         return toggleAutopilotKey != null && !toggleAutopilotKey.isUnbound() && toggleAutopilotKey.matches(event);
+    }
+
+    public static boolean matchesStopAutopilot(KeyEvent event) {
+        return stopAutopilotKey != null && !stopAutopilotKey.isUnbound() && stopAutopilotKey.matches(event);
+    }
+
+    public static boolean matchesCvGoto(KeyEvent event) {
+        return cvGotoKey != null && !cvGotoKey.isUnbound() && cvGotoKey.matches(event);
+    }
+
+    public static boolean matchesToggleDiffHighlight(KeyEvent event) {
+        return toggleDiffHighlightKey != null && !toggleDiffHighlightKey.isUnbound() && toggleDiffHighlightKey.matches(event);
     }
 
     public static boolean matchesOpenBot(KeyEvent event) {
@@ -227,6 +246,24 @@ public class ChunkVaultClient implements ClientModInitializer {
                 InputConstants.UNKNOWN.getValue(),
                 KEY_CATEGORY
         ));
+        stopAutopilotKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.chunkvault.stop_autopilot",
+                InputConstants.Type.KEYSYM,
+                InputConstants.UNKNOWN.getValue(),
+                KEY_CATEGORY
+        ));
+        cvGotoKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.chunkvault.cv_goto",
+                InputConstants.Type.KEYSYM,
+                InputConstants.UNKNOWN.getValue(),
+                KEY_CATEGORY
+        ));
+        toggleDiffHighlightKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.chunkvault.toggle_diff_highlight",
+                InputConstants.Type.KEYSYM,
+                InputConstants.UNKNOWN.getValue(),
+                KEY_CATEGORY
+        ));
         openBotKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.chunkvault.open_bot",
                 InputConstants.Type.KEYSYM,
@@ -262,6 +299,9 @@ public class ChunkVaultClient implements ClientModInitializer {
                 new HotkeyEntry(toggleMinimapKey, "hotkeys.toggle_minimap", "hotkeys.toggle_minimap.desc", 0xFF38D8FF, false),
                 new HotkeyEntry(openSettingsKey, "hotkeys.open_settings", "hotkeys.open_settings.desc", 0xFF7B90BD, false),
                 new HotkeyEntry(toggleAutopilotKey, "hotkeys.toggle_autopilot", "hotkeys.toggle_autopilot.desc", 0xFF70FF90, false),
+                new HotkeyEntry(stopAutopilotKey, "hotkeys.stop_autopilot", "hotkeys.stop_autopilot.desc", 0xFFFF6B6B, false),
+                new HotkeyEntry(cvGotoKey, "hotkeys.cv_goto", "hotkeys.cv_goto.desc", 0xFF5EEAD4, false),
+                new HotkeyEntry(toggleDiffHighlightKey, "hotkeys.toggle_diff_highlight", "hotkeys.toggle_diff_highlight.desc", 0xFFF59E0B, false),
                 new HotkeyEntry(openBotKey, "hotkeys.open_bot", "hotkeys.open_bot.desc", 0xFF50E088, false),
                 new HotkeyEntry(botApproveKey, "hotkeys.bot_approve", "hotkeys.bot_approve.desc", 0xFF7CE8A8, false),
                 new HotkeyEntry(botAlwaysKey, "hotkeys.bot_always", "hotkeys.bot_always.desc", 0xFF38BDF8, false),
@@ -272,6 +312,7 @@ public class ChunkVaultClient implements ClientModInitializer {
         MinimapOverlay.register();
         CenterToastOverlay.register();
         BotApprovalOverlay.register();
+        ChunkDiffRenderer.register();
 
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
             Runnable cleanup = () -> {
@@ -287,6 +328,7 @@ public class ChunkVaultClient implements ClientModInitializer {
                 ElytraAutopilot.get().onDisconnect();
                 GathererBot.get().onDisconnect();
                 SafetyMonitor.get().onDisconnect();
+                ChunkBlockDiffTracker.get().clear();
                 UiInputGuard.clear();
                 CenterToastOverlay.clear();
                 if (RecordingState.get().isActive()) {
@@ -303,6 +345,12 @@ public class ChunkVaultClient implements ClientModInitializer {
             }
         });
 
+        ClientTickEvents.START_CLIENT_TICK.register(client -> {
+            SafetyMonitor.get().tick(client);
+            GhastAutopilot.get().tick(client);
+            ElytraAutopilot.get().tick(client);
+        });
+
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             AreaEtaTracker.tickSpeed();
             AutoRecord.tick();
@@ -312,9 +360,6 @@ public class ChunkVaultClient implements ClientModInitializer {
             BotDirectWalker.onClientTick();
             GathererBot.get().tick(client);
             WoodcutterBot.get().tick(client);
-            SafetyMonitor.get().tick(client);
-            GhastAutopilot.get().tick(client);
-            ElytraAutopilot.get().tick(client);
             while (openMapKey.consumeClick()) {
                 if (client.player != null) {
                     if (!openMapKey.isDefault() || InputConstants.isKeyDown(client.getWindow(), InputConstants.KEY_C)) {
@@ -392,6 +437,24 @@ public class ChunkVaultClient implements ClientModInitializer {
                     toggleAutopilot();
                 }
             }
+            while (stopAutopilotKey.consumeClick()) {
+                if (client.player != null) {
+                    stopAutopilotWithFeedback();
+                }
+            }
+            while (cvGotoKey.consumeClick()) {
+                if (client.player != null) {
+                    client.setScreenAndShow(new GotoCoordsScreen(null));
+                }
+            }
+            while (toggleDiffHighlightKey.consumeClick()) {
+                if (client.player != null) {
+                    boolean next = !ChunkVaultSettings.get().highlightChunkChanges();
+                    ChunkVaultSettings.get().setHighlightChunkChanges(next);
+                    client.player.sendSystemMessage(Component.literal("§b[ChunkVault] "
+                            + Lang.s("diff.toggle_msg", next ? Lang.s("common.on") : Lang.s("common.off"))));
+                }
+            }
             while (openBotKey.consumeClick()) {
                 if (client.player != null) {
                     client.setScreenAndShow(new BotScreen(null));
@@ -443,8 +506,13 @@ public class ChunkVaultClient implements ClientModInitializer {
                 openBaseInputNextTick = false;
                 Minecraft.getInstance().setScreenAndShow(new BaseAreaInputScreen(null));
             }
+            if (openGotoCoordsNextTick) {
+                openGotoCoordsNextTick = false;
+                Minecraft.getInstance().setScreenAndShow(new GotoCoordsScreen(null));
+            }
 
             tickCounter++;
+            ChunkBlockDiffTracker.get().tick(client);
             if (tickCounter % 10 == 0 && RecordingState.get().isActive()) {
                 AreaPlan.checkAutoStop();
             }
@@ -528,14 +596,28 @@ public class ChunkVaultClient implements ClientModInitializer {
                                                 IntegerArgumentType.getInteger(ctx, "x"),
                                                 null,
                                                 IntegerArgumentType.getInteger(ctx, "b"),
-                                                false))
+                                                true))
                                         .then(argument("z", IntegerArgumentType.integer())
                                                 .executes(ctx -> cvGoto(ctx.getSource(),
                                                         IntegerArgumentType.getInteger(ctx, "x"),
                                                         IntegerArgumentType.getInteger(ctx, "b"),
                                                         IntegerArgumentType.getInteger(ctx, "z"),
-                                                        false)))))
+                                                        true)))))
                         .then(literal("goto")
+                                .then(argument("x", IntegerArgumentType.integer())
+                                        .then(argument("b", IntegerArgumentType.integer())
+                                                .executes(ctx -> cvGoto(ctx.getSource(),
+                                                        IntegerArgumentType.getInteger(ctx, "x"),
+                                                        null,
+                                                        IntegerArgumentType.getInteger(ctx, "b"),
+                                                        true))
+                                                .then(argument("z", IntegerArgumentType.integer())
+                                                        .executes(ctx -> cvGoto(ctx.getSource(),
+                                                                IntegerArgumentType.getInteger(ctx, "x"),
+                                                                IntegerArgumentType.getInteger(ctx, "b"),
+                                                                IntegerArgumentType.getInteger(ctx, "z"),
+                                                                true))))))
+                        .then(literal("hover")
                                 .then(argument("x", IntegerArgumentType.integer())
                                         .then(argument("b", IntegerArgumentType.integer())
                                                 .executes(ctx -> cvGoto(ctx.getSource(),
@@ -564,6 +646,14 @@ public class ChunkVaultClient implements ClientModInitializer {
                                                                 IntegerArgumentType.getInteger(ctx, "b"),
                                                                 IntegerArgumentType.getInteger(ctx, "z"),
                                                                 true))))))
+                        .then(literal("gui").executes(ctx -> cvGui(ctx.getSource())))
+                        .then(literal("netherseed")
+                                .then(argument("value", StringArgumentType.greedyString())
+                                        .executes(ctx -> cvNetherSeed(ctx.getSource(), StringArgumentType.getString(ctx, "value")))))
+                        .then(literal("diff")
+                                .executes(ctx -> cvDiffToggle(ctx.getSource()))
+                                .then(literal("xray").executes(ctx -> cvDiffXray(ctx.getSource())))
+                                .then(literal("clear").executes(ctx -> cvDiffClear(ctx.getSource()))))
                         .then(literal("stop").executes(ctx -> autoStop(ctx.getSource())))
                         .then(literal("map").executes(ctx -> map(ctx.getSource())))
                         .then(literal("bot")
@@ -915,11 +1005,13 @@ public class ChunkVaultClient implements ClientModInitializer {
     }
 
     public static boolean toggleAutopilot() {
-        if (GhastAutopilot.get().isActive()) {
+        if (GhastAutopilot.get().isActive()
+                || GhastAutopilot.get().state() == GhastAutopilot.State.PAUSED_ALERT) {
             GhastAutopilot.get().stop();
             return true;
         }
-        if (ElytraAutopilot.get().isActive()) {
+        if (ElytraAutopilot.get().isActive()
+                || ElytraAutopilot.get().state() == ElytraAutopilot.State.PAUSED_ALERT) {
             ElytraAutopilot.get().stop();
             return true;
         }
@@ -942,12 +1034,81 @@ public class ChunkVaultClient implements ClientModInitializer {
     }
 
     public static void stopAutopilot() {
-        if (GhastAutopilot.get().isActive()) {
+        if (GhastAutopilot.get().isActive()
+                || GhastAutopilot.get().state() == GhastAutopilot.State.PAUSED_ALERT) {
             GhastAutopilot.get().stop();
         }
-        if (ElytraAutopilot.get().isActive()) {
+        if (ElytraAutopilot.get().isActive()
+                || ElytraAutopilot.get().state() == ElytraAutopilot.State.PAUSED_ALERT) {
             ElytraAutopilot.get().stop();
         }
+    }
+
+    public static boolean stopAutopilotWithFeedback() {
+        boolean stopped = false;
+        if (GhastAutopilot.get().isActive()
+                || GhastAutopilot.get().state() == GhastAutopilot.State.PAUSED_ALERT) {
+            GhastAutopilot.get().stop();
+            stopped = true;
+        }
+        if (ElytraAutopilot.get().isActive()
+                || ElytraAutopilot.get().state() == ElytraAutopilot.State.PAUSED_ALERT) {
+            ElytraAutopilot.get().stop();
+            stopped = true;
+        }
+        if (!stopped) {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.player != null) {
+                mc.player.sendSystemMessage(Component.literal("§7[ChunkVault] " + Lang.s("autopilot.none_active")));
+            }
+        }
+        return stopped;
+    }
+
+    private int cvGui(FabricClientCommandSource source) {
+        openGotoCoordsNextTick = true;
+        return 1;
+    }
+
+    private int cvNetherSeed(FabricClientCommandSource source, String raw) {
+        String trimmed = raw == null ? "" : raw.trim();
+        if (trimmed.isEmpty() || "clear".equalsIgnoreCase(trimmed)
+                || "none".equalsIgnoreCase(trimmed) || "off".equalsIgnoreCase(trimmed)) {
+            ChunkVaultSettings.get().clearBotNetherSeedOverride();
+            source.sendFeedback(Component.literal("§e[ChunkVault] " + Lang.s("autopilot.nether.seed_cleared")));
+            return 1;
+        }
+        var parsed = BotSeedOracle.parseSeedString(trimmed);
+        if (parsed.isEmpty()) {
+            source.sendFeedback(Component.literal("§c[ChunkVault] " + Lang.s("area.input.err_number")));
+            return 0;
+        }
+        long seed = parsed.getAsLong();
+        ChunkVaultSettings.get().setBotNetherSeedOverride(seed);
+        source.sendFeedback(Component.literal("§a[ChunkVault] " + Lang.s("autopilot.nether.seed_set", seed)));
+        return 1;
+    }
+
+    private int cvDiffToggle(FabricClientCommandSource source) {
+        boolean next = !ChunkVaultSettings.get().highlightChunkChanges();
+        ChunkVaultSettings.get().setHighlightChunkChanges(next);
+        source.sendFeedback(Component.literal("§b[ChunkVault] "
+                + Lang.s("diff.toggle_msg", next ? Lang.s("common.on") : Lang.s("common.off"))));
+        return 1;
+    }
+
+    private int cvDiffXray(FabricClientCommandSource source) {
+        boolean next = !ChunkVaultSettings.get().highlightChunkChangesThroughWalls();
+        ChunkVaultSettings.get().setHighlightChunkChangesThroughWalls(next);
+        source.sendFeedback(Component.literal("§b[ChunkVault] "
+                + Lang.s("diff.xray_msg", next ? Lang.s("common.on") : Lang.s("common.off"))));
+        return 1;
+    }
+
+    private int cvDiffClear(FabricClientCommandSource source) {
+        ChunkBlockDiffTracker.get().clear();
+        source.sendFeedback(Component.literal("§e[ChunkVault] " + Lang.s("diff.cleared")));
+        return 1;
     }
 
     private int cvUsage(FabricClientCommandSource source) {

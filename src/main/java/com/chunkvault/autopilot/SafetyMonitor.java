@@ -304,18 +304,20 @@ public final class SafetyMonitor {
                         return;
                     }
                     if (rockets > 3) {
-                        BlockPos distant = findDistantLandInProjectMap(level, player, 3200);
-                        if (distant != null) {
-                            elytra.setLandSeekTarget(distant);
-                        }
-                        if (!restockSearchingLandNotified) {
-                            restockSearchingLandNotified = true;
+                        if (!elytra.isGotoMode()) {
+                            BlockPos distant = findDistantLandInProjectMap(level, player, 3200);
                             if (distant != null) {
-                                player.sendSystemMessage(Component.literal("§e[ChunkVault] "
-                                        + Lang.s("autopilot.elytra.seeking_distant_land", distant.getX(), distant.getZ())));
-                            } else {
-                                player.sendSystemMessage(Component.literal("§e[ChunkVault] "
-                                        + Lang.s("autopilot.elytra.restock.searching_land")));
+                                elytra.setLandSeekTarget(distant);
+                            }
+                            if (!restockSearchingLandNotified) {
+                                restockSearchingLandNotified = true;
+                                if (distant != null) {
+                                    player.sendSystemMessage(Component.literal("§e[ChunkVault] "
+                                            + Lang.s("autopilot.elytra.seeking_distant_land", distant.getX(), distant.getZ())));
+                                } else {
+                                    player.sendSystemMessage(Component.literal("§e[ChunkVault] "
+                                            + Lang.s("autopilot.elytra.restock.searching_land")));
+                                }
                             }
                         }
                         return;
@@ -335,18 +337,20 @@ public final class SafetyMonitor {
                     return;
                 }
                 if (rockets > 3) {
-                    BlockPos distant = findDistantLandInProjectMap(level, player, 3200);
-                    if (distant != null) {
-                        elytra.setLandSeekTarget(distant);
-                    }
-                    if (!autoLogSearchingLandNotified) {
-                        autoLogSearchingLandNotified = true;
+                    if (!elytra.isGotoMode()) {
+                        BlockPos distant = findDistantLandInProjectMap(level, player, 3200);
                         if (distant != null) {
-                            player.sendSystemMessage(Component.literal("§e[ChunkVault] "
-                                    + Lang.s("autopilot.elytra.seeking_distant_land", distant.getX(), distant.getZ())));
-                        } else {
-                            player.sendSystemMessage(Component.literal("§e[ChunkVault] "
-                                    + Lang.s("autopilot.elytra.autolog.searching_land")));
+                            elytra.setLandSeekTarget(distant);
+                        }
+                        if (!autoLogSearchingLandNotified) {
+                            autoLogSearchingLandNotified = true;
+                            if (distant != null) {
+                                player.sendSystemMessage(Component.literal("§e[ChunkVault] "
+                                        + Lang.s("autopilot.elytra.seeking_distant_land", distant.getX(), distant.getZ())));
+                            } else {
+                                player.sendSystemMessage(Component.literal("§e[ChunkVault] "
+                                        + Lang.s("autopilot.elytra.autolog.searching_land")));
+                            }
                         }
                     }
                     return;
@@ -404,18 +408,20 @@ public final class SafetyMonitor {
             repairSearchingLandNotified = false;
             elytra.beginRepairLanding(spot);
         } else if (rem > 4) {
-            BlockPos distant = findDistantLandInProjectMap(level, player, 3200);
-            if (distant != null) {
-                elytra.setLandSeekTarget(distant);
-            }
-            if (!repairSearchingLandNotified) {
-                repairSearchingLandNotified = true;
+            if (!elytra.isGotoMode()) {
+                BlockPos distant = findDistantLandInProjectMap(level, player, 3200);
                 if (distant != null) {
-                    player.sendSystemMessage(Component.literal("§e[ChunkVault] "
-                            + Lang.s("autopilot.elytra.seeking_distant_land", distant.getX(), distant.getZ())));
-                } else {
-                    player.sendSystemMessage(Component.literal("§e[ChunkVault] "
-                            + Lang.s("autopilot.elytra.repair.searching_land")));
+                    elytra.setLandSeekTarget(distant);
+                }
+                if (!repairSearchingLandNotified) {
+                    repairSearchingLandNotified = true;
+                    if (distant != null) {
+                        player.sendSystemMessage(Component.literal("§e[ChunkVault] "
+                                + Lang.s("autopilot.elytra.seeking_distant_land", distant.getX(), distant.getZ())));
+                    } else {
+                        player.sendSystemMessage(Component.literal("§e[ChunkVault] "
+                                + Lang.s("autopilot.elytra.repair.searching_land")));
+                    }
                 }
             }
         } else {
@@ -564,8 +570,11 @@ public final class SafetyMonitor {
 
     static BlockPos findLandingSpotNear(ClientLevel level, LocalPlayer player,
                                         BlockPos center, boolean allowWater, int maxRadius) {
-        if (level == null || center == null || Level.NETHER.equals(level.dimension())) {
+        if (level == null || center == null) {
             return null;
+        }
+        if (Level.NETHER.equals(level.dimension())) {
+            return findNetherLandingSpotNear(level, player, center, Math.max(maxRadius, 64));
         }
         int cx = center.getX();
         int cz = center.getZ();
@@ -587,7 +596,247 @@ public final class SafetyMonitor {
                 return water;
             }
         }
-        return findAnyDryBlockSpot(level, cx, cz, maxRadius);
+        BlockPos dry = findAnyDryBlockSpot(level, cx, cz, maxRadius);
+        if (dry != null) {
+            return dry;
+        }
+        return findAnySafeSurfaceOrWaterSpot(level, cx, cz, Math.max(maxRadius, 80), allowWater);
+    }
+
+    /**
+     * Precision landing finder for /cv goto: prioritizes landing as close as possible to {@code target}
+     * (within 0..16 blocks) on safe dry ground (allowing grass/flowers and ignoring deep underground mobs),
+     * falling back to nearby water or wider safe terrain only if the immediate area is unsafe/unloaded.
+     */
+    static BlockPos findGotoLandingSpot(ClientLevel level, LocalPlayer player, BlockPos target) {
+        if (level == null || target == null) {
+            return null;
+        }
+        if (Level.NETHER.equals(level.dimension())) {
+            if (player != null && player.getY() >= 127.0) {
+                return new BlockPos(target.getX(), 127, target.getZ());
+            }
+            BlockPos close = findNetherLandingSpotNear(level, player, target, 20);
+            return close != null ? close : findNetherLandingSpotNear(level, player, target, 64);
+        }
+        int cx = target.getX();
+        int cz = target.getZ();
+
+        // Pass 1: safe dry 3x3 pad right at target (r=0..12, step 2)
+        BlockPos pad = findGotoDryPad(level, cx, cz, 12);
+        if (pad != null) {
+            return pad;
+        }
+        // Pass 2: closest safe dry block or calm water right at target (r=0..16, step 2)
+        BlockPos direct = findAnySafeSurfaceOrWaterSpot(level, cx, cz, 16, true, 2);
+        if (direct != null) {
+            return direct;
+        }
+        // Pass 3: wider fallback (r=0..48, step 4) for void/lava/mountain cliffs
+        return findAnySafeSurfaceOrWaterSpot(level, cx, cz, 48, true, 4);
+    }
+
+    private static BlockPos findGotoDryPad(ClientLevel level, int cx, int cz, int maxRadius) {
+        BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
+        BlockPos best = null;
+        double bestDistSq = Double.MAX_VALUE;
+        for (int r = 0; r <= maxRadius; r += 2) {
+            for (int ox = -r; ox <= r; ox += 2) {
+                for (int oz = -r; oz <= r; oz += 2) {
+                    if (r > 0 && Math.abs(ox) != r && Math.abs(oz) != r) {
+                        continue;
+                    }
+                    int x = cx + ox;
+                    int z = cz + oz;
+                    if (!level.hasChunk(x >> 4, z >> 4)
+                            || !RoutePlanner.isInsideSafeBorder(level, x, z, ElytraAutopilot.BORDER_MARGIN_ELYTRA)) {
+                        continue;
+                    }
+                    int surfY = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z) - 1;
+                    if (surfY < level.getMinY() + 2) {
+                        continue;
+                    }
+                    if (!isCompactDrySafePad(level, x, surfY, z, mpos)) {
+                        continue;
+                    }
+                    double dSq = (double) ox * ox + (double) oz * oz;
+                    if (dSq < bestDistSq) {
+                        bestDistSq = dSq;
+                        best = new BlockPos(x, surfY, z);
+                    }
+                }
+            }
+            if (best != null) {
+                return best;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isCompactDrySafePad(ClientLevel level, int cx, int baseY, int cz, BlockPos.MutableBlockPos mpos) {
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                int x = cx + dx;
+                int z = cz + dz;
+                int y = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z) - 1;
+                if (Math.abs(y - baseY) > 2) {
+                    return false;
+                }
+                mpos.set(x, y, z);
+                BlockState floor = level.getBlockState(mpos);
+                if (floor.isAir() || floor.getCollisionShape(level, mpos).isEmpty()
+                        || !floor.getFluidState().isEmpty() || isHazardBlock(floor.getBlock())) {
+                    return false;
+                }
+                for (int above = 1; above <= 4; above++) {
+                    mpos.set(x, y + above, z);
+                    BlockState air = level.getBlockState(mpos);
+                    if (!isPassableLandingAir(air, air.getCollisionShape(level, mpos).isEmpty())) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    static BlockPos findNetherLandingSpotNear(ClientLevel level, LocalPlayer player,
+                                              BlockPos center, int maxRadius) {
+        if (level == null || center == null) {
+            return null;
+        }
+        if (player != null && player.getY() >= 127.0) {
+            return new BlockPos(center.getX(), 127, center.getZ());
+        }
+        int cx = center.getX();
+        int cz = center.getZ();
+        int startY = player != null
+                ? Math.min(120, Math.max(36, (int) Math.floor(player.getY()) + 4))
+                : 112;
+        BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
+        BlockPos best = null;
+        double bestDistSq = Double.MAX_VALUE;
+        int step = maxRadius <= 20 ? 2 : 4;
+        for (int r = 0; r <= maxRadius; r += step) {
+            for (int ox = -r; ox <= r; ox += step) {
+                for (int oz = -r; oz <= r; oz += step) {
+                    if (r > 0 && Math.abs(ox) != r && Math.abs(oz) != r) {
+                        continue;
+                    }
+                    int x = cx + ox;
+                    int z = cz + oz;
+                    if (!level.hasChunk(x >> 4, z >> 4)) {
+                        continue;
+                    }
+                    if (!RoutePlanner.isInsideSafeBorder(level, x, z, ElytraAutopilot.BORDER_MARGIN_ELYTRA)) {
+                        continue;
+                    }
+                    for (int y = startY; y >= 33; y--) {
+                        mpos.set(x, y, z);
+                        BlockState floor = level.getBlockState(mpos);
+                        if (floor.isAir() || !floor.getFluidState().isEmpty()
+                                || floor.getCollisionShape(level, mpos).isEmpty()
+                                || isHazardFloor(floor.getBlock())) {
+                            continue;
+                        }
+                        boolean clear = true;
+                        for (int dy = 1; dy <= 4; dy++) {
+                            mpos.set(x, y + dy, z);
+                            BlockState ab = level.getBlockState(mpos);
+                            if (!isPassableLandingAir(ab, ab.getCollisionShape(level, mpos).isEmpty())) {
+                                clear = false;
+                                break;
+                            }
+                        }
+                        if (!clear) continue;
+                        if (!isNetherPadRingSafe(level, x, y, z, mpos)) continue;
+                        double dSq = (double) ox * ox + (double) oz * oz;
+                        if (dSq < bestDistSq) {
+                            bestDistSq = dSq;
+                            best = new BlockPos(x, y, z);
+                        }
+                        break;
+                    }
+                }
+            }
+            if (best != null) {
+                return best;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isNetherPadRingSafe(ClientLevel level, int x, int y, int z, BlockPos.MutableBlockPos mpos) {
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                mpos.set(x + dx, y, z + dz);
+                BlockState st = level.getBlockState(mpos);
+                if (!st.getFluidState().isEmpty() || isHazardFloor(st.getBlock())) {
+                    return false;
+                }
+                mpos.set(x + dx, y + 1, z + dz);
+                BlockState ab = level.getBlockState(mpos);
+                if (!ab.getFluidState().isEmpty() || isHazardFloor(ab.getBlock())) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static boolean isHazardFloor(Block b) {
+        return b == Blocks.LAVA || b == Blocks.FIRE || b == Blocks.SOUL_FIRE
+                || b == Blocks.MAGMA_BLOCK || b == Blocks.CACTUS || b == Blocks.CAMPFIRE
+                || b == Blocks.SOUL_CAMPFIRE || b == Blocks.NETHER_PORTAL || b == Blocks.END_PORTAL;
+    }
+
+    private static BlockPos findAnySafeSurfaceOrWaterSpot(ClientLevel level, int cx, int cz,
+                                                          int maxRadius, boolean allowWater) {
+        return findAnySafeSurfaceOrWaterSpot(level, cx, cz, maxRadius, allowWater, 4);
+    }
+
+    private static BlockPos findAnySafeSurfaceOrWaterSpot(ClientLevel level, int cx, int cz,
+                                                          int maxRadius, boolean allowWater, int step) {
+        BlockPos best = null;
+        double bestDistSq = Double.MAX_VALUE;
+        for (int r = 0; r <= maxRadius; r += step) {
+            for (int ox = -r; ox <= r; ox += step) {
+                for (int oz = -r; oz <= r; oz += step) {
+                    if (r > 0 && Math.abs(ox) != r && Math.abs(oz) != r) {
+                        continue;
+                    }
+                    int x = cx + ox;
+                    int z = cz + oz;
+                    if (!level.hasChunk(x >> 4, z >> 4)) continue;
+                    if (!RoutePlanner.isInsideSafeBorder(level, x, z, ElytraAutopilot.BORDER_MARGIN_ELYTRA)) continue;
+                    int surfY = level.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z) - 1;
+                    if (surfY < level.getMinY() + 2) continue;
+                    BlockPos cand = new BlockPos(x, surfY, z);
+                    BlockState st = level.getBlockState(cand);
+                    if (st.isAir() || isHazardFloor(st.getBlock())) continue;
+                    boolean isWater = st.is(Blocks.WATER) || st.getFluidState().is(net.minecraft.tags.FluidTags.WATER);
+                    if (isWater && !allowWater) continue;
+                    if (!isWater && (!st.getFluidState().isEmpty() || st.getCollisionShape(level, cand).isEmpty() || isHazardBlock(st.getBlock()))) continue;
+                    BlockState a1 = level.getBlockState(cand.above());
+                    BlockState a2 = level.getBlockState(cand.above(2));
+                    BlockState a3 = level.getBlockState(cand.above(3));
+                    if (!isPassableLandingAir(a1, a1.getCollisionShape(level, cand.above()).isEmpty())
+                            || !isPassableLandingAir(a2, a2.getCollisionShape(level, cand.above(2)).isEmpty())
+                            || !isPassableLandingAir(a3, a3.getCollisionShape(level, cand.above(3)).isEmpty())) {
+                        continue;
+                    }
+                    double dSq = (double) ox * ox + (double) oz * oz;
+                    if (dSq < bestDistSq) {
+                        bestDistSq = dSq;
+                        best = cand;
+                    }
+                }
+            }
+            if (best != null) {
+                return best;
+            }
+        }
+        return null;
     }
 
     private static BlockPos findElytraLandingSpot(ClientLevel level, LocalPlayer player,
@@ -760,7 +1009,8 @@ public final class SafetyMonitor {
                 }
                 for (int above = 1; above <= 5; above++) {
                     mpos.set(center.getX() + dx, baseY + above, center.getZ() + dz);
-                    if (!level.getBlockState(mpos).isAir()) {
+                    BlockState ab = level.getBlockState(mpos);
+                    if (!isPassableLandingAir(ab, ab.getCollisionShape(level, mpos).isEmpty())) {
                         return false;
                     }
                 }
@@ -952,13 +1202,26 @@ public final class SafetyMonitor {
                 for (int above = 1; above <= 5; above++) {
                     mpos.set(x, y + above, z);
                     BlockState air = level.getBlockState(mpos);
-                    if (!air.isAir() || !air.getFluidState().isEmpty()) {
+                    if (!isPassableLandingAir(air, air.getCollisionShape(level, mpos).isEmpty())) {
                         return false;
                     }
                 }
             }
         }
         return true;
+    }
+
+    public static boolean isPassableLandingAir(BlockState state, boolean collisionEmpty) {
+        if (state == null || state.isAir()) {
+            return true;
+        }
+        if (!state.getFluidState().isEmpty()) {
+            return false;
+        }
+        if (isHazardBlock(state.getBlock()) || isHazardFloor(state.getBlock())) {
+            return false;
+        }
+        return collisionEmpty;
     }
 
     private static boolean isIceBlock(Block b) {
@@ -986,8 +1249,8 @@ public final class SafetyMonitor {
 
     private static boolean hasHostilesNear(ClientLevel level, BlockPos center, double radius) {
         AABB box = new AABB(
-                center.getX() - radius, center.getY() - 12, center.getZ() - radius,
-                center.getX() + radius, center.getY() + 16, center.getZ() + radius
+                center.getX() - radius, center.getY() - 3, center.getZ() - radius,
+                center.getX() + radius, center.getY() + 6, center.getZ() + radius
         );
         List<Monster> mobs = level.getEntitiesOfClass(Monster.class, box);
         return !mobs.isEmpty();

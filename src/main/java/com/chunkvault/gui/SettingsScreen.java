@@ -2,6 +2,7 @@ package com.chunkvault.gui;
 
 import com.chunkvault.ChunkVaultClient;
 import com.chunkvault.autopilot.SeedStructureLocator;
+import com.chunkvault.bot.BotSeedOracle;
 import com.chunkvault.Lang;
 import com.chunkvault.save.ContainerDatabase;
 import com.chunkvault.state.AutoRecord;
@@ -85,6 +86,8 @@ public class SettingsScreen extends Screen {
     private String structSeedText;
     private EditBox structSaltBox;
     private String structSaltText;
+    private EditBox netherSeedBox;
+    private String netherSeedText;
     private List<ChunkVaultClient.HotkeyEntry> hotkeyEntries = List.of();
     private KeyMapping listening;
 
@@ -121,6 +124,7 @@ public class SettingsScreen extends Screen {
         this.seedText = Long.toString(cur.seed());
         this.structSeedText = cur.autopilotStructureSeedSet() ? Long.toString(cur.autopilotStructureSeed()) : "";
         this.structSaltText = Integer.toString(cur.autopilotEndCitySalt());
+        this.netherSeedText = cur.botNetherSeedOverrideSet() ? Long.toString(cur.botNetherSeedOverride()) : "";
     }
 
     @Override
@@ -161,6 +165,14 @@ public class SettingsScreen extends Screen {
         structSaltBox.setVisible(activeTab == TAB_AUTOPILOT);
         this.addRenderableWidget(structSaltBox);
 
+        netherSeedBox = new EditBox(this.font, copyX0 - 4 - STRUCT_SEED_W, listY0 + 31 * ROW_H + 4, STRUCT_SEED_W, 19, Lang.c("autopilot.set.nether_seed_box"));
+        netherSeedBox.setMaxLength(32);
+        netherSeedBox.setValue(netherSeedText == null ? "" : netherSeedText);
+        netherSeedBox.setHint(Lang.c("autopilot.set.nether_seed_box"));
+        netherSeedBox.setResponder(s -> netherSeedText = s);
+        netherSeedBox.setVisible(activeTab == TAB_AUTOPILOT);
+        this.addRenderableWidget(netherSeedBox);
+
         doneY0 = this.height - 32;
         doneY1 = doneY0 + 22;
         int half = (panelW - 8) / 2;
@@ -172,10 +184,10 @@ public class SettingsScreen extends Screen {
 
     private int currentRowCount() {
         return switch (activeTab) {
-            case TAB_RECORDING -> 10;
+            case TAB_RECORDING -> 12;
             case TAB_WORLD -> 3;
             case TAB_MINIMAP -> 6 + HUD_ITEMS.length;
-            case TAB_AUTOPILOT -> 31;
+            case TAB_AUTOPILOT -> 32;
             case TAB_HOTKEYS -> hotkeyEntries.size();
             default -> 0;
         };
@@ -226,6 +238,7 @@ public class SettingsScreen extends Screen {
         } else if (activeTab == TAB_AUTOPILOT) {
             applyStructureSeed();
             applyStructureSalt();
+            applyNetherSeed();
         }
         activeTab = tab;
         lastTab = tab;
@@ -243,6 +256,10 @@ public class SettingsScreen extends Screen {
         if (structSaltBox != null) {
             structSaltBox.setFocused(false);
             structSaltBox.setVisible(activeTab == TAB_AUTOPILOT);
+        }
+        if (netherSeedBox != null) {
+            netherSeedBox.setFocused(false);
+            netherSeedBox.setVisible(activeTab == TAB_AUTOPILOT);
         }
     }
 
@@ -272,6 +289,18 @@ public class SettingsScreen extends Screen {
             ChunkVaultSettings.get().setAutopilotStructureSeed(val);
         } catch (NumberFormatException ignored) {
         }
+    }
+
+    private void applyNetherSeed() {
+        if (netherSeedBox != null) {
+            netherSeedText = netherSeedBox.getValue();
+        }
+        String text = netherSeedText == null ? "" : netherSeedText.trim();
+        if (text.isEmpty()) {
+            ChunkVaultSettings.get().clearBotNetherSeedOverride();
+            return;
+        }
+        BotSeedOracle.parseSeedString(text).ifPresent(ChunkVaultSettings.get()::setBotNetherSeedOverride);
     }
 
     private void applyStructureSalt() {
@@ -368,6 +397,7 @@ public class SettingsScreen extends Screen {
         applySeed();
         applyStructureSeed();
         applyStructureSalt();
+        applyNetherSeed();
         if (parent != null) {
             Minecraft.getInstance().setScreenAndShow(parent);
         } else {
@@ -433,6 +463,20 @@ public class SettingsScreen extends Screen {
             } else {
                 structSaltBox.setVisible(false);
                 structSaltBox.active = false;
+            }
+        }
+        if (netherSeedBox != null) {
+            if (activeTab == TAB_AUTOPILOT) {
+                int sy = listY0 + 31 * ROW_H - scroll + 4;
+                boolean vis = sy >= listY0 && sy + 19 <= listY1;
+                int copyX0 = contentRight - 6 - STRUCT_COPY_W;
+                netherSeedBox.setX(copyX0 - 4 - STRUCT_SEED_W);
+                netherSeedBox.setY(sy);
+                netherSeedBox.setVisible(vis);
+                netherSeedBox.active = vis;
+            } else {
+                netherSeedBox.setVisible(false);
+                netherSeedBox.active = false;
             }
         }
 
@@ -551,6 +595,16 @@ public class SettingsScreen extends Screen {
         drawActionRow(g, 9, contentRight, mouseX, mouseY, canRebuildCont ? 0xFF55FFAA : 0xFF3E4454,
                 Lang.s("settings.row.rebuild_containers"), Lang.s("settings.row.rebuild_containers.desc"),
                 contBtn, canRebuildCont);
+
+        boolean diffOn = s.highlightChunkChanges();
+        drawToggleRow(g, 10, contentRight, mouseX, mouseY, 0xFFFF5566,
+                Lang.s("settings.row.diff_highlight"), Lang.s("settings.row.diff_highlight.desc"),
+                diffOn ? Lang.s("common.on") : Lang.s("common.off"), diffOn, true);
+
+        drawToggleRow(g, 11, contentRight, mouseX, mouseY, diffOn ? 0xFFF59E0B : 0xFF3E4454,
+                Lang.s("settings.row.diff_xray"), Lang.s("settings.row.diff_xray.desc"),
+                s.highlightChunkChangesThroughWalls() ? Lang.s("common.on") : Lang.s("common.off"),
+                s.highlightChunkChangesThroughWalls(), diffOn);
     }
 
     private void drawWorldTab(GuiGraphicsExtractor g, int contentRight, int mouseX, int mouseY, ChunkVaultSettings s) {
@@ -762,6 +816,8 @@ public class SettingsScreen extends Screen {
         drawToggleRow(g, 30, contentRight, mouseX, mouseY, 0xFF55DDFF,
                 Lang.s("autopilot.set.landing_mode"), Lang.s("autopilot.set.landing_mode.desc"),
                 Lang.s("autopilot.elytra.landing." + s.autopilotLandingMode().id()), true, true);
+
+        drawNetherSeedRow(g, 31, contentRight, mouseX, mouseY);
     }
 
     private void drawHotkeysTab(GuiGraphicsExtractor g, int contentRight, int mouseX, int mouseY) {
@@ -988,6 +1044,26 @@ public class SettingsScreen extends Screen {
         g.centeredText(this.font, Lang.s("autopilot.set.struct_salt_reset"), (copyX0 + copyX1) / 2, by0 + 5, 0xFFFFE090);
     }
 
+    private void drawNetherSeedRow(GuiGraphicsExtractor g, int idx, int contentRight, int mouseX, int mouseY) {
+        int ry0 = listY0 + idx * ROW_H - scroll;
+        int ry1 = ry0 + ROW_H;
+        if (ry1 <= listY0 || ry0 >= listY1) {
+            return;
+        }
+        int copyX1 = contentRight - 6;
+        int copyX0 = copyX1 - STRUCT_COPY_W;
+        int limitX = copyX0 - 4 - STRUCT_SEED_W;
+        drawRowBase(g, idx, contentRight, mouseX, mouseY, 0xFFFF7040,
+                Lang.s("autopilot.set.nether_seed"), Lang.s("autopilot.set.nether_seed.desc"), limitX, true);
+        int by0 = ry0 + 4;
+        int by1 = ry1 - 5;
+        boolean hover = mouseX >= copyX0 && mouseX < copyX1
+                && mouseY >= Math.max(listY0, by0) && mouseY < Math.min(listY1, by1);
+        g.fill(copyX0, by0, copyX1, by1, hover ? 0xFFFFFFFF : 0xFF7A4028);
+        g.fill(copyX0 + 1, by0 + 1, copyX1 - 1, by1 - 1, hover ? 0xFF8A4224 : 0xFF522818);
+        g.centeredText(this.font, Lang.s("autopilot.set.struct_seed_copy"), (copyX0 + copyX1) / 2, by0 + 5, 0xFFFFC0A0);
+    }
+
     private void drawActionRow(GuiGraphicsExtractor g, int idx, int contentRight, int mouseX, int mouseY,
                                int accent, String title, String desc, String btnText, boolean enabled) {
         int ry0 = listY0 + idx * ROW_H - scroll;
@@ -1179,6 +1255,16 @@ public class SettingsScreen extends Screen {
                             }
                             return true;
                         }
+                        case 10 -> {
+                            s.setHighlightChunkChanges(!s.highlightChunkChanges());
+                            return true;
+                        }
+                        case 11 -> {
+                            if (s.highlightChunkChanges()) {
+                                s.setHighlightChunkChangesThroughWalls(!s.highlightChunkChangesThroughWalls());
+                            }
+                            return true;
+                        }
                         default -> {}
                     }
                 }
@@ -1344,6 +1430,21 @@ public class SettingsScreen extends Screen {
                         case 27 -> { UiSound.click(); s.setAutopilotAutoRestock(!s.autopilotAutoRestock()); return true; }
                         case 28 -> { UiSound.click(); s.setAutopilotAutoLog(!s.autopilotAutoLog()); return true; }
                         case 30 -> { UiSound.click(); s.setAutopilotLandingMode(s.autopilotLandingMode().next()); return true; }
+                        case 31 -> {
+                            int copyX1 = contentRight - 6;
+                            int copyX0 = copyX1 - STRUCT_COPY_W;
+                            if (mx >= copyX0 && mx < copyX1) {
+                                UiSound.click();
+                                String val = Long.toString(s.seed());
+                                netherSeedText = val;
+                                if (netherSeedBox != null) {
+                                    netherSeedBox.setValue(val);
+                                }
+                                s.setBotNetherSeedOverride(s.seed());
+                                return true;
+                            }
+                            return super.mouseClicked(event, isDoubleClick);
+                        }
                         default -> {}
                     }
                 }
